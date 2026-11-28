@@ -64,5 +64,6 @@
             <div class="rounded-xl border border-dashed border-gray-300 bg-white p-10 text-center text-sm text-gray-500">{{ $filter === 'today' ? __('Nothing packed yet today.') : __('No packed order here.') }}</div>
         @endforelse
     </div>
-    <div class="mt-4">{{ $rows->links() }}</div>
+    {{-- The packer's page: numbered pages with Previous / Next only where there is one; the full page keeps its links. --}}
+    @if ($numbered ?? false)<x-page-numbers :pages="$rows" arrows class="mt-4" />@else<div class="mt-4">{{ $rows->links() }}</div>@endif
 </div>

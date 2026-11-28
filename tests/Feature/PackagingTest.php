@@ -207,7 +207,7 @@ class PackagingTest extends TestCase
         // Four tabs (On hold before Packed). To pack: how many wait and Print next batch; nothing to press on an order. No manager tools, no phone.
         $this->actingAs($this->packer)->get('/packaging')->assertOk()->assertSeeInOrder(['To pack', 'Ongoing', 'On hold', 'Packed', 'Stock'])
             ->assertSee('Print next batch')->assertSee($a->order_no)->assertSee('Dates')->assertDontSee('>Packing Done</button>', false)->assertDontSee('>Hold</button>', false)
-            ->assertDontSee('Tools')->assertDontSee('Select all')->assertDontSee('01811111111');
+            ->assertDontSee('Tools')->assertSee('Select all')->assertDontSee('01811111111'); // Select all: ticks for Print selected (who prints batches)
 
         // Printed as a batch: it is Ongoing, opened first, with its items; a label not marked printed (a PDF) still gets Done.
         $this->post(route('packaging.next-batch'));
@@ -653,6 +653,21 @@ class PackagingTest extends TestCase
         // The night alert names the open handover.
         $this->post('/handover', ['rider_name' => 'Karim']);
         $this->artisan('handover:left-open')->expectsOutput('1 open handover(s).')->assertSuccessful();
+    }
+
+    public function test_ticked_orders_print_as_one_batch_out_of_turn_on_the_print_station(): void
+    {
+        $a = $this->booked('01712345678', [['variant_id' => $this->dates->id, 'qty' => 1]]);
+        $b = $this->booked('01812345678', [['variant_id' => $this->nuts->id, 'qty' => 1]]);
+        $keeper = User::factory()->create(['name' => 'Shop head']);
+        $keeper->roles()->attach($this->role(['packaging.view', 'packaging.create'], [], 'Shop head')->id);
+        $this->actingAs($keeper)->get('/packaging?show=all')->assertOk()->assertSee('Select all')->assertSee('Print selected');
+        $this->get('/packaging/print-station?orders='.$b->id)->assertOk()->assertSee($b->order_no)->assertSee('Selected on the packer page');
+        $r = $this->postJson(route('packaging.station-batch'), ['orders' => [$b->id]])->assertOk()->assertJson(['ok' => true]);
+        $this->assertCount(1, $r->json('stickers'));
+        $this->assertNotNull($b->fresh()->batch_id);
+        $this->assertNull($a->fresh()->batch_id); // only the ticked one, though the other waited longer
+        $this->assertMatchesRegularExpression('/^B\d{6}-\d{2}$/', DB::table('batches')->value('batch_no'));
     }
 
     public function test_handover_by_hand_runs_the_same_checks_and_is_marked_manual(): void

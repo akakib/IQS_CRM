@@ -24,6 +24,14 @@
     </div>
 
     {{-- One press: the next batch, its stickers, its list. --}}
+    {{-- Ticked on the packer page (urgent, out of turn): one tap makes them one batch and prints it. --}}
+    <template x-if="picked.length">
+        <div class="mb-3 rounded-2xl border-2 border-blue-600 bg-blue-50 p-4">
+            <p class="text-sm text-blue-900">{{ __('Selected on the packer page') }}: <b x-text="picked.map(p => p.no).join(', ')"></b></p>
+            <button type="button" @click="printNext(picked.map(p => p.id))" :disabled="busy" class="mt-3 flex h-14 w-full items-center justify-center rounded-xl bg-blue-600 text-lg font-semibold text-white disabled:opacity-50"
+                x-text="(pdfMode ? @js(__('Make batch of selected')) : @js(__('Print selected'))) + ' (' + picked.length + ')'"></button>
+        </div>
+    </template>
     <button type="button" @click="printNext()" :disabled="busy || !next" class="flex w-full items-center justify-between rounded-2xl bg-blue-600 px-5 py-5 text-left text-white disabled:opacity-50">
         <span class="text-xl font-semibold" x-text="pdfMode ? @js(__('Make next batch')) : @js(__('Print next batch'))">{{ __('Print next batch') }}</span>
         <span class="text-sm" x-text="next ? next + ' ' + @js(__('orders')) : @js(__('Nothing waiting'))"></span>
@@ -80,6 +88,7 @@
 function station() {
     const url = @js(route('packaging.station-batch')), csrf = @js(csrf_token()), store = @js($store);
     return {
+        picked: @js($selected->map(fn ($no, $id) => ['id' => $id, 'no' => $no])->values()),
         st: {}, busy: false, pdfMode: !IqsPrint.canPrint, ready: null, choices: [], oneReady: null, open: null, orders: {}, msg: '', bad: false, next: @js(count($next['ids'])), recent: @js($recent),
         init() {
             const up = () => { this.st = IqsPrint.status(); }; up(); window.addEventListener('iqs-printers', up); setInterval(up, 3000);
@@ -95,16 +104,18 @@ function station() {
             try { key === 'sticker' ? await IqsPrint.connectSticker(change) : await IqsPrint.connectReceipt(change); this.say(@js(__('Connected.'))); } catch (e) { this.fail(e); }
             this.st = IqsPrint.status(); this.busy = false;
         },
-        async load(batch) {
-            const r = await fetch(url, { method: 'POST', headers: { 'X-CSRF-TOKEN': csrf, Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify(batch ? { batch } : {}) });
+        async load(batch, orders) {
+            const r = await fetch(url, { method: 'POST', headers: { 'X-CSRF-TOKEN': csrf, Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify(batch ? { batch } : (orders ? { orders } : {})) });
             if (!r.ok) throw new Error(@js(__('The CRM did not answer. Check the internet and try again.')));
             return r.json();
         },
-        async printNext() {
+        // orders: the ones ticked on the packer page (one batch of just those); none: the next batch in turn.
+        async printNext(orders) {
             this.busy = true; this.say(@js(__('Making the batch…')));
             try {
-                const b = await this.load(null);
-                if (!b.ok) { this.say(b.message, true); this.next = 0; this.busy = false; return; }
+                const b = await this.load(null, orders || null);
+                if (orders) { this.picked = []; try { sessionStorage.removeItem('iqs.pack.picked'); } catch (e) {} history.replaceState(null, '', location.pathname); }
+                if (!b.ok) { this.say(b.message, true); if (!orders) this.next = 0; this.busy = false; return; }
                 this.recent.unshift({ id: b.id, batch_no: b.batch, orders: b.stickers.length }); this.next = b.next;
                 if (this.pdfMode) { this.keep(b); this.busy = false; return; }
                 await IqsPrint.printStickers(b.stickers, store, false, t => this.say(b.batch + ': ' + t));

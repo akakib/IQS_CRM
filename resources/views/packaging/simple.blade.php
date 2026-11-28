@@ -75,15 +75,31 @@
                 <button class="h-10 rounded-xl bg-primary px-5 text-sm font-semibold text-white">{{ __('Show') }}</button>
             </form>
         </div>
-        @include('packaging._packed')
+        @include('packaging._packed', ['numbered' => true])
     @elseif ($filter === 'all')
         {{-- To pack: the order no and its CN; a tap opens what is in it (photos, amounts). No Done or Hold here: those are in Ongoing. --}}
         @if ($queue->isNotEmpty())
-            <div class="divide-y divide-gray-100 rounded-2xl border border-gray-200 bg-white" x-data="{ open: null }">
+            {{-- Tick (owner 2026-11-29): urgent orders printed out of turn. The ticks stay while moving between pages;
+                 Print selected opens the print station with them, where one tap makes their batch and prints it. --}}
+            @php $canPick = $nextBatch !== null; $pageIds = $queue->pluck('id')->values(); @endphp
+            <div x-data="{
+                    open: null, picked: [],
+                    init() { try { this.picked = JSON.parse(sessionStorage.getItem('iqs.pack.picked') || '[]') } catch (e) {} this.$watch('picked', v => { try { sessionStorage.setItem('iqs.pack.picked', JSON.stringify(v)) } catch (e) {} }) },
+                    get allHere() { return @js($pageIds).every(id => this.picked.includes(id)) },
+                    toggleAll() { const ids = @js($pageIds); this.picked = this.allHere ? this.picked.filter(id => !ids.includes(id)) : [...new Set([...this.picked, ...ids])] },
+                }">
+            @if ($canPick)
+                <div class="mb-2 flex justify-end"><button type="button" @click="toggleAll()" class="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700" x-text="allHere ? @js(__('Unselect all')) : @js(__('Select all'))"></button></div>
+            @endif
+            <div class="divide-y divide-gray-100 rounded-2xl border border-gray-200 bg-white">
                 @foreach ($queue as $o)
                     @php $its = $items[$o->id] ?? collect(); @endphp
                     <div>
-                        <button type="button" @click="open = open === {{ $o->id }} ? null : {{ $o->id }}" class="flex w-full items-center justify-between gap-3 px-4 py-3 text-left">
+                        <div class="flex items-center">
+                        @if ($canPick)
+                            <label class="flex shrink-0 items-center self-stretch pl-4 pr-1"><input type="checkbox" value="{{ $o->id }}" x-model.number="picked" class="h-6 w-6 rounded border-gray-300 text-primary" aria-label="{{ __('Select :no', ['no' => $o->order_no]) }}"></label>
+                        @endif
+                        <button type="button" @click="open = open === {{ $o->id }} ? null : {{ $o->id }}" class="flex min-w-0 flex-1 items-center justify-between gap-3 px-4 py-3 text-left">
                             <span class="min-w-0">
                                 <span class="flex flex-wrap items-baseline gap-x-3"><span class="font-mono text-lg font-semibold text-gray-900">{{ $o->order_no }}</span>
                                 @if ($cns[$o->id] ?? null)<span class="text-sm text-gray-600">CN <b class="font-semibold text-gray-900">{{ $cns[$o->id] }}</b></span>@endif</span>
@@ -91,6 +107,7 @@
                             <span class="flex shrink-0 items-center gap-2 text-sm text-gray-500">{{ trans_choice(':count item|:count items', $its->count(), ['count' => $its->count()]) }}
                                 <svg class="h-5 w-5 transition" :class="open === {{ $o->id }} ? 'rotate-180' : ''" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg></span>
                         </button>
+                        </div>
                         <div x-show="open === {{ $o->id }}" x-cloak class="space-y-2 px-4 pb-3">
                             @foreach ($its as $i)
                                 <div class="flex items-center gap-3 rounded-xl border border-gray-200 px-2 py-1.5 text-sm text-gray-800"><x-product-thumb :src="$i->image_url" /><span class="min-w-0 flex-1">{{ $i->name_snapshot }}{{ ($s = $size($i)) ? ' '.$s : '' }}</span><b class="shrink-0">{{ \App\Support\Units::qty($i->qty, $i->unit) }}</b></div>
@@ -99,7 +116,14 @@
                     </div>
                 @endforeach
             </div>
-            <div class="mt-3">{{ $queue->links() }}</div>
+            <x-page-numbers :pages="$queue" arrows class="mt-3" />
+            @if ($canPick)
+                <div x-show="picked.length" x-cloak class="above-nav sticky bottom-0 z-10 -mx-4 mt-3 flex gap-2 border-t border-gray-200 bg-white p-3 md:mx-0 md:rounded-xl md:border">
+                    <button type="button" @click="picked = []" class="h-12 shrink-0 rounded-xl border border-gray-300 px-4 text-base text-gray-700">{{ __('Clear') }}</button>
+                    <a :href="@js(route('packaging.print-station')) + '?orders=' + picked.join(',')" class="flex h-12 flex-1 items-center justify-center rounded-xl bg-blue-600 text-base font-semibold text-white" x-text="@js(__('Print selected')) + ' (' + picked.length + ')'"></a>
+                </div>
+            @endif
+            </div>
         @else
             <div class="rounded-2xl border border-dashed border-gray-300 bg-white p-10 text-center text-base text-gray-500">{{ __('Nothing waiting.') }}</div>
         @endif
@@ -149,7 +173,7 @@
                 <div class="rounded-2xl border border-dashed border-gray-300 bg-white p-10 text-center text-base text-gray-500">{{ __('Nothing in hand.') }}@if ($counts['to_pack'])<br><a href="{{ route('packaging.index', ['show' => 'all']) }}" class="mt-2 inline-block text-blue-700 underline">{{ __('Print the next batch') }}</a>@endif</div>
             @endforelse
         </div>
-        <div class="mt-4">{{ $queue->links() }}</div>
+        <x-page-numbers :pages="$queue" arrows class="mt-4" />
     @endif
 
     {{-- Hold: why (one tap), a note if needed. --}}

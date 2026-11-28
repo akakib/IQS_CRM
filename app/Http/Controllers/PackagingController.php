@@ -532,6 +532,9 @@ class PackagingController extends Controller
         $user = $request->user();
 
         return view('packaging.print-station', [
+            // Ticked on the packer page: printed as one batch with one tap here.
+            'selected' => DB::table('orders')->whereIn('id', array_slice(array_filter(array_map('intval', explode(',', (string) $request->query('orders')))), 0, 300) ?: [0])
+                ->whereNull('batch_id')->orderBy('id')->pluck('order_no', 'id'),
             'store' => (string) settings('store.label_name'),
             'next' => app(BatchService::class)->nextUp($user),
             'recent' => DB::table('batches')->where('created_at', '>=', today())->orderByDesc('id')->limit(10)->get(['id', 'batch_no', 'released_at',
@@ -542,7 +545,9 @@ class PackagingController extends Controller
     /** The print station's Print next batch (or Print again): the batch's print data as JSON. */
     public function stationBatch(Request $request, BatchService $batches): JsonResponse
     {
-        $id = $request->filled('batch') ? (int) $request->input('batch') : $batches->makeNext($request->user());
+        // A batch to print again, the orders ticked on the packer page (Print selected), or the next batch in turn.
+        $only = $request->filled('orders') ? array_values(array_filter(array_map('intval', (array) $request->input('orders')))) : null;
+        $id = $request->filled('batch') ? (int) $request->input('batch') : $batches->makeNext($request->user(), $only);
         if (! $id) {
             return response()->json(['ok' => false, 'message' => __('No new order to print.')]);
         }

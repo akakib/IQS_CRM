@@ -50,12 +50,18 @@ class BatchService
         return ['ids' => $ids, 'lines' => $lines, 'waiting' => $rows->count()];
     }
 
-    /** Makes the next batch (nextUp) and numbers it B + date + count of the day. Null when nothing waits. */
-    public function makeNext(User $by): ?int
+    /**
+     * Makes the next batch (nextUp) and numbers it B + date + count of the day. Null when nothing waits.
+     * $only: the orders ticked on the packer page (urgent ones, out of turn): those still waiting, all in one batch, no size limit.
+     *
+     * @param  list<int>|null  $only
+     */
+    public function makeNext(User $by, ?array $only = null): ?int
     {
         // One at a time: two people pressing together never put an order in two batches, nor take the same number.
-        return \Illuminate\Support\Facades\Cache::lock('packaging-next-batch', 15)->block(10, fn () => DB::transaction(function () use ($by) {
-            $ids = $this->nextUp($by)['ids'];
+        return \Illuminate\Support\Facades\Cache::lock('packaging-next-batch', 15)->block(10, fn () => DB::transaction(function () use ($by, $only) {
+            $ids = $only === null ? $this->nextUp($by)['ids'] : DB::table('orders')->whereIn('id', $only ?: [0])->where('status_id', OrderStatus::idFor('ready_for_packaging'))
+                ->whereNull('batch_id')->whereNull('packer_id')->whereNotNull('active_shipment_id')->orderBy('packaging_sent_at')->orderBy('id')->pluck('id')->all();
             if (! $ids) {
                 return null;
             }

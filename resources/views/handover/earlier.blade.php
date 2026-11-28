@@ -22,7 +22,7 @@
                         <span class="block truncate text-base font-medium text-gray-900">{{ $h->rider_name ?? __('Rider') }} <span class="text-sm font-normal text-gray-500">{{ $h->rider_phone }}</span></span>
                         <span class="block text-sm text-gray-500">{{ \Illuminate\Support\Carbon::parse($h->closed_at)->format('d M Y, g:i A') }}{{ $h->by_name ? ' · '.__('by :n', ['n' => $h->by_name]) : '' }}</span>
                     </span>
-                    <span class="shrink-0 text-right text-sm text-gray-600">{{ trans_choice(':count parcel|:count parcels', $h->parcels) }}@if ($manager)<span class="block font-semibold text-gray-800">৳{{ number_format((float) $h->cod) }}</span>@endif<span class="block text-blue-700">{{ __('Print') }} ›</span></span>
+                    <span class="shrink-0 text-right text-sm text-gray-600">{{ trans_choice(':count parcel|:count parcels', $h->parcels) }}@if ($manager)<span class="block font-semibold text-gray-800">৳{{ number_format((float) $h->cod) }}</span>@endif<span class="block text-blue-700">{{ $manager ? __('Open') : __('Print') }} ›</span></span>
                 </a>
                 @if ($manager)
                     {{-- The full parcel list, any time: Print (the orders' columns) and Excel. --}}

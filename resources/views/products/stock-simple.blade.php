@@ -1,12 +1,13 @@
 {{-- A packer's Stock (StockController::index, $simple): two tabs, Out of stock first, then In stock: a photo, the name
-     and size, how many are left when counted. Who may change stock ($canChange) taps a row to turn it the other way
+     and size (no counts: packers see the status only). Who may change stock ($canChange) taps a row to turn it the other way
      (in stock -> out of stock, out -> in); a product with more sizes lists them and asks: all sizes, or only this one. --}}
 @php
     $tab = fn (string $key) => request()->fullUrlWithQuery(['show' => $key, 'page' => null]);
     $out = (int) $counts->out_n;
     $in = (int) $counts->all_n - $out; // Pre-order counts here: orders are still taken
 @endphp
-<x-layouts.app :heading="__('Stock')">
+{{-- Stock status only (owner 2026-11-29): in stock or out, no counts. --}}
+<x-layouts.app :heading="__('Stock status')">
     <div class="mb-3 grid grid-cols-2 gap-1 rounded-2xl bg-gray-200/70 p-1">
         <a href="{{ $tab('out') }}" @class(['rounded-xl py-3 text-center text-sm sm:text-base', 'bg-white font-semibold text-red-700 shadow-sm' => $show === 'out', 'text-gray-600' => $show !== 'out'])>{{ __('Out of stock') }}<br><b class="tabular-nums">{{ $out }}</b></a>
         <a href="{{ $tab('in') }}" @class(['rounded-xl py-3 text-center text-sm sm:text-base', 'bg-white font-semibold text-green-700 shadow-sm' => $show === 'in', 'text-gray-600' => $show !== 'in'])>{{ __('In stock') }}<br><b class="tabular-nums">{{ $in }}</b></a>
@@ -47,9 +48,6 @@
                         <p class="text-base font-medium leading-snug text-gray-900">{{ $v->product->name ?? '-' }}@if ($v->name && $v->name !== 'Default') <b class="font-semibold">· {{ $v->name }}</b>@endif</p>
                         @if ($v->availability_status === 'backorder')<span class="mt-0.5 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-sm font-semibold text-amber-800">{{ __('Pre-order') }}</span>@endif
                     </div>
-                    @if ($show === 'in' && $v->stock_qty !== null)
-                        <span class="shrink-0 text-right text-sm text-gray-500"><b class="block text-lg tabular-nums text-gray-900">{{ (int) $v->stock_qty }}</b>{{ __('left') }}</span>
-                    @endif
                 </{{ $canChange ? 'button' : 'div' }}>
             @endforeach
 

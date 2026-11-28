@@ -6,11 +6,13 @@
     $user = auth()->user();
     $groups = [];
     $activeGroup = null;
+    // A packer (the packer bottom bar): no Stock count, only stock status (owner 2026-11-29); the Stock tab is their status page.
+    $packer = ! $user->isOwner() && $user->can('packaging.view') && ! $user->can('orders.edit');
     foreach (config('menu') as $key => [$label, $items]) {
         $visible = [];
         foreach ($items as $item) {
             [$itemLabel, $route, $active, $can] = $item;
-            if (! \Illuminate\Support\Facades\Route::has($route) || ($can && ! $user->can($can))) {
+            if (! \Illuminate\Support\Facades\Route::has($route) || ($can && ! $user->can($can)) || ($packer && $route === 'products.stock')) {
                 continue;
             }
             $isActive = request()->routeIs(...(array) $active);

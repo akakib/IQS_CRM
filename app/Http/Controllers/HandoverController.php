@@ -40,7 +40,9 @@ class HandoverController extends Controller
             return view('handover.earlier', ['day' => $day, 'sessions' => DB::table('handover_sessions as s')->leftJoin('users as u', 'u.id', '=', 's.closed_by')
                 ->whereNotNull('s.closed_at')
                 ->when($day, fn ($q, $d) => $q->whereDate('s.closed_at', $d))
-                ->orderByDesc('s.id')
+                // Closed with nothing given: nothing to print, left out.
+                ->whereExists(fn ($e) => $e->selectRaw('1')->from('scan_logs as l')->whereColumn('l.handover_session_id', 's.id')->where('l.result', 'ok'))
+                ->orderByDesc('s.closed_at')->orderByDesc('s.id')
                 ->selectRaw("s.id, s.rider_name, s.rider_phone, s.closed_at, u.name as by_name, (SELECT COUNT(*) FROM scan_logs l WHERE l.handover_session_id = s.id AND l.result = 'ok') as parcels")
                 ->paginate(20)->withQueryString()]);
         }

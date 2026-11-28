@@ -97,8 +97,9 @@ window.IqsPrint = (() => {
         const sure = ch.properties.write;
         for (let i = 0; i < bytes.length; i += 128) { const p = bytes.slice(i, i + 128); sure ? await ch.writeValueWithResponse(p) : (await ch.writeValueWithoutResponse(p), await wait(30)); }
     }
-    // Connected once, remembered: a Bluetooth drop reconnects by itself, a reopened page connects to the same printers.
-    // Only Disconnect lets go (and forgets the printer).
+    // Connected once, remembered (owner 2026-11-29): every print after that needs no tap. The label printer takes one phone at a
+    // time over Bluetooth, so the link is let go 15 s after a print and made again by itself at the next one: several phones
+    // share one printer. Only Disconnect forgets it.
     let ble = null, usb = null, bleDev = null, retrying = false;
     const flag = (k, v) => { try { if (v === undefined) return localStorage.getItem('iqs.printer.' + k) === '1'; localStorage.setItem('iqs.printer.' + k, v ? '1' : '0'); } catch (e) {} };
     const changed = () => window.dispatchEvent(new Event('iqs-printers'));
@@ -108,19 +109,18 @@ window.IqsPrint = (() => {
         for (const s of await server.getPrimaryServices()) for (const ch of await s.getCharacteristics()) if (ch.properties.write || ch.properties.writeWithoutResponse) return { d, ch };
         throw new Error('Label printer: connected, but no way to send.');
     }
-    async function reconnectBle() {
-        if (retrying || !bleDev || !flag('sticker')) return;
-        retrying = true; changed();
-        for (let t = 0; t < 40 && flag('sticker') && !(ble && ble.d.gatt.connected); t++) { // about two minutes, then a tap on Connect
-            try { ble = await bleWriter(bleDev); } catch (e) { await wait(3000); }
-        }
-        retrying = false; changed();
-    }
+    let releaseT = null;
+    function releaseSoon() { clearTimeout(releaseT); releaseT = setTimeout(() => { try { bleDev?.gatt.disconnect(); } catch (e) {} ble = null; changed(); }, 15000); }
     async function sticker_(choose) {
         if (!choose && ble && ble.d.gatt.connected) return ble;
-        if (!choose && bleDev) { try { ble = await bleWriter(bleDev); changed(); return ble; } catch (e) {} }
+        clearTimeout(releaseT);
+        if (!choose && bleDev) {
+            // Another phone may be printing right now: a few tries before asking for a tap.
+            for (let t = 1; t <= 4; t++) { try { ble = await bleWriter(bleDev); changed(); return ble; } catch (e) { await wait(2500); } }
+            throw new Error('Label printer busy or off. Another phone may be printing: try again in a moment.');
+        }
         ble = await bleDevice(choose);
-        if (bleDev !== ble.d) { bleDev = ble.d; bleDev.addEventListener('gattserverdisconnected', () => { ble = null; changed(); reconnectBle(); }); }
+        if (bleDev !== ble.d) { bleDev = ble.d; bleDev.addEventListener('gattserverdisconnected', () => { ble = null; changed(); }); }
         flag('sticker', true); changed();
         return ble;
     }
@@ -143,11 +143,14 @@ window.IqsPrint = (() => {
             try {
                 const name = localStorage.getItem('iqs.btPrinter.sticker');
                 const d = (await navigator.bluetooth.getDevices()).find(x => x.name && x.name === name);
-                if (d) { bleDev = d; d.addEventListener('gattserverdisconnected', () => { ble = null; changed(); reconnectBle(); }); reconnectBle(); }
+                if (d) { bleDev = d; d.addEventListener('gattserverdisconnected', () => { ble = null; changed(); }); changed(); } // linked at the next print
             } catch (e) {}
         }
     }
     async function printStickers(list, store, choose, progress) {
+        try { await printStickers_(list, store, choose, progress); } finally { releaseSoon(); }
+    }
+    async function printStickers_(list, store, choose, progress) {
         const { d, ch } = await sticker_(choose);
         for (const [n, s] of list.entries()) {
             progress('Label ' + (n + 1) + ' of ' + list.length);
@@ -266,7 +269,7 @@ window.IqsPrint = (() => {
 
     return { sticker, receipt, slip, slipPdf, printStickers, printReceipt, marked, connectSticker: sticker_, connectReceipt: receipt_, disconnect, labelsPdf, listPdf,
         canPrint: !!(navigator.bluetooth || navigator.usb),
-        status: () => ({ sticker: !!(ble && ble.d.gatt.connected), stickerName: ble?.d.name || bleDev?.name || '', reconnecting: retrying,
+        status: () => ({ sticker: !!(bleDev || (ble && ble.d.gatt.connected)), stickerName: ble?.d.name || bleDev?.name || '', reconnecting: retrying,
             receipt: !!(usb && usb.d.opened), receiptName: usb?.d.productName || '' }),
         ok: { ble: !!navigator.bluetooth, usb: !!navigator.usb } };
 })();

@@ -539,14 +539,15 @@ class PackagingTest extends TestCase
         $this->postJson("/handover/{$session}/scan", ['code' => 'NOPE-1'])->assertJson(['ok' => false, 'result' => 'unknown']);
         $this->assertSame('handed_over', $this->key($a));
 
-        $this->actingAs($this->desk)->post("/handover/{$session}/close")->assertRedirect("/handover/{$session}/manifest"); // a manager gets the manifest; a packer, the slip
+        $this->actingAs($this->desk)->post("/handover/{$session}/close")->assertRedirect("/handover/{$session}"); // everyone: the finished page (slip, A4 = the pickup sheet)
+        $this->get("/handover/{$session}")->assertOk()->assertSee('Slip PDF')->assertSee(route('handover.manifest', $session), false);
         $this->get("/handover/{$session}/manifest")->assertOk()->assertSee($a->order_no)->assertSee('NOT handed over')->assertSee($b->order_no)->assertSee('Pickup sheet')->assertSee(route('handover.excel', $session), false)->assertSee('Received by rider')->assertDontSee('window.print(), 300');
         $this->get("/handover/{$session}/manifest?print=1")->assertSee('Print / PDF')->assertSee('window.print(), 300', false)
             ->assertDontSee('window.close()', false)->assertDontSee('as=pdf', false); // Back, not Close; one Print / PDF button
         $this->assertSame(3, DB::table('scan_logs')->where('handover_session_id', $session)->count());
 
         // Any time later, from the list: the handed parcels only, same columns as the orders export; contact masked for packers.
-        $this->get('/handover')->assertOk()->assertSee(route('handover.print', $session))->assertSee(route('handover.excel', $session));
+        $this->get('/handover?show=earlier')->assertOk()->assertSee(route('handover.print', $session))->assertSee(route('handover.excel', $session))->assertSee('COD <b>', false); // a manager: Print, Excel, totals
         $print = $this->actingAs($this->packer)->get("/handover/{$session}/print")->assertOk()->assertSee('Rider: Rafiq 01911111111')->assertSee($a->order_no)->assertDontSee($b->order_no)->assertSee('Orders: <b>1</b>', false);
         $print->assertDontSee('01712345678');
         $excel = $this->get("/handover/{$session}/excel")->assertOk();
@@ -683,7 +684,7 @@ class PackagingTest extends TestCase
 
         $this->actingAs($this->desk)->post('/handover', ['rider_name' => 'Rafiq']); // by hand is for a manager
         $session = DB::table('handover_sessions')->value('id');
-        $this->get("/handover/{$session}?tab=manual")->assertOk()->assertSee('Manual')->assertSee($good->order_no);
+        $this->get("/handover/{$session}")->assertOk()->assertSee('Hand over by hand')->assertSee($good->order_no)->assertSee('Finish handover?'); // a manager: by hand, English
 
         $this->post("/handover/{$session}/manual", ['order_ids' => [$good->id, $edited->id]])->assertSessionHas('success');
 

@@ -18,7 +18,11 @@ use Illuminate\View\View;
  */
 class HandoverController extends Controller
 {
-    /** A packer (the same people as the simple Packaging page): one easy page, scan only, no by-hand ticks. */
+    /**
+     * A packer (the same people as the simple Packaging page): scan only, no by-hand ticks, the Finish question in Bangla.
+     * Everyone uses the same Handover page since 2026-11-29 (owner); a manager also hands over by hand and gets
+     * Print / Excel and the totals on the earlier handovers, in English.
+     */
     private function simple(\App\Models\User $u): bool
     {
         return ! $u->isOwner() && ! $u->can('packaging.manage') && ! $u->can('orders.edit') && $u->can('packaging.view');
@@ -33,51 +37,42 @@ class HandoverController extends Controller
 
     public function index(Request $request): View|RedirectResponse
     {
-        if ($this->simple($request->user()) && $request->query('show') === 'earlier') {
+        $manager = ! $this->simple($request->user());
+        if ($request->query('show') === 'earlier') {
             // Earlier handovers (owner 2026-11-29: packers see them too), today's finished ones included: newest first, a day to jump to, each opens its slip.
             $day = $request->validate(['day' => ['nullable', 'date']])['day'] ?? null;
 
-            return view('handover.earlier', ['day' => $day, 'sessions' => DB::table('handover_sessions as s')->leftJoin('users as u', 'u.id', '=', 's.closed_by')
-                ->whereNotNull('s.closed_at')
+            $base = DB::table('handover_sessions as s')->whereNotNull('s.closed_at')
                 ->when($day, fn ($q, $d) => $q->whereDate('s.closed_at', $d))
                 // Closed with nothing given: nothing to print, left out.
-                ->whereExists(fn ($e) => $e->selectRaw('1')->from('scan_logs as l')->whereColumn('l.handover_session_id', 's.id')->where('l.result', 'ok'))
+                ->whereExists(fn ($e) => $e->selectRaw('1')->from('scan_logs as l')->whereColumn('l.handover_session_id', 's.id')->where('l.result', 'ok'));
+            // A manager: the totals of what is listed (one query), parcels and COD.
+            $totals = $manager ? DB::table('scan_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')->where('l.result', 'ok')
+                ->whereIn('l.handover_session_id', (clone $base)->select('s.id'))->selectRaw('COUNT(*) as parcels, COALESCE(SUM(o.cod_amount), 0) as cod')->first() : null;
+
+            return view('handover.earlier', ['day' => $day, 'manager' => $manager, 'totals' => $totals, 'sessions' => (clone $base)->leftJoin('users as u', 'u.id', '=', 's.closed_by')
                 ->orderByDesc('s.closed_at')->orderByDesc('s.id')
-                ->selectRaw("s.id, s.rider_name, s.rider_phone, s.closed_at, u.name as by_name, (SELECT COUNT(*) FROM scan_logs l WHERE l.handover_session_id = s.id AND l.result = 'ok') as parcels")
+                ->selectRaw("s.id, s.rider_name, s.rider_phone, s.closed_at, u.name as by_name,
+                    (SELECT COUNT(*) FROM scan_logs l WHERE l.handover_session_id = s.id AND l.result = 'ok') as parcels,
+                    (SELECT COALESCE(SUM(o.cod_amount), 0) FROM scan_logs l JOIN orders o ON o.id = l.order_id WHERE l.handover_session_id = s.id AND l.result = 'ok') as cod")
                 ->paginate(20)->withQueryString()]);
         }
-        if ($this->simple($request->user())) {
-            // Today's open handover: straight back into it. One from an earlier day: it is finished first (owner 2026-11-29),
-            // then a new one starts. None: the Ready list and the Scan button (which asks the rider first).
-            $open = DB::table('handover_sessions')->whereNull('closed_at')->orderByDesc('id')->first(['id', 'rider_name', 'started_at']);
-            if ($open && \Illuminate\Support\Carbon::parse($open->started_at)->isToday()) {
-                return redirect()->route('handover.show', $open->id);
-            }
-            $stale = $open;
-            if ($stale) {
-                $stale->given = DB::table('scan_logs')->where('handover_session_id', $stale->id)->where('result', 'ok')->count();
-            }
-
-            // Today's finished handovers: any slip can be printed again (torn, lost). Earlier days are for a manager.
-            $last = DB::table('handover_sessions as s')->whereNotNull('s.closed_at')->whereDate('s.closed_at', today())->orderByDesc('s.id')
-                ->selectRaw("s.id, s.rider_name, s.closed_at, (SELECT COUNT(*) FROM scan_logs l WHERE l.handover_session_id = s.id AND l.result = 'ok') as parcels")->get();
-
-            return view('handover.simple', ['session' => null, 'riders' => $this->riders(), 'last' => $last, 'stale' => $stale] + $this->manifestData(0));
+        // Today's open handover: straight back into it. One from an earlier day: it is finished first (owner 2026-11-29),
+        // then a new one starts. None: the Ready list and the Scan button (which asks the rider first).
+        $open = DB::table('handover_sessions')->whereNull('closed_at')->orderByDesc('id')->first(['id', 'rider_name', 'started_at']);
+        if ($open && \Illuminate\Support\Carbon::parse($open->started_at)->isToday()) {
+            return redirect()->route('handover.show', $open->id);
         }
-        $filters = $request->validate(['from' => ['nullable', 'date'], 'to' => ['nullable', 'date']]) + ['from' => null, 'to' => null];
+        $stale = $open;
+        if ($stale) {
+            $stale->given = DB::table('scan_logs')->where('handover_session_id', $stale->id)->where('result', 'ok')->count();
+        }
 
-        return view('handover.index', [
-            'filters' => $filters,
-            // Newest first; the date filter uses the indexed pickup_date.
-            'sessions' => DB::table('handover_sessions as s')->leftJoin('users as u', 'u.id', '=', 's.started_by')
-                ->when($filters['from'], fn ($q, $d) => $q->where('s.pickup_date', '>=', $d))
-                ->when($filters['to'], fn ($q, $d) => $q->where('s.pickup_date', '<=', $d))
-                ->orderByDesc('s.id')
-                ->selectRaw("s.*, u.name as `by`, (SELECT COUNT(*) FROM scan_logs l WHERE l.handover_session_id = s.id AND l.result = 'ok') as parcels")
-                ->paginate(15)->withQueryString(),
-            'waiting' => Order::whereIn('status_id', OrderStatus::idsFor(['packed', 'ready_for_pickup']))->count(),
-            'riders' => $this->riders(),
-        ]);
+        // Today's finished handovers: any slip can be printed again (torn, lost). Earlier days: Earlier handovers.
+        $last = DB::table('handover_sessions as s')->whereNotNull('s.closed_at')->whereDate('s.closed_at', today())->orderByDesc('s.id')
+            ->selectRaw("s.id, s.rider_name, s.closed_at, (SELECT COUNT(*) FROM scan_logs l WHERE l.handover_session_id = s.id AND l.result = 'ok') as parcels")->get();
+
+        return view('handover.simple', ['session' => null, 'manager' => $manager, 'riders' => $this->riders(), 'last' => $last, 'stale' => $stale] + $this->manifestData(0));
     }
 
     public function start(Request $request): RedirectResponse
@@ -86,8 +81,7 @@ class HandoverController extends Controller
         // One open handover at a time (owner 2026-11-29): the open one is finished first.
         $open = DB::table('handover_sessions')->whereNull('closed_at')->orderByDesc('id')->value('id');
         if ($open) {
-            return redirect()->route($this->simple($request->user()) ? 'handover.index' : 'handover.show', $this->simple($request->user()) ? [] : $open)
-                ->with('error', __('Finish the open handover first.'));
+            return redirect()->route('handover.index')->with('error', __('Finish the open handover first.'));
         }
         $this->remember($data['rider_name'], $data['rider_phone'] ?? null);
         $id = DB::table('handover_sessions')->insertGetId([
@@ -95,8 +89,8 @@ class HandoverController extends Controller
             'rider_phone' => Phone::normalize($data['rider_phone'] ?? null), 'started_by' => $request->user()->id, 'started_at' => now(),
         ]);
 
-        // A packer goes straight to scanning: the camera opens by itself.
-        return redirect()->route('handover.show', $this->simple($request->user()) ? ['session' => $id, 'scan' => 1] : $id);
+        // Straight to scanning: the camera opens by itself.
+        return redirect()->route('handover.show', ['session' => $id, 'scan' => 1]);
     }
 
     /** Remember the rider (new name = new rider; a changed phone replaces the old one). */
@@ -130,20 +124,16 @@ class HandoverController extends Controller
     {
         $s = DB::table('handover_sessions')->find($session);
         abort_unless($s, 404);
-        if ($this->simple($request->user())) {
-            $data = $this->manifestData($session);
-            if ($s->closed_at) {
-                // Finished: Stays is what stayed then (not what waits now); an older one finished before this was kept has none.
-                $ids = json_decode((string) $s->left_order_ids, true) ?: [];
-                $data['missing'] = DB::table('orders as o')->leftJoin('shipments as sh', 'sh.id', '=', 'o.active_shipment_id')->whereIn('o.id', $ids ?: [0])->orderBy('o.id')
-                    ->get(['o.id', 'o.order_no', 'o.ship_name', 'o.ship_district', 'o.ship_thana', 'o.cod_amount', 'sh.consignment_id']);
-                $data['stayKnown'] = $s->left_order_ids !== null;
-            }
-
-            return view('handover.simple', ['session' => $s, 'riders' => $s->closed_at ? collect() : $this->riders(), 'packers' => $this->packers($session)] + $data);
+        $data = $this->manifestData($session);
+        if ($s->closed_at) {
+            // Finished: Stays is what stayed then (not what waits now); an older one finished before this was kept has none.
+            $ids = json_decode((string) $s->left_order_ids, true) ?: [];
+            $data['missing'] = DB::table('orders as o')->leftJoin('shipments as sh', 'sh.id', '=', 'o.active_shipment_id')->whereIn('o.id', $ids ?: [0])->orderBy('o.id')
+                ->get(['o.id', 'o.order_no', 'o.ship_name', 'o.ship_district', 'o.ship_thana', 'o.cod_amount', 'sh.consignment_id']);
+            $data['stayKnown'] = $s->left_order_ids !== null;
         }
 
-        return view('handover.show', ['session' => $s] + $this->manifestData($session));
+        return view('handover.simple', ['session' => $s, 'manager' => ! $this->simple($request->user()), 'riders' => $s->closed_at ? collect() : $this->riders(), 'packers' => $this->packers($session)] + $data);
     }
 
     public function scan(int $session, Request $request, ScanService $scans): JsonResponse
@@ -174,7 +164,7 @@ class HandoverController extends Controller
             $r['ok'] ? $done++ : $refused[] = $order->order_no.': '.$r['message'];
         }
 
-        return redirect()->route('handover.show', ['session' => $session, 'tab' => 'manual'])
+        return redirect()->route('handover.show', $session)
             ->with($done ? 'success' : 'error', trans_choice('{0} Nothing was handed over.|{1} :count parcel handed over by hand.|[2,*] :count parcels handed over by hand.', $done, ['count' => $done]))
             ->with('refused', $refused);
     }
@@ -192,14 +182,10 @@ class HandoverController extends Controller
                 ->update(['pickup_date' => today()->addDay()]);
         }
 
-        // A packer stays on the same page: the summary and the slips to print for the rider to sign. Nothing given: no slip, a new one starts.
-        if ($this->simple($request->user())) {
-            $given = DB::table('scan_logs')->where('handover_session_id', $session)->where('result', 'ok')->exists();
+        // The same page: the summary and the slips to print for the rider to sign. Nothing given: no slip, a new one starts.
+        $given = DB::table('scan_logs')->where('handover_session_id', $session)->where('result', 'ok')->exists();
 
-            return $given ? redirect()->route('handover.show', $session) : redirect()->route('handover.index');
-        }
-
-        return redirect()->route('handover.manifest', $session);
+        return $given ? redirect()->route('handover.show', $session) : redirect()->route('handover.index');
     }
 
     /**

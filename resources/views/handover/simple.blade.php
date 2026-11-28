@@ -7,7 +7,8 @@
     $open = $session && ! $session->closed_at;
     $closed = $session && $session->closed_at;
     $area = fn ($r) => $r->ship_thana ? $r->ship_thana.($r->ship_district ? ', '.$r->ship_district : '') : ($r->ship_district ?: '-');
-    $card = fn ($r) => ['no' => $r->order_no, 'cn' => (string) $r->consignment_id, 'name' => (string) $r->ship_name, 'area' => $area($r), 'cod' => '৳'.number_format((float) $r->cod_amount)];
+    $manager = $manager ?? false;
+    $card = fn ($r) => ['id' => $r->id, 'no' => $r->order_no, 'cn' => (string) $r->consignment_id, 'name' => (string) $r->ship_name, 'area' => $area($r), 'cod' => '৳'.number_format((float) $r->cod_amount)];
 @endphp
 {{-- An open handover is the Handover home for the packer: no Back (it would only come back here). --}}
 <x-layouts.app :heading="__('Handover')" :back="! $open">
@@ -153,8 +154,18 @@
                             <p class="shrink-0 text-sm font-semibold tabular-nums text-gray-700" x-text="p.cod"></p>
                         </div>
                         <p class="truncate text-sm text-gray-600"><span x-text="p.name"></span><span x-show="p.name && p.area"> · </span><span x-text="p.area"></span></p>
+                        @if ($open && $manager)
+                            {{-- A manager only: hand over without the scan (the same checks run; marked by hand). --}}
+                            <button type="button" x-show="tab === 'ready'" @click="$refs.handId.value = p.id; $dispatch('open-confirm', { id: 'hand-one-confirm', form: 'hand-one', label: p.no })"
+                                class="mt-2 rounded-lg border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700">{{ __('Hand over by hand') }}</button>
+                        @endif
                     </div>
                 </template>
+                @if ($open && $manager)
+                    <form id="hand-one" method="POST" action="{{ route('handover.manual', $session->id) }}" class="hidden">@csrf<input type="hidden" name="order_ids[]" x-ref="handId"></form>
+                    <x-confirm-modal id="hand-one-confirm" :verb="__('Hand over')" :danger="false" :message="__('Confirm the rider has this parcel in hand. It is recorded as handed over by hand.')" />
+                @endif
+                @foreach (session('refused', []) as $line)<p class="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-800">{{ $line }}</p>@endforeach
                 <p x-show="!(tab === 'ready' ? ready : given).length" class="rounded-xl border border-dashed border-gray-300 bg-white p-8 text-center text-sm text-gray-500"
                     x-text="tab === 'ready' ? @js(__('Nothing is ready to hand over.')) : @js(__('Nothing given yet.'))"></p>
             </div>
@@ -165,12 +176,18 @@
                     <button type="button" :disabled="!given.length" @click="ask = true" class="mt-4 h-14 w-full rounded-xl bg-green-600 text-lg font-semibold text-white disabled:opacity-40">{{ __('Finish') }}</button>
                     <div x-show="ask" x-cloak class="fixed inset-0 z-[90] flex items-center justify-center bg-black/40 px-4" @click.self="ask = false" @keydown.escape.window="ask = false">
                         <form method="POST" action="{{ route('handover.close', $session->id) }}" class="w-full max-w-sm rounded-2xl bg-white p-5 text-center shadow-xl">@csrf
-                            <p class="text-xl font-semibold text-gray-900">হ্যান্ডওভার শেষ?</p>
-                            <p class="mt-3 text-lg leading-relaxed text-gray-800"><b class="font-semibold text-green-700" x-text="bn(given.length) + 'টা'"></b> পার্সেল রাইডার <b>{{ $session->rider_name ?? '' }}</b>-কে দেওয়া হয়েছে।</p>
-                            <p x-show="ready.length" class="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-lg leading-relaxed text-amber-900"><b x-text="bn(ready.length) + 'টা'"></b> পার্সেল পরের পিকআপে যাবে।</p>
+                            <p class="text-xl font-semibold text-gray-900">@if ($manager){{ __('Finish handover?') }}@else হ্যান্ডওভার শেষ?@endif</p>
+                            {{-- A manager's account: English (owner 2026-11-29); a packer: Bangla. --}}
+                            @if ($manager)
+                                <p class="mt-3 text-lg leading-relaxed text-gray-800"><b class="font-semibold text-green-700" x-text="given.length"></b> {{ __('given to') }} <b>{{ $session->rider_name ?? __('the rider') }}</b>.</p>
+                                <p x-show="ready.length" class="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-lg leading-relaxed text-amber-900"><b x-text="ready.length"></b> {{ __('stay for the next pickup.') }}</p>
+                            @else
+                                <p class="mt-3 text-lg leading-relaxed text-gray-800"><b class="font-semibold text-green-700" x-text="bn(given.length) + 'টা'"></b> পার্সেল রাইডার <b>{{ $session->rider_name ?? '' }}</b>-কে দেওয়া হয়েছে।</p>
+                                <p x-show="ready.length" class="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-lg leading-relaxed text-amber-900"><b x-text="bn(ready.length) + 'টা'"></b> পার্সেল পরের পিকআপে যাবে।</p>
+                            @endif
                             <div class="mt-6 grid grid-cols-2 gap-3">
-                                <button type="button" @click="ask = false" class="h-12 rounded-xl border-2 border-gray-300 text-lg font-semibold text-gray-700">না</button>
-                                <button class="h-12 rounded-xl bg-green-600 text-lg font-semibold text-white">হ্যাঁ, শেষ</button>
+                                <button type="button" @click="ask = false" class="h-12 rounded-xl border-2 border-gray-300 text-lg font-semibold text-gray-700">@if ($manager){{ __('Cancel') }}@else না@endif</button>
+                                <button class="h-12 rounded-xl bg-green-600 text-lg font-semibold text-white">@if ($manager){{ __('Yes, finish') }}@else হ্যাঁ, শেষ@endif</button>
                             </div>
                         </form>
                     </div>

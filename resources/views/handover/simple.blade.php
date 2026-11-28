@@ -65,6 +65,26 @@
                 </div>
             @endif
             <a href="{{ route('handover.index') }}" class="mt-4 flex h-12 w-full items-center justify-center rounded-xl border border-gray-300 bg-white text-base font-medium text-gray-700">{{ __('New handover') }}</a>
+
+            {{-- Which parcels went, and which stayed (owner 2026-11-29): to check against the boxes without the slip. --}}
+            <div class="mt-4" x-init="tab = 'given'">
+                <div class="mb-3 grid grid-cols-2 gap-1 rounded-2xl bg-gray-200/70 p-1">
+                    <button type="button" @click="tab = 'given'" class="rounded-xl py-2.5 text-center text-sm sm:text-base" :class="tab === 'given' ? 'bg-white font-semibold text-green-700 shadow-sm' : 'text-gray-600'">{{ __('Given') }} <b class="tabular-nums" x-text="given.length"></b></button>
+                    <button type="button" x-show="@js($stayKnown ?? true)" @click="tab = 'ready'" class="rounded-xl py-2.5 text-center text-sm sm:text-base" :class="tab === 'ready' ? 'bg-white font-semibold text-amber-700 shadow-sm' : 'text-gray-600'">{{ __('Stays') }} <b class="tabular-nums" x-text="ready.length"></b></button>
+                </div>
+                <div class="space-y-2">
+                    <template x-for="p in (tab === 'given' ? given : ready)" :key="p.no">
+                        <div class="rounded-xl border bg-white p-3" :class="tab === 'given' ? 'border-green-200' : 'border-amber-200'">
+                            <div class="flex items-baseline justify-between gap-2">
+                                <p class="font-mono text-base font-bold text-gray-900"><span x-text="p.no"></span> <span x-show="p.cn" class="font-sans text-sm font-medium text-gray-500" x-text="'CN ' + p.cn"></span></p>
+                                <p class="shrink-0 text-sm font-semibold tabular-nums text-gray-700" x-text="p.cod"></p>
+                            </div>
+                            <p class="truncate text-sm text-gray-600"><span x-text="p.name"></span><span x-show="p.name && p.area"> · </span><span x-text="p.area"></span></p>
+                        </div>
+                    </template>
+                    <p x-show="!(tab === 'given' ? given : ready).length" class="rounded-xl border border-dashed border-gray-300 bg-white p-6 text-center text-sm text-gray-500">{{ __('None.') }}</p>
+                </div>
+            </div>
         @else
             {{-- Who takes them, and the count. --}}
             @if ($open)

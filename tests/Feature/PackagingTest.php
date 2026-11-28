@@ -634,6 +634,27 @@ class PackagingTest extends TestCase
         $this->post("/handover/{$session}/rider", ['rider_name' => 'Rafiq'])->assertStatus(422);
     }
 
+    public function test_packer_search_opens_the_orders_tab_and_a_finished_handover_lists_given_and_stays(): void
+    {
+        $a = $this->booked('01712345678', [['variant_id' => $this->dates->id, 'qty' => 1]]);
+        $b = $this->booked('01812345678', [['variant_id' => $this->nuts->id, 'qty' => 1]]);
+        $this->actingAs($this->packer);
+        $this->get('/packaging?q='.substr($a->order_no, -4))->assertOk()->assertSee('Showing:')->assertSee($a->order_no)->assertDontSee($b->order_no);
+        $this->packIt($a);
+        $this->packIt($b);
+
+        $this->post('/handover', ['rider_name' => 'Rafiq']);
+        $session = DB::table('handover_sessions')->value('id');
+        $this->postJson("/handover/{$session}/scan", ['code' => $this->label($a->fresh())])->assertJson(['ok' => true]);
+        $this->post("/handover/{$session}/close");
+        $this->assertSame([$b->id], json_decode(DB::table('handover_sessions')->where('id', $session)->value('left_order_ids'), true));
+        $this->get("/handover/{$session}")->assertOk()->assertSee('Stays')->assertSee($b->order_no);
+
+        // The night alert names the open handover.
+        $this->post('/handover', ['rider_name' => 'Karim']);
+        $this->artisan('handover:left-open')->expectsOutput('1 open handover(s).')->assertSuccessful();
+    }
+
     public function test_handover_by_hand_runs_the_same_checks_and_is_marked_manual(): void
     {
         $good = $this->booked('01712345678', [['variant_id' => $this->dates->id, 'qty' => 1]]);

@@ -31,6 +31,18 @@
 
     <p class="mb-3 flex justify-end gap-4 text-sm font-medium"><a href="{{ route('packaging.print-station') }}" class="text-blue-700 underline">{{ __('Print station') }}</a><a href="{{ route('packaging.printer-test') }}" class="text-blue-700 underline">{{ __('Printer test') }}</a></p>
 
+    {{-- Search (owner 2026-11-29): type the order no, CN or name, or scan the label; the order's tab opens with it. --}}
+    <form method="GET" action="{{ route('packaging.index') }}" x-ref="find" class="mb-3" x-data>
+        <input type="hidden" name="q" x-ref="q" value="{{ $search }}">
+        <x-scan-input quiet once :results="false" :placeholder="__('Find: order no, CN or name')" @scan="$refs.q.value = $event.detail; $refs.find.submit()" />
+        @if ($search !== '')
+            <p class="mt-2 flex items-center justify-between rounded-xl bg-blue-50 px-3 py-2 text-sm text-blue-900">
+                <span>{{ __('Showing: :q', ['q' => $search]) }}</span>
+                <a href="{{ route('packaging.index') }}" class="rounded-lg border border-blue-300 bg-white px-3 py-1 font-medium">{{ __('Clear') }}</a>
+            </p>
+        @endif
+    </form>
+
     {{-- Three tabs: waiting to print, the work in hand (the only place with Done), what is done. --}}
     <div class="mb-3 grid grid-cols-4 gap-1 rounded-2xl bg-gray-200/70 p-1">
         <a href="{{ route('packaging.index', ['show' => 'all']) }}" @class(['rounded-xl py-3 text-center text-sm sm:text-base', 'bg-white font-semibold text-gray-900 shadow-sm' => $filter === 'all', 'text-gray-600' => $filter !== 'all'])>{{ __('To pack') }}<br><b class="tabular-nums">{{ $counts['to_pack'] }}</b></a>

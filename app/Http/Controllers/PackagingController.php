@@ -135,6 +135,16 @@ class PackagingController extends Controller
         $onGoingCount = $simple ? DB::table('orders as o')->whereRaw($inQueue)->whereRaw($ongoing)->count() : 0;
         $filter = in_array($request->query('show'), ['red', 'waiting', 'mine', 'hold', 'today', 'packed', 'ongoing'], true) ? $request->query('show')
             : ($simple && $onGoingCount > 0 && ! $request->has('show') ? 'ongoing' : 'all');
+        // The packer's search (owner 2026-11-29): order no (or a scanned label), CN or name; it opens the tab the order is in.
+        $search = $simple ? mb_substr(trim((string) $request->query('q')), 0, 60) : '';
+        $find = function ($q) use ($search) {
+            $base = preg_replace('/-\d+$/', '', strtoupper($search));
+            $q->where(fn ($w) => $w->where('o.order_no', 'like', '%'.$base.'%')->orWhere('o.ship_name', 'like', '%'.$search.'%')
+                ->orWhereExists(fn ($e) => $e->selectRaw('1')->from('shipments as sh')->whereColumn('sh.order_id', 'o.id')->where('sh.consignment_id', 'like', '%'.$search.'%')));
+        };
+        if ($search !== '') {
+            $filter = DB::table('orders as o')->whereRaw($inQueue)->whereRaw($ongoing)->tap($find)->exists() ? 'ongoing' : 'all';
+        }
         // Packed already: today's, or any day by date. A packer sees their own; a manager everyone's (by packer).
         $packed = $this->packedList($request, $user, $canManage, $filter);
         $counts['today'] = $packed['today'];
@@ -154,6 +164,7 @@ class PackagingController extends Controller
             ->when($filter === 'mine', fn ($q) => $q->where('o.packer_id', $user->id))
             ->when($filter === 'ongoing', fn ($q) => $q->whereRaw($ongoing))
             ->when($simple && $filter === 'all', fn ($q) => $q->whereRaw("NOT {$ongoing}"))
+            ->when($search !== '', $find)
             ->orderByRaw("{$red} DESC, {$orange} DESC")->orderBy('o.packaging_sent_at')->orderBy('o.id')
             ->selectRaw("o.id, o.order_no, o.status_id, o.packaging_sent_at, o.packaging_started_at, o.packer_id, o.ship_district, o.ship_thana, o.edited_after_pack,
                 m.name as moderator, p.name as packer, {$red} as is_red, {$orange} as is_orange,
@@ -169,7 +180,7 @@ class PackagingController extends Controller
             $counts['ongoing'] = $onGoingCount;
             $counts['to_pack'] = max(0, $counts['all'] - $onGoingCount);
             return view('packaging.simple', [
-                'filter' => $filter, 'queue' => $queue, 'packed' => $packed, 'counts' => $counts, 'heldInShop' => $held,
+                'filter' => $filter, 'search' => $search, 'queue' => $queue, 'packed' => $packed, 'counts' => $counts, 'heldInShop' => $held,
                 'nextBatch' => $user->can('packaging.create') ? app(BatchService::class)->nextUp($user) : null,
                 'items' => $ids->isEmpty() ? collect() : DB::table('order_items as i')->leftJoin('product_variants as v', 'v.id', '=', 'i.variant_id')->leftJoin('products as pr', 'pr.id', '=', 'v.product_id')
                     ->whereIn('i.order_id', $ids)->orderBy('i.id')->get(['i.order_id', 'i.name_snapshot', 'i.qty', 'i.unit', 'v.size_qty', 'v.size_unit', 'pr.image_url'])->groupBy('order_id'),

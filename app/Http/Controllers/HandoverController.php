@@ -131,7 +131,16 @@ class HandoverController extends Controller
         $s = DB::table('handover_sessions')->find($session);
         abort_unless($s, 404);
         if ($this->simple($request->user())) {
-            return view('handover.simple', ['session' => $s, 'riders' => $s->closed_at ? collect() : $this->riders(), 'packers' => $this->packers($session)] + $this->manifestData($session));
+            $data = $this->manifestData($session);
+            if ($s->closed_at) {
+                // Finished: Stays is what stayed then (not what waits now); an older one finished before this was kept has none.
+                $ids = json_decode((string) $s->left_order_ids, true) ?: [];
+                $data['missing'] = DB::table('orders as o')->leftJoin('shipments as sh', 'sh.id', '=', 'o.active_shipment_id')->whereIn('o.id', $ids ?: [0])->orderBy('o.id')
+                    ->get(['o.id', 'o.order_no', 'o.ship_name', 'o.ship_district', 'o.ship_thana', 'o.cod_amount', 'sh.consignment_id']);
+                $data['stayKnown'] = $s->left_order_ids !== null;
+            }
+
+            return view('handover.simple', ['session' => $s, 'riders' => $s->closed_at ? collect() : $this->riders(), 'packers' => $this->packers($session)] + $data);
         }
 
         return view('handover.show', ['session' => $s] + $this->manifestData($session));
@@ -172,7 +181,10 @@ class HandoverController extends Controller
 
     public function close(int $session, Request $request): RedirectResponse
     {
-        $closed = DB::table('handover_sessions')->where('id', $session)->whereNull('closed_at')->update(['closed_at' => now(), 'closed_by' => $request->user()->id]);
+        // The parcels ready but not given stay on record as they were at this moment (the finished page's Stays list).
+        $left = $this->manifestData($session)['missing']->pluck('id')->values()->all();
+        $closed = DB::table('handover_sessions')->where('id', $session)->whereNull('closed_at')
+            ->update(['closed_at' => now(), 'closed_by' => $request->user()->id, 'left_order_ids' => json_encode($left)]);
         if ($closed) {
             // Packed but not scanned in this handover: they wait for the next pickup.
             Order::whereIn('status_id', OrderStatus::idsFor(['packed', 'ready_for_pickup']))

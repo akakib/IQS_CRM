@@ -29,6 +29,7 @@ class NotificationSeeder extends Seeder
         'hold_limit_request' => [['role', 'manager', true, false]],
         'order_left_idle' => [['role', 'manager', true, true]],
         'order_held_in_shop' => [['role', 'packaging', true, true]],
+        'handover_left_open' => [['role', 'manager', true, false], ['role', 'owner', true, false]],
     ];
 
     /** The rules a type gets when it has none yet (an installed system keeps the admin's matrix for the rest). */

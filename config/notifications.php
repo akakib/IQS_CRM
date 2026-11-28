@@ -34,6 +34,7 @@ return [
         'order_left_idle' => ['An order was left untouched and taken back', 'normal'],
         'points_review' => ['Points: flag or dispute to review', 'normal'],
         'packing_undo_request' => ['Packer asks to undo a Packed or Label on tick', 'normal'],
+        'handover_left_open' => ['A handover was not finished by night', 'normal'],
         'system_test' => ['Test notification', 'info'],
     ],
 

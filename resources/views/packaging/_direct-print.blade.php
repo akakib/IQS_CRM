@@ -32,7 +32,7 @@ window.IqsPrint = (() => {
         // Smaller than the 51 x 76 mm sticker, with a margin all round: 46 x 66 mm (368 x 528 dots), placed 1 mm in and 3 mm down.
         const W = 368, H = 528, [c, g] = canvas(W, H), L = 8, R = W - 8;
         g.font = 'bold 26px Arial'; g.fillText(store || 'IQS', L, 34);
-        g.textAlign = 'right'; g.font = 'bold 16px Arial'; g.fillText('COD', R, 28); g.font = 'bold 40px Arial'; g.fillText('৳' + s.cod, R, 46); g.textAlign = 'left';
+        g.textAlign = 'right'; g.font = 'bold 16px Arial'; g.fillText('COD', R, 28); g.textAlign = 'left'; g.font = 'bold 40px Arial'; money(g, '৳' + s.cod, R, 46); // money(): an iPhone drew a right-aligned ৳ amount off the label
         g.lineWidth = 4; g.strokeRect(L, 98, R - L, 86); g.font = 'bold 16px Arial'; g.fillText('Steadfast CN', L + 10, 106); g.font = 'bold 46px Arial'; g.fillText(s.cn || '-', L + 10, 128);
         g.font = 'bold 26px Arial'; let y = 198; for (const l of wrap(g, s.name, R - L).slice(0, 2)) { g.fillText(l, L, y); y += 30; }
         g.font = '22px Arial'; for (const l of wrap(g, s.address, R - L).slice(0, 4)) { g.fillText(l, L, y); y += 26; }

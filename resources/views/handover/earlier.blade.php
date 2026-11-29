@@ -1,6 +1,8 @@
 {{-- A packer's earlier handovers (HandoverController::index, show=earlier): newest first, a day to jump to. Each row opens the
      handover's own page, where its slip prints again (thermal, PDF, A4). Today's are on the Handover page itself. --}}
-<x-layouts.app :heading="__('Earlier handovers')">
+@php $embed = request()->boolean('embed') || request()->header('Sec-Fetch-Dest') === 'iframe'; @endphp {{-- inside the Packaging page's frame: no menu (a form sent from the frame stays in it) --}}
+<x-dynamic-component :component="$embed ? 'layouts.embed' : 'layouts.app'" :heading="__('Earlier handovers')">
+    @if ($embed)<a href="{{ route('handover.index') }}" class="mb-3 inline-block text-sm font-medium text-blue-700">‹ {{ __('Handover') }}</a>@endif
     <form method="GET" x-ref="f" x-data class="mb-3 flex items-center gap-2">
         <input type="hidden" name="show" value="earlier">
         <x-date-input name="day" :value="$day" :max="today()->toDateString()" :placeholder="__('Pick a day')" size="md" @date-change="$nextTick(() => $refs.f.requestSubmit())" />
@@ -34,4 +36,4 @@
         @if ($sessions->hasPages())<div class="mt-3">{{ $sessions->links() }}</div>@endif
     @endif
     <a href="{{ route('handover.index') }}" class="mt-4 flex h-12 w-full items-center justify-center rounded-xl border border-gray-300 bg-white text-base font-medium text-gray-700">{{ __('Back to handover') }}</a>
-</x-layouts.app>
+</x-dynamic-component>

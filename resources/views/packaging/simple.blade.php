@@ -11,7 +11,9 @@
 @endphp
 
 <x-layouts.app :heading="__('Packaging')">
-<div class="mx-auto max-w-2xl" x-data="{ pop: null, hold: null,
+{{-- A computer (owner 2026-11-29): Packaging on the left, the Handover page on the right, same page. A phone keeps them apart. --}}
+<div class="lg:flex lg:items-start lg:gap-6">
+<div class="mx-auto max-w-2xl lg:mx-0 lg:min-w-0 lg:flex-1" x-data="{ pop: null, hold: null,
         // Done = scan the label on the box first: only this order's label lets the yes through (the server checks it again).
         check(c) {
             const code = String(c || '').trim().toUpperCase(), ok = !!this.pop && code === this.pop.label;
@@ -237,5 +239,8 @@
             </div>
         </form>
     </div>
+</div>
+{{-- The Handover page in a frame (its own page, without the menu): loaded only on a computer. --}}
+<aside class="hidden lg:sticky lg:top-4 lg:block lg:min-w-0 lg:flex-1"><iframe x-data x-init="if (window.innerWidth >= 1024) $el.src = @js(route('handover.index', ['embed' => 1]))" title="{{ __('Handover') }}" class="h-[calc(100dvh-7rem)] w-full rounded-2xl border border-gray-200 bg-gray-50"></iframe></aside>
 </div>
 </x-layouts.app>

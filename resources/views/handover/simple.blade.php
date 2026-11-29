@@ -11,7 +11,8 @@
     $card = fn ($r) => ['id' => $r->id, 'no' => $r->order_no, 'cn' => (string) $r->consignment_id, 'name' => (string) $r->ship_name, 'area' => $area($r), 'cod' => '৳'.number_format((float) $r->cod_amount)];
 @endphp
 {{-- An open handover is the Handover home for the packer: no Back (it would only come back here). --}}
-<x-layouts.app :heading="__('Handover')" :back="! $open">
+@php $embed = request()->boolean('embed') || request()->header('Sec-Fetch-Dest') === 'iframe'; @endphp {{-- inside the Packaging page's frame: no menu (a form sent from the frame stays in it) --}}
+<x-dynamic-component :component="$embed ? 'layouts.embed' : 'layouts.app'" :heading="__('Handover')" :back="! $open">
     <div x-data="{
             tab: 'ready', last: null, pick: false, name: '', phone: '', riders: @js($riders),
             ready: @js($missing->map($card)->values()),
@@ -219,4 +220,4 @@
         @endif
     </div>
     @include('packaging._direct-print')
-</x-layouts.app>
+</x-dynamic-component>

@@ -7,8 +7,8 @@
 @endphp
 
 <x-layouts.app :heading="__('Packaging')">
-<div class="mx-auto max-w-3xl"><x-packaging-tabs active="packaging" /></div>
-<div class="mx-auto max-w-3xl" x-init="follow(); setInterval(() => follow(), 30000)"
+<div class="w-full"><x-packaging-tabs active="packaging" /></div>
+<div class="w-full" x-init="follow(); setInterval(() => follow(), 30000)"
     x-data="{
         last: null, list: null, ticked: [], busy: false, holding: false, holdReason: null,
         open: null, previews: {}, picked: [], tools: false,
@@ -365,7 +365,7 @@
 
     {{-- Picked orders: print their labels together (with their A4 packing sheet). --}}
     <div x-show="picked.length" x-cloak class="above-nav fixed inset-x-0 bottom-0 z-30 border-t border-gray-200 bg-white px-4 py-3 shadow-lg">
-        <div class="mx-auto flex max-w-3xl items-center justify-between gap-3">
+        <div class="flex w-full items-center justify-between gap-3">
             <button type="button" @click="picked = []" class="text-sm font-medium text-gray-600 hover:underline">{{ __('Clear') }}</button>
             <button type="button" @click="printPicked(picked)" class="rounded-xl bg-primary px-5 py-3 text-sm font-semibold text-white hover:bg-primary-dark" x-text="@js(__('Print selected')) + ' (' + picked.length + ')'"></button>
         </div>

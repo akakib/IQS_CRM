@@ -11,8 +11,8 @@
 @endphp
 
 <x-layouts.app :heading="__('Packaging')">
-<div class="mx-auto max-w-2xl"><x-packaging-tabs active="packaging" /></div>
-<div class="mx-auto max-w-2xl" x-data="{ pop: null, hold: null,
+<div class="mx-auto max-w-2xl lg:max-w-none"><x-packaging-tabs active="packaging" /></div>
+<div class="mx-auto max-w-2xl lg:max-w-none" x-data="{ pop: null, hold: null,
         // Done = scan the label on the box first: only this order's label lets the yes through (the server checks it again).
         check(c) {
             const code = String(c || '').trim().toUpperCase(), ok = !!this.pop && code === this.pop.label;

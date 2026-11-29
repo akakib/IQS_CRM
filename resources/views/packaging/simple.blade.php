@@ -148,6 +148,8 @@
                             <p class="text-sm text-gray-500">{{ collect([$o->ship_thana, \App\Support\BdDistricts::name($o->ship_district)])->filter()->unique()->join(', ') ?: '-' }} · {{ trans_choice(':count item|:count items', $its->count(), ['count' => $its->count()]) }}</p>
                             @if ($repack)<p class="mt-1 text-sm font-semibold text-red-700">{{ __('Changed after packing: open the box and pack it again') }}</p>@endif
                         </div>
+                        {{-- When the order was placed, top right (owner 2026-11-29), same words as the To pack list. --}}
+                        <p class="shrink-0 text-right text-xs text-gray-500">{{ __('Placed') }}<br>{{ \Illuminate\Support\Carbon::parse($o->created_at)->format('d M, g:i A') }}</p>
                     </div>
                     <div class="mt-3 flex flex-wrap gap-2">
                         @foreach ($its as $i)

@@ -65,7 +65,7 @@ class PackagingController extends Controller
             // Order no, CN or name; a phone only for people who may see it (the shop goes by the order no).
             ->when($q !== '', fn ($w) => $w->where(fn ($s) => $s->where('o.order_no', strtoupper($q))->orWhere('sh.consignment_id', $q)->orWhere('o.ship_name', 'like', '%'.$q.'%')
                 ->when($out['phone'] && strlen($digits) >= 6, fn ($x) => $x->orWhere('o.ship_phone', 'like', '%'.$digits.'%'))))
-            ->orderByDesc('o.packed_at')->orderByDesc('o.id')
+            ->orderBy('o.created_at')->orderBy('o.id')
             ->selectRaw("o.id, o.order_no, o.status_id, o.ship_name, o.ship_district, o.ship_thana, o.packed_at, o.packer_id, p.name as packer, sh.consignment_id,
                 ".($out['phone'] ? 'o.ship_phone' : 'NULL as ship_phone').", ({$handover}) as handed_at, ({$rider}) as rider")
             ->paginate(self::PER_PAGE)->withQueryString();
@@ -91,7 +91,7 @@ class PackagingController extends Controller
             ->orderByDesc('b.id')->get(['b.id', 'b.batch_no', 'b.released_at', 'u.name as by']);
         $orders = DB::table('orders as o')->leftJoin('users as p', 'p.id', '=', 'o.packer_id')
             ->where(fn ($w) => $w->whereIn('o.batch_id', $batches->pluck('id'))->orWhere(fn ($x) => $x->whereNull('o.batch_id')->where('o.packed_at', '>=', today())))
-            ->orderBy('o.packaging_sent_at')->orderBy('o.id')
+            ->orderBy('o.created_at')->orderBy('o.id')
             ->get(['o.id', 'o.order_no', 'o.batch_id', 'o.status_id', 'o.ship_district', 'o.ship_thana', 'o.cod_amount', 'o.packed_at', 'o.packed_version', 'o.current_version', 'o.label_version', 'p.name as packer']);
         $ids = $orders->pluck('id');
         $items = $ids->isEmpty() ? collect() : DB::table('order_items as i')->leftJoin('product_variants as v', 'v.id', '=', 'i.variant_id')->leftJoin('products as pr', 'pr.id', '=', 'v.product_id')
@@ -153,7 +153,7 @@ class PackagingController extends Controller
         $heldQuery = DB::table('orders as o')->where('o.status_id', OrderStatus::idFor('hold'))->whereNotNull('o.packaging_sent_at')->whereNotNull('o.active_shipment_id');
         $counts['hold'] = (clone $heldQuery)->count();
         $held = $filter !== 'hold' ? collect() : (clone $heldQuery)->leftJoin('status_reasons as r', 'r.id', '=', 'o.hold_reason_id')->leftJoin('users as m', 'm.id', '=', 'o.moderator_id')
-            ->orderByDesc('o.updated_at')->limit(100)
+            ->orderBy('o.created_at')->orderBy('o.id')->limit(100)
             ->get(['o.id', 'o.order_no', 'o.ship_district', 'o.hold_note', 'o.hold_expected_date', 'o.updated_at', 'r.label_en as reason', 'm.name as moderator',
                 DB::raw('(SELECT barcode FROM shipment_labels l WHERE l.order_id = o.id AND l.voided_at IS NULL ORDER BY l.id DESC LIMIT 1) as label')]);
         $queue = DB::table('orders as o')
@@ -370,7 +370,7 @@ class PackagingController extends Controller
             $printed = DB::table('shipment_labels as l')->join('orders as o', 'o.id', '=', 'l.order_id')->whereNull('l.voided_at')
                 ->where(fn ($w) => $w->where('o.packaging_sent_at', '>=', today())->orWhere('o.status_id', OrderStatus::idFor('ready_for_packaging')))
                 ->whereNotIn('o.status_id', OrderStatus::idsFor(['cancelled']))->when($hide !== '', fn ($q) => $q->whereRaw($hide))
-                ->orderBy('o.packaging_sent_at')->orderBy('o.id')->limit(500)->get(['l.order_id', 'l.barcode', 'l.voided_at']);
+                ->orderBy('o.created_at')->orderBy('o.id')->limit(500)->get(['l.order_id', 'l.barcode', 'l.voided_at']);
             $today = DB::table('orders as o')->whereIn('o.id', $printed->pluck('order_id'))->selectRaw(
                 'COUNT(*) as total, SUM(CASE WHEN o.packed_at IS NOT NULL THEN 1 ELSE 0 END) as packed, SUM(CASE WHEN o.status_id = ? THEN 1 ELSE 0 END) as to_pack,
                  SUM(CASE WHEN o.status_id IN ('.implode(',', array_map('intval', array_slice($inShop, 1))).') THEN 1 ELSE 0 END) as rider',
@@ -382,7 +382,7 @@ class PackagingController extends Controller
         } else {
             $printed = DB::table('shipment_labels as l')->join('orders as o', 'o.id', '=', 'l.order_id')->whereNull('l.voided_at')
                 ->where('o.status_id', OrderStatus::idFor('ready_for_packaging'))->when($hide !== '', fn ($q) => $q->whereRaw($hide))
-                ->orderBy('o.packaging_sent_at')->orderBy('o.id')->limit(200)->get(['l.order_id', 'l.barcode', 'l.voided_at']);
+                ->orderBy('o.created_at')->orderBy('o.id')->limit(200)->get(['l.order_id', 'l.barcode', 'l.voided_at']);
         }
         $orders = Order::whereIn('id', $printed->pluck('order_id'))->with('items:id,order_id,variant_id,name_snapshot,qty,unit', 'items.variant:id,size_qty,size_unit')->get()->keyBy('id');
         $current = DB::table('shipment_labels')->whereIn('order_id', $printed->pluck('order_id'))->whereNull('voided_at')->pluck('barcode', 'order_id');
@@ -479,7 +479,7 @@ class PackagingController extends Controller
     {
         $b = DB::table('batches as b')->leftJoin('users as u', 'u.id', '=', 'b.released_by')->where('b.id', $batch)->first(['b.*', 'u.name as by']);
         abort_unless($b, 404);
-        $orders = Order::where('batch_id', $batch)->orderBy('packaging_sent_at')->orderBy('id')
+        $orders = Order::where('batch_id', $batch)->orderBy('created_at')->orderBy('id')
             ->with('items:id,order_id,variant_id,name_snapshot,qty,unit', 'items.variant:id,shelf_code,size_qty,size_unit')
             ->get(['id', 'order_no', 'ship_thana', 'ship_district', 'active_shipment_id', 'packed_at']);
         $cn = DB::table('shipments')->whereIn('id', $orders->pluck('active_shipment_id')->filter())->pluck('consignment_id', 'id');
@@ -617,7 +617,7 @@ class PackagingController extends Controller
         return view('packaging.batch', [
             'batch' => $row,
             'lines' => $batches->pickList($batch),
-            'orders' => Order::where('batch_id', $batch)->with('items:id,order_id,variant_id,name_snapshot,qty,unit', 'items.variant:id,product_id,size_qty,size_unit', 'items.variant.product:id,image_url')
+            'orders' => Order::where('batch_id', $batch)->orderBy('created_at')->orderBy('id')->with('items:id,order_id,variant_id,name_snapshot,qty,unit', 'items.variant:id,product_id,size_qty,size_unit', 'items.variant.product:id,image_url')
                 ->get(['id', 'order_no', 'status_id', 'stock_issue_flag', 'packed_version', 'current_version', 'edited_after_pack', 'is_duplicate_flag', 'duplicate_of_no', 'duplicate_items', 'duplicate_address']),
             'statuses' => OrderStatus::map(),
         ]);

@@ -236,14 +236,14 @@ class HandoverController extends Controller
         $handed = DB::table('scan_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')
             ->leftJoin('shipments as sh', 'sh.id', '=', 'o.active_shipment_id')
             ->where('l.handover_session_id', $session)->where('l.result', 'ok')
-            ->orderBy('l.id')->get(['o.id', 'o.order_no', 'o.ship_name', 'o.ship_district', 'o.ship_thana', 'o.cod_amount', 'sh.consignment_id', 'l.created_at', 'l.manual']);
+            ->orderByDesc('l.id')->get(['o.id', 'o.order_no', 'o.ship_name', 'o.ship_district', 'o.ship_thana', 'o.cod_amount', 'sh.consignment_id', 'l.created_at', 'l.manual']);
 
         return [
             'handed' => $handed,
             // Ready but not scanned in this handover.
             'missing' => DB::table('orders as o')->leftJoin('shipments as sh', 'sh.id', '=', 'o.active_shipment_id')
                 ->whereIn('o.status_id', OrderStatus::idsFor(['packed', 'ready_for_pickup']))->whereNotIn('o.id', $handed->pluck('id'))
-                ->orderBy('o.id')->limit(500)
+                ->orderByDesc('o.created_at')->orderByDesc('o.id')->limit(500)
                 ->selectRaw('o.id, o.order_no, o.ship_name, o.ship_district, o.ship_thana, o.cod_amount, sh.consignment_id,
                     (SELECT COUNT(*) FROM order_items i WHERE i.order_id = o.id) as items')->get(),
             'bad' => DB::table('scan_logs')->where('handover_session_id', $session)->where('result', '!=', 'ok')->orderByDesc('id')->limit(30)->get(),

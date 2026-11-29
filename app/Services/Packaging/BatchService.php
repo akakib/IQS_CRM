@@ -32,7 +32,7 @@ class BatchService
         $rows = DB::table('orders as o')->where('o.status_id', OrderStatus::idFor('ready_for_packaging'))->whereNull('o.batch_id')->whereNotNull('o.active_shipment_id')
             ->whereNull('o.packer_id') // a packer already started it: it is in hand, not in a batch
             ->when($hide !== '', fn ($q) => $q->whereRaw($hide))
-            ->orderBy('o.packaging_sent_at')->orderBy('o.id')->limit(300)
+            ->orderBy('o.created_at')->orderBy('o.id')->limit(300)
             ->get(['o.id', DB::raw('(SELECT COUNT(*) FROM order_items i WHERE i.order_id = o.id) as items')]);
         $maxLines = max(5, (int) settings('packaging.batch_lines'));
         $maxOrders = max(1, (int) settings('packaging.batch_orders'));
@@ -61,7 +61,7 @@ class BatchService
         // One at a time: two people pressing together never put an order in two batches, nor take the same number.
         return \Illuminate\Support\Facades\Cache::lock('packaging-next-batch', 15)->block(10, fn () => DB::transaction(function () use ($by, $only) {
             $ids = $only === null ? $this->nextUp($by)['ids'] : DB::table('orders')->whereIn('id', $only ?: [0])->where('status_id', OrderStatus::idFor('ready_for_packaging'))
-                ->whereNull('batch_id')->whereNull('packer_id')->whereNotNull('active_shipment_id')->orderBy('packaging_sent_at')->orderBy('id')->pluck('id')->all();
+                ->whereNull('batch_id')->whereNull('packer_id')->whereNotNull('active_shipment_id')->orderBy('created_at')->orderBy('id')->pluck('id')->all();
             if (! $ids) {
                 return null;
             }

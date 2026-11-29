@@ -181,11 +181,13 @@
                 class="gap-2.5 md:static md:z-auto md:flex md:flex-1 md:items-center md:gap-2 md:rounded-none md:p-0 md:pb-0 md:shadow-none">
                 <p class="mb-1 text-sm font-semibold text-gray-800 md:hidden">{{ __('Filters') }}</p>
                 <span x-show="who !== 'mine'" class="contents max-md:[&>div>button]:w-full"><x-simple-select name="moderator" :options="['' => __('Anyone')] + $staffOptions" :value="(string) ($staffId ?? '')" /></span>
-                <span class="contents max-md:[&>div>button]:w-full"><x-simple-select name="channel" :options="['' => __('Any channel')] + array_map('__', \App\Models\Order::CHANNELS)" :value="$channel ?? ''" /></span>
-                {{-- How the customer found us, as two filters (owner 2026-11-29): Source is the platform, Medium is Ads or Organic.
+                {{-- Where an order came from is one list (owner 2026-11-29): Source holds the platforms (Facebook, Google...) and
+                     the places an order is taken that are not a platform (Website, Messenger, Phone call...); Medium is Ads or Organic.
                      The list also has any other platform orders already carry (1 small query on an indexed column). --}}
                 @php
-                    $sourceOptions = array_map('__', \App\Models\Order::PLATFORMS);
+                    $pf = array_map('__', \App\Models\Order::PLATFORMS);
+                    $ch = array_map('__', \App\Models\Order::CHANNELS);
+                    $sourceOptions = ['web' => $ch['web']] + array_diff_key($pf, ['direct' => 1, 'other' => 1]) + array_diff_key($ch, ['other' => 1]) + ['direct' => $pf['direct'], 'other' => $pf['other']];
                     foreach (\Illuminate\Support\Facades\DB::table('orders')->whereNotNull('ad_source')->distinct()->limit(50)->pluck('ad_source') as $k) { $sourceOptions[$pf = \App\Models\Order::platformOf($k)] ??= \Illuminate\Support\Str::headline($pf); }
                 @endphp
                 <span class="contents max-md:[&>div>button]:w-full"><x-simple-select name="source" :options="['' => __('Any source')] + $sourceOptions" :value="$source ?? ''" /></span>

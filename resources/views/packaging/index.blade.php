@@ -7,9 +7,8 @@
 @endphp
 
 <x-layouts.app :heading="__('Packaging')">
-{{-- A computer (owner 2026-11-29): Packaging on the left, the Handover page on the right. --}}
-<div class="lg:flex lg:items-start lg:gap-6">
-<div class="mx-auto max-w-3xl lg:mx-0 lg:min-w-0 lg:flex-1" x-init="follow(); setInterval(() => follow(), 30000)"
+<div class="mx-auto max-w-3xl"><x-packaging-tabs active="packaging" /></div>
+<div class="mx-auto max-w-3xl" x-init="follow(); setInterval(() => follow(), 30000)"
     x-data="{
         last: null, list: null, ticked: [], busy: false, holding: false, holdReason: null,
         open: null, previews: {}, picked: [], tools: false,
@@ -371,7 +370,5 @@
             <button type="button" @click="printPicked(picked)" class="rounded-xl bg-primary px-5 py-3 text-sm font-semibold text-white hover:bg-primary-dark" x-text="@js(__('Print selected')) + ' (' + picked.length + ')'"></button>
         </div>
     </div>
-</div>
-@include('packaging._handover-side')
 </div>
 </x-layouts.app>

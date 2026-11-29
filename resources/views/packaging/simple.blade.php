@@ -11,9 +11,8 @@
 @endphp
 
 <x-layouts.app :heading="__('Packaging')">
-{{-- A computer (owner 2026-11-29): Packaging on the left, the Handover page on the right, same page. A phone keeps them apart. --}}
-<div class="lg:flex lg:items-start lg:gap-6">
-<div class="mx-auto max-w-2xl lg:mx-0 lg:min-w-0 lg:flex-1" x-data="{ pop: null, hold: null,
+<div class="mx-auto max-w-2xl"><x-packaging-tabs active="packaging" /></div>
+<div class="mx-auto max-w-2xl" x-data="{ pop: null, hold: null,
         // Done = scan the label on the box first: only this order's label lets the yes through (the server checks it again).
         check(c) {
             const code = String(c || '').trim().toUpperCase(), ok = !!this.pop && code === this.pop.label;
@@ -239,7 +238,5 @@
             </div>
         </form>
     </div>
-</div>
-@include('packaging._handover-side')
 </div>
 </x-layouts.app>

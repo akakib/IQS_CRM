@@ -11,8 +11,7 @@
     $card = fn ($r) => ['id' => $r->id, 'no' => $r->order_no, 'cn' => (string) $r->consignment_id, 'name' => (string) $r->ship_name, 'area' => $area($r), 'cod' => '৳'.number_format((float) $r->cod_amount)];
 @endphp
 {{-- An open handover is the Handover home for the packer: no Back (it would only come back here). --}}
-@php $embed = request()->boolean('embed') || request()->header('Sec-Fetch-Dest') === 'iframe'; @endphp {{-- inside the Packaging page's frame: no menu (a form sent from the frame stays in it) --}}
-<x-dynamic-component :component="$embed ? 'layouts.embed' : 'layouts.app'" :heading="__('Handover')" :back="! $open">
+<x-layouts.app :heading="__('Handover')" :back="! $open">
     <div x-data="{
             tab: 'ready', last: null, pick: false, name: '', phone: '', riders: @js($riders),
             ready: @js($missing->map($card)->values()),
@@ -29,6 +28,7 @@
                 $dispatch('scan-result', { ok: this.last.ok, message: this.last.message, level: this.last.level });
             },
         }" x-init="@if ($open && request('scan')) $nextTick(() => document.querySelector('#hand-scan button[aria-label]')?.click()) @endif">
+        <x-packaging-tabs active="handover" />
 
         @if ($closed)
             {{-- Finished: the summary and the slip. --}}
@@ -220,4 +220,4 @@
         @endif
     </div>
     @include('packaging._direct-print')
-</x-dynamic-component>
+</x-layouts.app>

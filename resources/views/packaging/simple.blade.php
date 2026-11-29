@@ -108,6 +108,8 @@
                         </button>
                         </div>
                         <div x-show="open === {{ $o->id }}" x-cloak class="space-y-2 px-4 pb-3">
+                            {{-- Who prepared the order (left) and when it was placed (right), owner 2026-11-29. --}}
+                            <p class="flex justify-between gap-2 text-xs text-gray-500"><span>@if ($o->moderator ?? null){{ __('Prepared by') }} {{ $o->moderator }}@endif</span><span>{{ __('Placed') }} {{ \Illuminate\Support\Carbon::parse($o->created_at)->format('d M, g:i A') }}</span></p>
                             @foreach ($its as $i)
                                 <div class="flex items-center gap-3 rounded-xl border border-gray-200 px-2 py-1.5 text-sm text-gray-800"><x-product-thumb :src="$i->image_url" /><span class="min-w-0 flex-1">{{ $i->name_snapshot }}{{ ($s = $size($i)) ? ' '.$s : '' }}</span><b class="shrink-0">{{ \App\Support\Units::qty($i->qty, $i->unit) }}</b></div>
                             @endforeach

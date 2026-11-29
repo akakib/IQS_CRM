@@ -202,6 +202,52 @@ class CourierWebhookTest extends TestCase
         $this->assertNotNull($this->order->fresh()->courier_mismatch_at);
     }
 
+    private function word(string $status, int $cod, string $at): string
+    {
+        $this->hook(['notification_type' => 'delivery_status', 'consignment_id' => (int) $this->cn, 'invoice' => $this->order->order_no,
+            'status' => $status, 'cod_amount' => $cod, 'delivery_charge' => 60, 'updated_at' => $at])->assertOk();
+
+        return $this->key();
+    }
+
+    public function test_the_courier_takes_back_a_delivery_and_the_order_follows_its_last_word(): void
+    {
+        $shipment = fn () => DB::table('shipments')->where('order_id', $this->order->id)->first();
+
+        $this->assertSame('delivered', $this->word('delivered', 1000, '2026-11-26 11:48:00'));
+        // Pending again: on its way, nothing collected, not a delivered order of the customer any more.
+        $this->assertSame('in_transit', $this->word('pending', 1000, '2026-11-26 20:23:00'));
+        $this->assertNull($shipment()->final_at);
+        $this->assertNull($shipment()->collected_amount);
+        $this->assertSame(0, Customer::first()->delivered_count);
+        // The corrected outcome and amount.
+        $this->assertSame('delivered', $this->word('delivered', 900, '2026-11-26 20:25:00'));
+        $this->assertEquals(900, (float) $shipment()->collected_amount);
+        $this->assertSame(1, Customer::first()->delivered_count);
+        // The same outcome with another amount: the amount alone is corrected.
+        $this->assertSame('delivered', $this->word('delivered', 850, '2026-11-26 20:30:00'));
+        $this->assertEquals(850, (float) $shipment()->collected_amount);
+        // Another outcome with no pending between: partial, then returned.
+        $this->assertSame('partial_delivered', $this->word('partial_delivered', 130, '2026-11-26 20:40:00'));
+        $this->assertEquals(130, (float) $shipment()->collected_amount);
+        $this->assertSame('returned', $this->word('cancelled', 130, '2026-11-26 20:50:00'));
+        $this->assertEquals(0, (float) $shipment()->collected_amount);
+        $this->assertSame(0, Customer::first()->delivered_count);
+    }
+
+    public function test_an_old_pending_message_tried_again_never_undoes_a_newer_delivery(): void
+    {
+        $old = $this->savedButNotApplied(['notification_type' => 'delivery_status', 'consignment_id' => (int) $this->cn, 'invoice' => $this->order->order_no,
+            'status' => 'pending', 'cod_amount' => 1000, 'updated_at' => '2026-11-26 10:00:00']);
+        DB::table('courier_events')->where('id', $old)->update(['shipment_id' => DB::table('shipments')->where('order_id', $this->order->id)->value('id')]);
+        $this->assertSame('delivered', $this->word('delivered', 1000, '2026-11-26 11:48:00'));
+
+        $this->travel(5)->minutes();
+        app(\App\Services\Courier\CourierUpdateProcessor::class)->retryPending();
+        $this->assertSame('delivered', $this->key());
+        $this->assertNotNull(DB::table('courier_events')->where('id', $old)->value('processed_at'));
+    }
+
     private function delivered(): array
     {
         return ['notification_type' => 'delivery_status', 'consignment_id' => (int) $this->cn, 'invoice' => $this->order->order_no,

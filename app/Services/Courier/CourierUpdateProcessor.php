@@ -85,6 +85,30 @@ class CourierUpdateProcessor
 
         $target = self::MAP[$status] ?? null;
         $current = OrderStatus::map()[$order->status_id];
+
+        // The courier corrects itself (owner 2026-11-29): after Delivered or Partial delivered it may take the parcel back
+        // (pending again), or send another outcome or another amount. Ours follows: the order is on its way again and the
+        // new outcome is applied as usual, so money, points and the customer's counts are counted from what is true.
+        if (in_array($current['key'], ['delivered', 'partial_delivered'], true) && $shipment->final_at && $this->isLatestWord($shipment, $eventId)) {
+            $outcome = in_array($target, ['delivered', 'partial_delivered', 'returned'], true);
+            if ($target === 'none' || ($outcome && $target !== $current['key'])) {
+                $this->reopen($order, $shipment, $status);
+                if ($target === 'none') {
+                    $this->mark($eventId, null);
+
+                    return 'taken_back';
+                }
+                $current = OrderStatus::map()[$order->status_id];
+                $shipment->final_at = null;
+            } elseif ($outcome && $u->codAmount !== null && abs($u->codAmount - (float) $shipment->collected_amount) >= 1) {
+                DB::table('shipments')->where('id', $shipment->id)->update(['collected_amount' => $u->codAmount, 'updated_at' => now()]);
+                $this->orders->note($order, 'courier', __('Courier corrected the collected amount: ৳:a (was ৳:b).', ['a' => number_format($u->codAmount), 'b' => number_format((float) $shipment->collected_amount)]), null);
+                $this->mark($eventId, null);
+
+                return 'amount_corrected';
+            }
+        }
+
         if ($target === 'none') {
             $this->mark($eventId, null);
 
@@ -171,6 +195,25 @@ class CourierUpdateProcessor
                 $this->openIssue($order, $shipment, 'cancel', __('Parcel returned: set the return reason.'));
             }
             app(NotificationService::class)->markActed('order', $order->id, 'delivery_issue');
+        });
+    }
+
+    /**
+     * A message asked from the courier just now (no saved event) is its latest word. A saved message is, unless a later
+     * status message of the same parcel is already saved: an old one tried again must never undo a newer outcome.
+     */
+    private function isLatestWord(object $shipment, ?int $eventId): bool
+    {
+        return $eventId === null || ! DB::table('courier_events')->where('shipment_id', $shipment->id)
+            ->where('notification_type', 'delivery_status')->where('id', '>', $eventId)->exists();
+    }
+
+    /** Delivered or Partial delivered taken back by the courier: on its way again, nothing collected yet. */
+    private function reopen(Order $order, object $shipment, string $courierStatus): void
+    {
+        DB::transaction(function () use ($order, $shipment, $courierStatus) {
+            $this->machine->transition($order, 'in_transit', null, 'webhook', null, __('The courier took back its last word (now :s).', ['s' => str_replace('_', ' ', $courierStatus)]));
+            DB::table('shipments')->where('id', $shipment->id)->update(['final_at' => null, 'collected_amount' => null, 'updated_at' => now()]);
         });
     }
 

@@ -71,6 +71,9 @@ class OrderConfigSeeder extends Seeder
         ['ready_for_packaging', 'in_transit', null, false, true],
         ['packed', 'in_transit', null, false, true],
         ['ready_for_pickup', 'in_transit', null, false, true],
+        // The courier took back Delivered / Partial delivered (pending again, or another outcome): on its way again.
+        ['delivered', 'in_transit', null, false, true],
+        ['partial_delivered', 'in_transit', null, false, true],
         ['cancelled', 'new', 'orders.approve', true, false],                 // reopen by mistake
     ];
 

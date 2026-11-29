@@ -211,7 +211,7 @@ class PackagingTest extends TestCase
 
         // Printed as a batch: it is Ongoing, opened first, with its items; a label not marked printed (a PDF) still gets Done.
         $this->post(route('packaging.next-batch'));
-        $this->get('/packaging')->assertSee('Dates')->assertSee('Nuts')->assertSee('>Packing Done</button>', false)->assertDontSee('Print label')->assertDontSee('Print next batch');
+        $this->get('/packaging')->assertSee('Dates')->assertSee('Nuts')->assertSee('>Packing Done</button>', false)->assertDontSee('>Print label<', false)->assertSee('Print labels')->assertDontSee('Printer test')->assertDontSee('Print next batch');
 
         // Printed: the button is Done. One yes = packed and the label on.
         $this->get(route('packaging.labels', ['orders' => $a->id]));

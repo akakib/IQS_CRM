@@ -2,7 +2,7 @@
      Connect the sticker printer (Bluetooth) and the receipt printer (USB cable) once; Print next batch then makes the
      batch and prints its stickers and its list right here. The printers are remembered (a dropped Bluetooth link and
      a reopened page connect again by themselves); only Disconnect lets go. The screen is kept on. --}}
-<x-layouts.app :heading="__('Print station')">
+<x-layouts.app :heading="__('Print labels')">
 <div class="mx-auto max-w-xl space-y-3" x-data="station()" x-init="init()">
     <p x-show="!pdfMode" class="rounded-2xl bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900">{{ __('Connect once: the printers are remembered and come back by themselves. Only Disconnect lets them go. Keep this page open on the printing phone (the screen stays on). For Ongoing and Done use another tab or phone.') }}</p>
 
@@ -81,6 +81,8 @@
         </template>
         <p x-show="!recent.length" class="px-4 py-3 text-sm text-gray-500">{{ __('No batch yet today.') }}</p>
     </div>
+    {{-- Printer test moved here from the packer's page (owner 2026-11-29): only needed when a printer acts up. --}}
+    <p class="text-center text-sm"><a href="{{ route('packaging.printer-test') }}" class="text-gray-500 underline">{{ __('Printer not working? Printer test') }}</a></p>
 </div>
 
 @include('packaging._direct-print')

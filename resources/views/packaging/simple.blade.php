@@ -29,7 +29,8 @@
         </a>
     @endif
 
-    <p class="mb-3 flex justify-end gap-4 text-sm font-medium"><a href="{{ route('packaging.print-station') }}" class="text-blue-700 underline">{{ __('Print station') }}</a><a href="{{ route('packaging.printer-test') }}" class="text-blue-700 underline">{{ __('Printer test') }}</a></p>
+    {{-- Print labels (owner 2026-11-29): a green button to the print station; Printer test lives on that page now. --}}
+    <p class="mb-3 flex justify-end"><a href="{{ route('packaging.print-station') }}" class="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-sm font-semibold text-white hover:bg-primary-dark"><svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 9V3h12v6M6 18H4a1 1 0 0 1-1-1v-6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6a1 1 0 0 1-1 1h-2M6 14h12v7H6z"/></svg>{{ __('Print labels') }}</a></p>
 
     {{-- Search (owner 2026-11-29): type the order no, CN or name, or scan the label; the order's tab opens with it. --}}
     <form method="GET" action="{{ route('packaging.index') }}" x-ref="find" class="mb-3" x-data>

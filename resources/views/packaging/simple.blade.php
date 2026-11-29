@@ -157,18 +157,21 @@
                     <div class="mt-3">
                         {{-- Print label only when the printed one is out of date (the order changed after). A label not marked printed yet
                              (made from a PDF) still gets Done: its yes says the label is on the box, so it is marked printed then. --}}
+                        {{-- A computer (owner 2026-11-29): Done and Hold on one line; a phone keeps them one under the other. --}}
+                        <div class="lg:flex lg:gap-2">
                         @if (! $label || (! $printed && $label->printed_at))
-                            <a href="{{ route('packaging.labels', ['orders' => $o->id]) }}" target="_blank" class="flex h-12 w-full items-center justify-center rounded-xl border-2 border-primary bg-white text-base font-semibold text-primary">{{ __('Print label') }}</a>
+                            <a href="{{ route('packaging.labels', ['orders' => $o->id]) }}" target="_blank" class="flex h-12 w-full items-center justify-center rounded-xl border-2 border-primary bg-white text-base font-semibold text-primary lg:w-auto lg:flex-1">{{ __('Print label') }}</a>
                         @else
                             <button type="button" @click="pop = { no: @js($o->order_no), label: @js(strtoupper($label->barcode)), items: @js($popItems), url: @js(route('packaging.mark-done', $o->id)), repack: @js($repack), scanned: false, code: '' }; $nextTick(() => document.querySelector('#done-scan button[aria-label]')?.click())"
-                                @class(['lockable flex h-12 w-full items-center justify-center rounded-xl text-base font-semibold text-white', 'bg-red-600 hover:bg-red-700' => $repack, 'bg-primary hover:bg-primary-dark' => ! $repack])>
+                                @class(['lockable flex h-12 w-full items-center justify-center rounded-xl text-base font-semibold text-white lg:w-auto lg:flex-1', 'bg-red-600 hover:bg-red-700' => $repack, 'bg-primary hover:bg-primary-dark' => ! $repack])>
                                 {{-- Scan icon (owner 2026-11-29): Done opens the camera, the picture says so. --}}
                                 <svg class="mr-2 h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 8V5a1 1 0 011-1h3M16 4h3a1 1 0 011 1v3M20 16v3a1 1 0 01-1 1h-3M8 20H5a1 1 0 01-1-1v-3M8 9v6M11 9v6M14 9v6M17 9v6"/></svg>{{ $repack ? __('Repack done') : __('Packing Done') }}</button>
                         @endif
                         @if ($filter === 'ongoing')
                             {{-- A problem (item missing, damaged): Hold with a reason. It leaves the packer's lists; the moderator and managers are told and send it back. --}}
-                            <button type="button" @click="hold = { no: @js($o->order_no), url: @js(route('packaging.hold', $o->id)) }" class="mt-2 h-10 w-full rounded-xl border border-amber-400 bg-white text-sm font-semibold text-amber-800">{{ __('Hold') }}</button>
+                            <button type="button" @click="hold = { no: @js($o->order_no), url: @js(route('packaging.hold', $o->id)) }" class="mt-2 h-10 w-full rounded-xl border border-amber-400 bg-white text-sm font-semibold text-amber-800 lg:mt-0 lg:h-12 lg:w-48 lg:shrink-0">{{ __('Hold') }}</button>
                         @endif
+                        </div>
                     </div>
                 </div>
             @empty

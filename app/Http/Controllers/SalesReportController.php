@@ -30,7 +30,6 @@ class SalesReportController extends Controller
         $start = Carbon::parse($from);
         $days = $start->diffInDays(Carbon::parse($to)) + 1;
         $by = $days > 62 ? 'month' : 'day';
-        $before = [$start->copy()->subDays($days)->toDateString(), $start->copy()->subDay()->toDateString()];
 
         // Every day (or month) in the dates, the empty ones too, oldest first: the bars.
         $found = $this->sales->periods($stage, $from, $to, $by)->keyBy('period');
@@ -44,9 +43,8 @@ class SalesReportController extends Controller
             })->values();
 
         return view('reports.sales', [
-            'from' => $from, 'to' => $to, 'stage' => $stage, 'by' => $by, 'before' => $before,
+            'from' => $from, 'to' => $to, 'stage' => $stage, 'by' => $by,
             'summary' => $this->sales->summary($from, $to),
-            'previous' => $this->sales->summary(...$before),
             'channels' => $this->sales->channels($stage, $from, $to),
             'products' => $this->sales->products($stage, $from, $to),
             'bars' => $bars,
@@ -85,7 +83,7 @@ class SalesReportController extends Controller
     }
 
     /** A popup's orders: one day (or month), one item or one channel at the chosen step. */
-    public function orders(Request $request): View
+    public function orders(Request $request): \Illuminate\Http\Response
     {
         [$from, $to, $stage] = $this->filters($request);
         $only = array_filter([
@@ -93,10 +91,12 @@ class SalesReportController extends Controller
             'item' => (int) $request->query('item') ?: null,
             'product' => (int) $request->query('product') ?: null,
             'channel' => array_key_exists((string) $request->query('channel'), Order::CHANNELS) ? $request->query('channel') : null,
+            'all' => $request->boolean('all') ?: null, // a whole step (its card)
         ]);
         abort_if($only === [], 404);
+        $list = $this->sales->orders($stage, $from, $to, $only, mb_substr(trim((string) $request->query('q')), 0, 60), max(1, (int) $request->query('page', 1)));
 
-        return view('reports._sales-orders', $this->sales->orders($stage, $from, $to, $only) + ['only' => $only, 'canOpen' => $request->user()->can('orders.edit')]);
+        return response()->view('reports._sales-orders', $list + ['only' => $only, 'canOpen' => $request->user()->can('orders.edit')])->header('X-Pages', (string) $list['pages']);
     }
 
     public function print(Request $request): View

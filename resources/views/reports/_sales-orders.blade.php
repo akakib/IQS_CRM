@@ -11,7 +11,6 @@
 <p class="mb-3 text-sm text-gray-600">
     {{ trans_choice(':n order|:n orders', $count, ['n' => number_format($count)]) }}
     @isset($only['item'])· {{ __('Returned: :n', ['n' => $returned]) }}@endisset
-    @if ($count > $rows->count())· {{ __('showing the first :n', ['n' => $rows->count()]) }}@endif
 </p>
 
 @if ($rows->isEmpty())

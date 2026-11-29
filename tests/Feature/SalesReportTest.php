@@ -85,6 +85,10 @@ class SalesReportTest extends TestCase
         $this->get(route('sales-report.orders', ['item' => $oil->id]))->assertOk()->assertSee($b->order_no)->assertDontSee($a->order_no)->assertSee('Returned: 0');
         $this->get(route('sales-report.orders', ['day' => today()->toDateString()]))->assertOk()->assertSee('3 orders');
         $this->get(route('sales-report.orders'))->assertNotFound();
+        // A whole step (its card), searched, a page at a time.
+        $this->get(route('sales-report.orders', ['all' => 1]))->assertOk()->assertSee('3 orders')->assertHeader('X-Pages', '1');
+        $this->get(route('sales-report.orders', ['all' => 1, 'q' => $b->order_no]))->assertOk()->assertSee('1 order')->assertSee($b->order_no)->assertDontSee($a->order_no);
+        $this->get(route('sales-report.index', ['list' => 1]))->assertOk()->assertDontSee('against the');
 
         // By category: the item with its sizes (kg apart from litres), and the item's orders across its sizes.
         $cat = $sales->categories($sales->products('confirmed', today()->toDateString(), today()->toDateString()))->firstWhere('name', 'No category');

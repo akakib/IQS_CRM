@@ -17,6 +17,9 @@ class SalesReport
 {
     public const STAGES = ['confirmed' => 'Confirmed', 'packed' => 'Packed', 'delivered' => 'Delivered'];
 
+    /** Orders on one page of a popup list. */
+    public const PER_PAGE = 25;
+
     /** @return array{order_id: int, at: string} rows of the orders that reached this step in the range (once each) */
     public function stage(string $stage, string $from, string $to): Builder
     {
@@ -198,29 +201,33 @@ class SalesReport
 
     /**
      * The orders behind a number on the page, for its popup: one day (or month), one item, or one channel
-     * at this step. At most 200, oldest first; with how many there are and how many came back (returned).
+     * or the whole step (its card), at this step. Oldest first, a page of PER_PAGE at a time, searched by order no,
+     * customer name or phone; with how many there are and how many came back (returned).
      *
-     * @param  array{day?: string, item?: int, product?: int, channel?: string}  $only
+     * @param  array{day?: string, item?: int, product?: int, channel?: string, all?: bool}  $only
      */
-    public function orders(string $stage, string $from, string $to, array $only): array
+    public function orders(string $stage, string $from, string $to, array $only, string $search = '', int $page = 1): array
     {
         $returned = implode(',', array_map('intval', OrderStatus::idsFor(['returned']) ?: [0]));
-        $q = DB::table('orders as o')->joinSub($this->stage($stage, $from, $to), 's', 's.order_id', '=', 'o.id')
+        $like = '%'.addcslashes($search, '%_\\').'%';
+        $q = DB::table('orders as o')->joinSub($this->stage($stage, $from, $to), 's', 's.order_id', '=', 'o.id')->join('customers as cu', 'cu.id', '=', 'o.customer_id')
+            ->when($search !== '', fn ($q) => $q->where(fn ($w) => $w->where('o.order_no', 'like', $like)->orWhere('cu.name', 'like', $like)->orWhere('o.ship_phone', 'like', $like)))
             ->when($only['day'] ?? null, fn ($q, $d) => $q->whereRaw('substr(s.at, 1, '.strlen($d).') = ?', [$d]))
             ->when($only['channel'] ?? null, fn ($q, $c) => $q->where('o.channel', $c))
             ->when($only['item'] ?? null, fn ($q, $v) => $q->whereExists(fn ($e) => $e->from('order_items as x')->whereColumn('x.order_id', 'o.id')->where('x.variant_id', $v)))
             ->when($only['product'] ?? null, fn ($q, $p) => $q->whereExists(fn ($e) => $e->from('order_items as x')->join('product_variants as xv', 'xv.id', '=', 'x.variant_id')->whereColumn('x.order_id', 'o.id')->where('xv.product_id', $p)));
         $count = (clone $q)->selectRaw("COUNT(*) as n, COALESCE(SUM(CASE WHEN o.status_id IN ($returned) THEN 1 ELSE 0 END), 0) as returned")->first();
         $item = (int) ($only['item'] ?? 0);
-        $rows = $q->join('customers as cu', 'cu.id', '=', 'o.customer_id')->leftJoin('users as u', 'u.id', '=', 'o.moderator_id')
+        $pages = max(1, (int) ceil($count->n / self::PER_PAGE));
+        $rows = $q->leftJoin('users as u', 'u.id', '=', 'o.moderator_id')
             ->selectRaw('o.id, o.order_no, o.channel, o.status_id, o.grand_total, s.at, cu.name as customer, u.name as moderator, CASE WHEN '.$this->returningSql().' THEN 1 ELSE 0 END as is_returning,
                 (SELECT COUNT(*) FROM order_items x WHERE x.order_id = o.id) as line_count,
                 (SELECT SUM(x.qty) FROM order_items x WHERE x.order_id = o.id AND x.variant_id = ?) as item_qty', [$item])
-            ->orderBy('s.at')->limit(200)->get();
+            ->orderBy('s.at')->orderBy('o.id')->offset((min($page, $pages) - 1) * self::PER_PAGE)->limit(self::PER_PAGE)->get();
         $first = DB::table('order_items as x')->join('product_variants as v', 'v.id', '=', 'x.variant_id')->join('products as p', 'p.id', '=', 'v.product_id')
             ->whereIn('x.order_id', $rows->pluck('id'))->orderBy('x.id')->get(['x.order_id', 'p.name', 'p.image_url'])->unique('order_id')->keyBy('order_id');
 
-        return ['rows' => $rows->each(function ($r) use ($first) { $r->first_item = $first[$r->id]->name ?? null; $r->first_image = $first[$r->id]->image_url ?? null; }), 'count' => (int) $count->n, 'returned' => (int) $count->returned];
+        return ['rows' => $rows->each(function ($r) use ($first) { $r->first_item = $first[$r->id]->name ?? null; $r->first_image = $first[$r->id]->image_url ?? null; }), 'count' => (int) $count->n, 'returned' => (int) $count->returned, 'pages' => $pages];
     }
 
     /** An earlier order of the same customer was delivered (fully or partly). */

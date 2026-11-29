@@ -1,4 +1,4 @@
-{{-- Sales report: the three steps side by side (tap one to see the rest of the page for it), where the
+{{-- Sales report: the three steps side by side (tap one: the rest of the page follows it and its orders open in the popup), where the
      orders came from (returning or new customer, per channel), by day, top items and categories.
      Every bar and every row with › opens its orders in the popup below (sales-report.orders). --}}
 @php
@@ -26,7 +26,7 @@
 
 <x-layouts.app :heading="__('Sales report')">
 <div x-data="{
-        pop: false, title: '', html: '', loading: false, order: null,
+        pop: false, title: '', html: '', loading: false, order: null, params: null, q: '', page: 1, pages: 1,
         metric: 'orders', itemMetric: 'money',
         bars: {{ \Illuminate\Support\Js::from($bars) }},
         items: {{ \Illuminate\Support\Js::from($items) }},
@@ -34,16 +34,24 @@
         get top() { const k = this.itemMetric; return [...this.items].sort((a, b) => b[k] - a[k]).slice(0, 10) },
         barText(b) { const v = b[this.metric]; return ! v ? '' : this.metric === 'money' ? (v >= 1000 ? (v / 1000).toFixed(1) + 'k' : Math.round(v)) : v },
         async show(params, title) {
-            this.title = title; this.order = null; this.html = ''; this.pop = true; this.loading = true;
+            this.params = params; this.q = ''; this.page = 1; this.pages = 1;
+            this.title = title; this.order = null; this.html = ''; this.pop = true;
+            await this.load();
+        },
+        async load() {
+            this.loading = true;
             try {
-                const r = await fetch(@js(route('sales-report.orders', $q())) + '&' + new URLSearchParams(params), { headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+                const r = await fetch(@js(route('sales-report.orders', $q())) + '&' + new URLSearchParams({ ...this.params, q: this.q, page: this.page }), { headers: { 'X-Requested-With': 'XMLHttpRequest' } });
                 this.html = r.ok ? await r.text() : @js('<p class="py-6 text-center text-sm text-red-600">'.e(__('Could not load the orders. Try again.')).'</p>');
+                this.pages = r.ok ? (parseInt(r.headers.get('X-Pages')) || 1) : 1;
+                this.$nextTick(() => { if (this.$refs.popList) this.$refs.popList.scrollTop = 0 });
             } finally { this.loading = false }
         },
+        go(n) { this.page = Math.min(this.pages, Math.max(1, n)); this.load() },
         showAll() { this.showTpl('allItems', @js(__('All items'))) },
-        showTpl(ref, title) { this.title = title; this.order = null; this.html = this.$refs[ref].innerHTML; this.pop = true },
+        showTpl(ref, title) { this.params = null; this.title = title; this.order = null; this.html = this.$refs[ref].innerHTML; this.pop = true },
         pick(e) { const b = e.target.closest('[data-order]'); if (b) this.order = { id: b.dataset.order, no: b.dataset.no } },
-    }" @keydown.escape.window="pop = false">
+    }" @keydown.escape.window="pop = false"@if (request()->boolean('list')) x-init="show({ all: 1 }, @js(__(SalesReport::STAGES[$stage])))"@endif>
 
     <x-tabs :tabs="['all' => [__('All sales'), route('sales-report.index', $q())], 'mine' => [__('My list'), route('sales-report.index', ['tab' => 'mine', 'stage' => $stage])]]" active="all" />
 
@@ -63,25 +71,20 @@
         <x-export-buttons :print="route('sales-report.print', $q())" :excel="route('sales-report.excel', $q())" size="md" />
     </div>
 
-    {{-- The three steps side by side, against the same number of days before. Tap one: the rest of the page follows it. --}}
-    <div class="grid gap-3 md:grid-cols-3">
+    {{-- The three steps side by side. Tap one: the rest of the page follows it, and its orders open in the popup (owner 2026-11-29). --}}
+    <div class="mb-5 grid gap-3 md:grid-cols-3">
         @foreach (SalesReport::STAGES as $key => $label)
             @php
                 $s = $summary[$key];
-                $p = $previous[$key]['orders'];
-                $change = $p ? (int) round(($s['orders'] - $p) / $p * 100) : null;
                 $extra = match ($key) {
                     'confirmed' => $s['orders'] ? __('avg :m an order', ['m' => $money($s['money'] / $s['orders'])]) : null,
                     'packed' => $summary['confirmed']['orders'] ? __(':p% of confirmed', ['p' => (int) round($s['orders'] / $summary['confirmed']['orders'] * 100)]) : null,
                     default => null,
                 };
             @endphp
-            <a href="{{ route('sales-report.index', $q(['stage' => $key])) }}" @class(['block rounded-2xl border p-4 transition', 'border-primary bg-primary-soft ring-1 ring-primary' => $stage === $key, 'border-gray-200 bg-white hover:border-primary' => $stage !== $key])>
+            <a href="{{ route('sales-report.index', $q(['stage' => $key, 'list' => 1])) }}" @if ($stage === $key) @click.prevent="show({ all: 1 }, @js(__($label)))" @endif @class(['block rounded-2xl border p-4 transition', 'border-primary bg-primary-soft ring-1 ring-primary' => $stage === $key, 'border-gray-200 bg-white hover:border-primary' => $stage !== $key])>
                 <span class="flex items-center justify-between gap-2">
                     <span class="text-sm font-semibold text-gray-600">{{ __($label) }}</span>
-                    @if ($change !== null)
-                        <span @class(['rounded-full px-2 py-0.5 text-xs font-bold tabular-nums', 'bg-green-100 text-green-800' => $change >= 0, 'bg-red-100 text-red-700' => $change < 0])>{{ $change >= 0 ? '▲' : '▼' }} {{ abs($change) }}%</span>
-                    @endif
                 </span>
                 <span class="mt-1 block text-3xl font-bold tabular-nums text-gray-900">{{ number_format($s['orders']) }} <span class="text-sm font-medium text-gray-500">{{ trans_choice('order|orders', $s['orders']) }}</span></span>
                 <span class="block text-base font-semibold tabular-nums text-gray-800">{{ $money($s['money']) }}</span>
@@ -91,9 +94,6 @@
             </a>
         @endforeach
     </div>
-    <p class="mb-5 mt-2 text-xs text-gray-500">{{ $days === 1
-        ? __('▲▼ against the day before (:a).', ['a' => \Illuminate\Support\Carbon::parse($before[0])->format('d M')])
-        : __('▲▼ against the :n days before (:a to :b).', ['n' => $days, 'a' => \Illuminate\Support\Carbon::parse($before[0])->format('d M'), 'b' => \Illuminate\Support\Carbon::parse($before[1])->format('d M')]) }}</p>
 
     {{-- Where the orders came from: returning or new customer, and per channel. --}}
     <section class="mb-5 rounded-2xl border border-gray-200 bg-white p-4">
@@ -253,9 +253,19 @@
                 </div>
                 <button type="button" @click="pop = false" class="text-xl leading-none text-gray-400 hover:text-gray-600" aria-label="{{ __('Close') }}">&times;</button>
             </div>
-            <div x-show="! order" class="min-h-0 overflow-y-auto px-5 py-3" @click="pick($event)">
-                <p x-show="loading" class="py-6 text-center text-sm text-gray-500">{{ __('Loading...') }}</p>
-                <div x-html="html"></div>
+            {{-- An order list can be searched and comes a page at a time. --}}
+            <div x-show="! order && params" class="shrink-0 border-b border-gray-100 px-5 py-2">
+                <input type="search" x-model="q" @input.debounce.350ms="page = 1; load()" placeholder="{{ __('Search order no, name or phone') }}" autocomplete="off"
+                    class="h-8 w-full rounded-lg border border-gray-300 px-3 text-sm focus:border-primary focus:ring-primary">
+            </div>
+            <div x-show="! order" x-ref="popList" class="min-h-0 overflow-y-auto px-5 py-3" @click="pick($event)">
+                <p x-show="loading && ! html" class="py-6 text-center text-sm text-gray-500">{{ __('Loading...') }}</p>
+                <div x-html="html" :class="loading ? 'opacity-50' : ''"></div>
+            </div>
+            <div x-show="! order && params && pages > 1" class="flex shrink-0 items-center justify-between gap-3 border-t border-gray-100 px-5 py-2 text-sm">
+                <button type="button" @click="go(page - 1)" :disabled="page <= 1 || loading" class="inline-flex h-8 items-center rounded-lg border border-gray-300 px-3 font-medium text-gray-700 hover:border-primary disabled:opacity-40">{{ __('Previous') }}</button>
+                <span class="tabular-nums text-gray-600">{{ __('Page') }} <span x-text="page"></span> {{ __('of') }} <span x-text="pages"></span></span>
+                <button type="button" @click="go(page + 1)" :disabled="page >= pages || loading" class="inline-flex h-8 items-center rounded-lg border border-gray-300 px-3 font-medium text-gray-700 hover:border-primary disabled:opacity-40">{{ __('Next') }}</button>
             </div>
             <template x-if="order">
                 <iframe :src="@js(route('desk.index', ['embed' => 1])) + '&order=' + order.id" title="{{ __('Order') }}" class="min-h-0 w-full flex-1 border-0 bg-gray-50"></iframe>

@@ -240,7 +240,6 @@
         </form>
     </div>
 </div>
-{{-- The Handover page in a frame (its own page, without the menu): loaded only on a computer. --}}
-<aside class="hidden lg:sticky lg:top-4 lg:block lg:min-w-0 lg:flex-1"><iframe x-data="{ load() { if (window.innerWidth >= 1024 && ! $el.src) $el.src = @js(route('handover.index', ['embed' => 1])) } }" x-init="load()" @resize.window.debounce="load()" title="{{ __('Handover') }}" class="h-[calc(100dvh-7rem)] w-full rounded-2xl border border-gray-200 bg-gray-50"></iframe></aside>
+@include('packaging._handover-side')
 </div>
 </x-layouts.app>

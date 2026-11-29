@@ -165,8 +165,8 @@ class PackagingController extends Controller
             ->when($filter === 'ongoing', fn ($q) => $q->whereRaw($ongoing))
             ->when($simple && $filter === 'all', fn ($q) => $q->whereRaw("NOT {$ongoing}"))
             ->when($search !== '', $find)
-            ->orderByRaw("{$red} DESC, {$orange} DESC")->orderBy('o.packaging_sent_at')->orderBy('o.id')
-            ->selectRaw("o.id, o.order_no, o.status_id, o.packaging_sent_at, o.packaging_started_at, o.packer_id, o.ship_district, o.ship_thana, o.edited_after_pack,
+            ->orderBy('o.created_at')->orderBy('o.id') // always oldest first (owner 2026-11-29): placed first on top, a new order joins at the end
+            ->selectRaw("o.id, o.order_no, o.status_id, o.created_at, o.packaging_sent_at, o.packaging_started_at, o.packer_id, o.ship_district, o.ship_thana, o.edited_after_pack,
                 m.name as moderator, p.name as packer, {$red} as is_red, {$orange} as is_orange,
                 (SELECT COUNT(*) FROM order_items i WHERE i.order_id = o.id) as items")
             ->paginate(self::PER_PAGE)->withQueryString();

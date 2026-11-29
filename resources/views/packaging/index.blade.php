@@ -329,7 +329,8 @@
                             <p x-show="previews[{{ $o->id }}].note" class="mb-2 rounded-lg bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">{{ __('Customer note') }}: <span x-text="previews[{{ $o->id }}].note"></span></p>
                             <p x-show="previews[{{ $o->id }}].packer_note" class="mb-2 whitespace-pre-line rounded-lg bg-orange-50 px-3 py-2 text-sm font-medium text-orange-900">{{ __('For packer') }}: <span x-text="previews[{{ $o->id }}].packer_note"></span></p>
                             <p x-show="previews[{{ $o->id }}].repack" class="mb-2 rounded-lg bg-red-50 px-3 py-2 text-sm font-medium text-red-700">{{ __('Edited after packaging. Change the box:') }} <span x-text="previews[{{ $o->id }}].diff"></span></p>
-                            @if ($o->moderator)<p class="mb-2 text-xs text-gray-500">{{ __('Prepared by') }} {{ $o->moderator }}</p>@endif
+                            {{-- Who prepared it (left) and when the order was placed (right, owner 2026-11-29). --}}
+                            <p class="mb-2 flex justify-between gap-2 text-xs text-gray-500"><span>@if ($o->moderator){{ __('Prepared by') }} {{ $o->moderator }}@endif</span><span>{{ __('Placed') }} {{ \Illuminate\Support\Carbon::parse($o->created_at)->format('d M, g:i A') }}</span></p>
                             <div class="divide-y divide-gray-200 rounded-lg border border-gray-200 bg-white">
                                 <template x-for="i in previews[{{ $o->id }}].items" :key="i.id">
                                     <div class="flex items-center justify-between gap-3 px-3 py-2.5">

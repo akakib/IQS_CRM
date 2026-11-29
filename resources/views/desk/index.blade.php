@@ -166,7 +166,7 @@
             class="h-10 min-w-0 flex-1 text-ellipsis rounded-lg border border-gray-300 px-3 text-sm placeholder:text-ellipsis focus:border-primary focus:outline-none max-md:px-2.5 max-md:placeholder:text-[13px] md:h-9 md:min-w-40 md:max-w-xs">
         {{-- Dates for everyone: a moderator filters their own orders by day too. --}}
             <div @class(['flex shrink-0 items-center gap-2 md:contents', 'max-md:w-34' => $wide])>
-            <span data-range class="min-w-0 max-md:flex-1 max-md:[&>div]:w-full max-md:[&>div>button]:w-full md:shrink-0"><x-simple-select name="range" :options="['' => __('All open'), 'today' => __('Today'), '7' => __('7 days'), '30' => __('30 days'), 'custom' => __('Custom dates')]" :value="$range === 'open' ? '' : $range" /></span>
+            <span data-range class="min-w-0 max-md:flex-1 max-md:[&>div]:w-full max-md:[&>div>button]:w-full md:shrink-0"><x-simple-select name="range" :options="['' => __('All open'), 'today' => __('Today'), 'yesterday' => __('Yesterday'), '7' => __('7 days'), '30' => __('30 days'), 'custom' => __('Custom dates')]" :value="$range === 'open' ? '' : $range" /></span>
             </div>
             {{-- Custom dates: the two days show as soon as it is picked, no reload. --}}
             <div x-show="range === 'custom'" x-cloak class="grid w-full grid-cols-2 gap-2 md:flex md:w-auto">

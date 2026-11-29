@@ -182,8 +182,11 @@ class DeskTest extends TestCase
         $this->get('/desk?tab=verify&order='.$b->id)->assertOk()->assertSee($b->order_no);
         $this->assertSame($this->rima->id, $b->fresh()->moderator_id);
         // A range hides older open work from the list; "All open" never does.
+        $this->travelTo(now()->addDay());
+        $this->get('/desk?tab=verify&range=yesterday')->assertOk()->assertSee('Anika Rahman');
         $this->travelTo(now()->addDays(2));
         $this->get('/desk?tab=verify&range=today')->assertOk()->assertDontSee('Anika Rahman');
+        $this->get('/desk?tab=verify&range=yesterday')->assertOk()->assertDontSee('Anika Rahman');
         $this->get('/desk?tab=verify')->assertOk()->assertSee('Anika Rahman');
     }
 

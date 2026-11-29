@@ -197,8 +197,16 @@ class OrderHttpTest extends TestCase
     {
         $this->assertSame('fb_ad', Order::sourceFromUtm(['source' => 'facebook', 'medium' => 'paid', 'source_type' => 'utm'], false));
         $this->assertSame('ig_ad', Order::sourceFromUtm(['source' => 'ig', 'medium' => 'paid'], true));
-        $this->assertSame('other', Order::sourceFromUtm(['source' => 'google', 'medium' => 'cpc'], false));
-        $this->assertSame('organic', Order::sourceFromUtm(['source' => 'facebook.com', 'medium' => 'referral', 'source_type' => 'referral'], false));
+        $this->assertSame('google_ad', Order::sourceFromUtm(['source' => 'google', 'medium' => 'cpc'], true));
+        $this->assertSame('google_ad', Order::sourceFromUtm(['source' => '(direct)', 'source_type' => 'typein', 'entry' => 'https://x.test/?gclid=abc'], false));
+        $this->assertSame('fb_ad', Order::sourceFromUtm(['source' => '120244846712950307', 'medium' => '120244846712960307'], false));
+        $this->assertSame('fb_ad', Order::sourceFromUtm(['source' => '{{site_source_name}}', 'medium' => 'paid'], false));
+        $this->assertSame('tiktok_ad', Order::sourceFromUtm(['source' => 'TikTok', 'medium' => 'paid'], false));
+        $this->assertSame('other', Order::sourceFromUtm(['source' => '', 'medium' => 'cpc'], false));
+        $this->assertSame('google', Order::sourceFromUtm(['source' => 'google', 'medium' => 'organic', 'source_type' => 'organic'], false));
+        $this->assertSame('direct', Order::sourceFromUtm(['source' => '(direct)', 'source_type' => 'typein'], false));
+        $this->assertSame('Tiktok Ad', Order::adSourceLabel('tiktok_ad'));
+        $this->assertSame('social', Order::sourceFromUtm(['source' => 'facebook.com', 'medium' => 'referral', 'source_type' => 'referral'], false));
         $this->assertSame('organic', Order::sourceFromUtm(null, false));
         $this->assertSame('repeat', Order::sourceFromUtm(['source' => 'google', 'medium' => 'organic'], true));
     }

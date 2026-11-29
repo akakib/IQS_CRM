@@ -148,6 +148,8 @@ class WooOrderIntake
 
         [$items, $outOfStock] = $this->items($p['line_items'] ?? []);
         $meta = collect($p['meta_data'] ?? [])->pluck('value', 'key');
+        // An ad's name arrives with + for each space: read as the name was typed.
+        $plain = fn ($v) => is_string($v) && $v !== '' ? str_replace('+', ' ', $v) : null;
 
         $order = $this->orders->create([
             'channel' => 'web',
@@ -164,15 +166,21 @@ class WooOrderIntake
             'customer_note' => ($p['customer_note'] ?? '') ?: null,
             'fbp' => $meta['_fbp'] ?? null,
             'fbc' => $meta['_fbc'] ?? null,
+            // The whole attribution the website kept, so the source is told from all of it (ad ids, the first page's address).
             'utm' => array_filter([
                 'source' => $meta['_wc_order_attribution_utm_source'] ?? null,
                 'medium' => $meta['_wc_order_attribution_utm_medium'] ?? null,
-                'campaign' => $meta['_wc_order_attribution_utm_campaign'] ?? null,
-                'content' => $meta['_wc_order_attribution_utm_content'] ?? null,
+                'campaign' => $plain($meta['_wc_order_attribution_utm_campaign'] ?? null),
+                'content' => $plain($meta['_wc_order_attribution_utm_content'] ?? null),
+                'term' => $plain($meta['_wc_order_attribution_utm_term'] ?? null),
+                'id' => $meta['_wc_order_attribution_utm_id'] ?? null,
                 'source_type' => $meta['_wc_order_attribution_source_type'] ?? null,
+                'referrer' => $meta['_wc_order_attribution_referrer'] ?? null,
+                'entry' => $meta['_wc_order_attribution_session_entry'] ?? null,
+                'device' => $meta['_wc_order_attribution_device_type'] ?? null,
             ]) ?: null,
-            'source_campaign' => $meta['_wc_order_attribution_utm_campaign'] ?? null,
-            'ad_code' => $meta['_wc_order_attribution_utm_content'] ?? null, // the ad's name, when the ad's link carries utm_content
+            'source_campaign' => $plain($meta['_wc_order_attribution_utm_campaign'] ?? null),
+            'ad_code' => $plain($meta['_wc_order_attribution_utm_content'] ?? null), // the ad's name, when the ad's link carries utm_content
         ], null, 'webhook');
 
         $this->orders->note($order, 'system', __('Imported from website order #:n (:m).', ['n' => $p['number'] ?? $p['id'], 'm' => $p['payment_method_title'] ?? $p['payment_method'] ?? 'COD']), null);

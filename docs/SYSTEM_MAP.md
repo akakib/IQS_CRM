@@ -103,6 +103,7 @@ Use these; never write a second version.
 | Credit for a delivery (dashboard, Telegram, KPI, Scorecard, Return report) | Whoever confirmed it, else the moderator (`COALESCE(confirmed_by, moderator_id)`) |
 | Return counts | Returned = the customer kept nothing. A partial delivery is a delivered parcel; only its returned pieces count (Return report By product, tile "Partly returned"). Rate = returned / (returned + delivered), same as KPI |
 | Another open order of the same customer (duplicate) | `OrderService::openDuplicateOf()`: open (not final, not cancelled) and inside Settings > Orders duplicate window; create, booking and the desk all use it |
+| How the customer found us (source: which ad, Google search, direct) | `Order::sourceFromUtm()` for a website order (from the whole WooCommerce attribution kept in `orders.utm`), the order form for the rest; names from `Order::adSourceLabel()`. A new ad platform gets its own key by itself (`tiktok_ad`). Channel is a different thing: where the order was placed. Used by Analysis > By source and the Any source filter on Order management |
 | Normalize or find phone numbers | `App\Support\Phone::normalize()` / `Phone::extract()` |
 | Call recording or screenshot: check, keep, open | `Calls/CallProof` (`check`, `take`, `find`, `response`) |
 | Move call files to Google Drive | `calls:proofs-to-drive` command (after each saved call, Move now, and the scheduler) |

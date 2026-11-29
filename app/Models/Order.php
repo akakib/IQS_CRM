@@ -49,34 +49,67 @@ class Order extends Model
 
     /** Where the customer found us: an ad (which one in ad_code) or not. Picked on every order made by hand. */
     public const SOURCES = [
-        'fb_ad' => 'Facebook Ad', 'ig_ad' => 'Instagram Ad', 'wa_ad' => 'WhatsApp Ad', 'organic' => 'Organic', 'repeat' => 'Repeat customer', 'other' => 'Other',
+        'fb_ad' => 'Facebook Ad', 'ig_ad' => 'Instagram Ad', 'wa_ad' => 'WhatsApp Ad', 'google_ad' => 'Google Ad',
+        'google' => 'Google search', 'social' => 'Facebook / Instagram', 'direct' => 'Direct',
+        'organic' => 'Organic', 'repeat' => 'Repeat customer', 'other' => 'Other',
     ];
 
+    /** A link's medium that means somebody paid for the click. */
+    private const PAID_MEDIUMS = ['paid', 'cpc', 'ppc', 'paid_social', 'paidsocial', 'paid-social', 'ad', 'ads', 'cpm', 'display'];
+
+    /** An ad platform not in the list still gets its own name: tiktok_ad reads "Tiktok Ad". */
     public static function adSourceLabel(?string $key): string
     {
-        return $key === null ? __('Not set') : __(self::SOURCES[$key] ?? ucfirst($key));
+        return match (true) {
+            $key === null => __('Not set'),
+            isset(self::SOURCES[$key]) => __(self::SOURCES[$key]),
+            str_ends_with($key, '_ad') => \Illuminate\Support\Str::headline(substr($key, 0, -3)).' '.__('Ad'),
+            default => ucfirst($key),
+        };
     }
 
     /**
-     * A website order's source from its WooCommerce attribution: a paid Meta link is that ad; any other paid link is Other;
-     * no paid link is a repeat customer (an earlier order) or Organic.
+     * A website order's source from its WooCommerce attribution (owner 2026-11-29: an ad on any platform is known).
+     * An ad first: a paid medium, a Meta link whose tags carry ids (or an unfilled {{macro}}), or an ad click id in the
+     * first page's address. Then the owner's rule, a customer with an earlier order is Repeat. Then where the visit came
+     * from: Google search, Facebook / Instagram with no ad tag, Direct, and Organic for the rest.
      *
-     * @param  array<string, string>|null  $utm
+     * @param  array<string, string>|null  $utm  source, medium, source_type, entry (first page address) as the website sent them
      */
     public static function sourceFromUtm(?array $utm, bool $hasEarlierOrder): string
     {
-        $source = strtolower((string) ($utm['source'] ?? ''));
-        $paid = in_array(strtolower((string) ($utm['medium'] ?? '')), ['paid', 'cpc', 'ppc', 'paid_social', 'paidsocial', 'ad', 'ads'], true);
-        if ($paid) {
+        $utm = array_map(fn ($v) => strtolower(trim((string) $v)), $utm ?? []);
+        $source = $utm['source'] ?? '';
+        $entry = $utm['entry'] ?? '';
+        $metaIds = (bool) preg_match('/^\d{10,}$/', $source) || str_contains($source.($utm['medium'] ?? ''), '{{');
+        $click = match (true) {
+            (bool) preg_match('/[?&](gclid|gbraid|wbraid)=/', $entry) => 'google',
+            (bool) preg_match('/[?&]ttclid=/', $entry) => 'tiktok',
+            (bool) preg_match('/[?&]msclkid=/', $entry) => 'bing',
+            default => null,
+        };
+
+        if ($metaIds || $click || in_array($utm['medium'] ?? '', self::PAID_MEDIUMS, true)) {
+            $from = $metaIds ? 'facebook' : (in_array($utm['medium'] ?? '', self::PAID_MEDIUMS, true) && $source !== '' ? $source : (string) $click);
+            $slug = substr(preg_replace('/[^a-z0-9]+/', '', $from), 0, 17);
+
             return match (true) {
-                (bool) preg_match('/instagram|^ig$/', $source) => 'ig_ad',
-                (bool) preg_match('/whatsapp|^wa$/', $source) => 'wa_ad',
-                (bool) preg_match('/facebook|^fb$|meta/', $source) => 'fb_ad',
+                (bool) preg_match('/instagram|^ig$/', $from) => 'ig_ad',
+                (bool) preg_match('/whatsapp|^wa$/', $from) => 'wa_ad',
+                (bool) preg_match('/facebook|^fb$|meta|messenger|^msg$|^an$|threads|^th$/', $from) => 'fb_ad',
+                (bool) preg_match('/google|adwords|youtube/', $from) => 'google_ad',
+                $slug !== '' => $slug.'_ad',
                 default => 'other',
             };
         }
 
-        return $hasEarlierOrder ? 'repeat' : 'organic';
+        return match (true) {
+            $hasEarlierOrder => 'repeat',
+            str_contains($source, 'google') => 'google',
+            (bool) preg_match('/facebook|instagram|^fb$|^ig$|fb\.com|messenger/', $source) => 'social',
+            ($utm['source_type'] ?? '') === 'typein' || $source === '(direct)' => 'direct',
+            default => 'organic',
+        };
     }
 
     public static function channelLabel(?string $key): string

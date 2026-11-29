@@ -117,7 +117,7 @@ class DeskController extends Controller
                 ->when($channel, fn ($w, $c) => $w->where('orders.channel', $c))
                 // One Source list: a platform (how the customer found us) or a place the order was taken (Website, Messenger...).
                 ->when($source, fn ($w, $p) => $w->where(fn ($x) => $x->whereIn('orders.ad_source', Order::platformKeys($p))
-                    ->when($p !== 'other' && isset(Order::CHANNELS[$p]), fn ($y) => $y->orWhere('orders.channel', $p))))
+                    ->when(isset(Order::CHANNELS[$p]), fn ($y) => $y->orWhere('orders.channel', $p))))
                 ->when($type === 'ads', fn ($w) => $w->whereRaw(Order::IS_AD_SQL))
                 ->when($type === 'organic', fn ($w) => $w->whereNotNull('orders.ad_source')->whereRaw('NOT '.Order::IS_AD_SQL))
                 ->when($term !== '', fn ($w) => $w->where(fn ($x) => $x

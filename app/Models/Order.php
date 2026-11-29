@@ -62,7 +62,7 @@ class Order extends Model
      */
     public const PLATFORMS = [
         'facebook' => 'Facebook', 'instagram' => 'Instagram', 'google' => 'Google', 'whatsapp' => 'WhatsApp', 'tiktok' => 'TikTok',
-        'direct' => 'Direct', 'other' => 'Unknown',
+        'direct' => 'Direct', 'other' => 'Other',
     ];
 
     private const PLATFORM_OF = ['fb_ad' => 'facebook', 'ig_ad' => 'instagram', 'wa_ad' => 'whatsapp', 'organic' => 'other', 'repeat' => 'other'];

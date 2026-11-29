@@ -106,15 +106,18 @@ class DeskController extends Controller
         $byCn = $term !== '' ? DB::table('shipments')->where('consignment_id', $term)->orWhere('tracking_code', strtoupper($term))->limit(20)->pluck('order_id')->all() : [];
         $staffId = $wide && ctype_digit((string) $request->query('moderator')) ? (int) $request->query('moderator') : null;
         $channel = $wide && isset(Order::CHANNELS[$request->query('channel')]) ? (string) $request->query('channel') : null;
-        // How the customer found us (an ad platform not in the list has its own key, e.g. tiktok_ad).
-        $source = $wide && preg_match('/^[a-z0-9_]{1,20}$/', (string) $request->query('source')) ? (string) $request->query('source') : null;
+        // How the customer found us, as two filters: Source is the platform (Facebook, Google...), Type is Ads or Organic.
+        $source = $wide && preg_match('/^[a-z0-9]{1,17}$/', (string) $request->query('source')) ? (string) $request->query('source') : null;
+        $type = $wide && in_array($request->query('type'), ['ads', 'organic'], true) ? (string) $request->query('type') : null;
         // Biggest first: owner and managers only (a moderator works the oldest first and cannot pick the big ones).
         $biggest = $wide && $request->query('sort') === 'biggest';
-        $scope = function ($q) use ($everyone, $user, $term, $digits, $byCn, $staffId, $channel, $source) {
+        $scope = function ($q) use ($everyone, $user, $term, $digits, $byCn, $staffId, $channel, $source, $type) {
             return $q->when(! $everyone, fn ($w) => $w->where('orders.moderator_id', $user->id))
                 ->when($staffId, fn ($w, $id) => $w->where('orders.moderator_id', $id))
                 ->when($channel, fn ($w, $c) => $w->where('orders.channel', $c))
-                ->when($source, fn ($w, $c) => $w->where('orders.ad_source', $c))
+                ->when($source, fn ($w, $p) => $w->whereIn('orders.ad_source', Order::platformKeys($p)))
+                ->when($type === 'ads', fn ($w) => $w->whereRaw(Order::IS_AD_SQL))
+                ->when($type === 'organic', fn ($w) => $w->whereNotNull('orders.ad_source')->whereRaw('NOT '.Order::IS_AD_SQL))
                 ->when($term !== '', fn ($w) => $w->where(fn ($x) => $x
                     ->where('orders.order_no', strtoupper($term))
                     ->when(strlen($digits) >= 4, fn ($x) => $x->orWhere('orders.ship_phone', 'like', '%'.substr($digits, -10).'%')->orWhere('orders.order_no', 'IQ'.$digits)->orWhere('orders.external_ref', $digits))
@@ -123,7 +126,7 @@ class DeskController extends Controller
         };
         $keep = array_filter(['q' => $term, 'who' => $wide && ! $everyone ? 'mine' : null, 'range' => $range === 'open' ? null : $range,
             'from' => $range === 'custom' ? $from->toDateString() : null, 'to' => $range === 'custom' ? $to->toDateString() : null,
-            'moderator' => $staffId, 'channel' => $channel, 'source' => $source, 'sort' => $biggest ? 'biggest' : null], fn ($v) => $v !== null && $v !== '');
+            'moderator' => $staffId, 'channel' => $channel, 'source' => $source, 'type' => $type, 'sort' => $biggest ? 'biggest' : null], fn ($v) => $v !== null && $v !== '');
 
         $select = [];
         $bindings = [];
@@ -216,7 +219,7 @@ class DeskController extends Controller
 
         return view('desk.index', [
             'wide' => $wide, 'everyone' => $everyone, 'keep' => $keep, 'range' => $range, 'from' => $from, 'to' => $to, 'term' => $term,
-            'staffId' => $staffId, 'channel' => $channel, 'source' => $source,
+            'staffId' => $staffId, 'channel' => $channel, 'source' => $source, 'type' => $type,
             'staffOptions' => $wide ? \App\Models\User::where('is_active', true)->orderBy('name')->pluck('name', 'id')->all() : [],
             'tab' => $tab,
             'counts' => $counts,

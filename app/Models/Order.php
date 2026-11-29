@@ -48,11 +48,35 @@ class Order extends Model
     }
 
     /** Where the customer found us: an ad (which one in ad_code) or not. Picked on every order made by hand. */
+    /** One key per source and type together: fb_ad is Facebook + Ads, facebook is Facebook + Organic. */
     public const SOURCES = [
         'fb_ad' => 'Facebook Ad', 'ig_ad' => 'Instagram Ad', 'wa_ad' => 'WhatsApp Ad', 'google_ad' => 'Google Ad',
-        'google' => 'Google search', 'social' => 'Facebook / Instagram', 'direct' => 'Direct',
+        'facebook' => 'Facebook Organic', 'instagram' => 'Instagram Organic', 'google' => 'Google Organic', 'direct' => 'Direct',
         'organic' => 'Organic', 'repeat' => 'Repeat customer', 'other' => 'Other',
     ];
+
+    /** The Source filter (owner 2026-11-29): the platform alone; Ads or Organic is its own filter, Type. */
+    public const PLATFORMS = [
+        'facebook' => 'Facebook', 'instagram' => 'Instagram', 'google' => 'Google', 'whatsapp' => 'WhatsApp', 'tiktok' => 'TikTok',
+        'direct' => 'Direct', 'repeat' => 'Repeat customer', 'other' => 'Other',
+    ];
+
+    private const PLATFORM_OF = ['fb_ad' => 'facebook', 'ig_ad' => 'instagram', 'wa_ad' => 'whatsapp', 'organic' => 'other'];
+
+    /** The platform of a source key: fb_ad and facebook are both Facebook; tiktok_ad is TikTok. */
+    public static function platformOf(string $key): string
+    {
+        return self::PLATFORM_OF[$key] ?? (str_ends_with($key, '_ad') ? substr($key, 0, -3) : $key);
+    }
+
+    /** Every source key of a platform, for a query: facebook is [facebook, facebook_ad, fb_ad]. @return list<string> */
+    public static function platformKeys(string $platform): array
+    {
+        return array_values(array_unique([$platform, $platform.'_ad', ...array_keys(self::PLATFORM_OF, $platform, true)]));
+    }
+
+    /** Ads: a key ending in _ad, or Other (a paid order whose platform is not known). Usable on MySQL and SQLite. */
+    public const IS_AD_SQL = "(orders.ad_source LIKE '%!_ad' ESCAPE '!' OR orders.ad_source = 'other')";
 
     /** A link's medium that means somebody paid for the click. */
     private const PAID_MEDIUMS = ['paid', 'cpc', 'ppc', 'paid_social', 'paidsocial', 'paid-social', 'ad', 'ads', 'cpm', 'display'];
@@ -64,7 +88,7 @@ class Order extends Model
             $key === null => __('Not set'),
             isset(self::SOURCES[$key]) => __(self::SOURCES[$key]),
             str_ends_with($key, '_ad') => \Illuminate\Support\Str::headline(substr($key, 0, -3)).' '.__('Ad'),
-            default => ucfirst($key),
+            default => \Illuminate\Support\Str::headline($key).' '.__('Organic'),
         };
     }
 
@@ -72,7 +96,7 @@ class Order extends Model
      * A website order's source from its WooCommerce attribution (owner 2026-11-29: an ad on any platform is known).
      * An ad first: a paid medium, a Meta link whose tags carry ids (or an unfilled {{macro}}), or an ad click id in the
      * first page's address. Then the owner's rule, a customer with an earlier order is Repeat. Then where the visit came
-     * from: Google search, Facebook / Instagram with no ad tag, Direct, and Organic for the rest.
+     * from, with no ad: Google, Facebook, Instagram, TikTok, Direct, and Organic for the rest.
      *
      * @param  array<string, string>|null  $utm  source, medium, source_type, entry (first page address) as the website sent them
      */
@@ -106,7 +130,9 @@ class Order extends Model
         return match (true) {
             $hasEarlierOrder => 'repeat',
             str_contains($source, 'google') => 'google',
-            (bool) preg_match('/facebook|instagram|^fb$|^ig$|fb\.com|messenger/', $source) => 'social',
+            (bool) preg_match('/instagram|^ig$/', $source) => 'instagram',
+            (bool) preg_match('/facebook|^fb$|fb\.com|messenger/', $source) => 'facebook',
+            str_contains($source, 'tiktok') => 'tiktok',
             ($utm['source_type'] ?? '') === 'typein' || $source === '(direct)' => 'direct',
             default => 'organic',
         };

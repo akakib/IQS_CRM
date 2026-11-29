@@ -99,7 +99,7 @@
          waiting orders with Take next on its right. A computer: the same pieces on one row.
          Search and filters change the page in place (desk-filters.js). --}}
     @php $anyWaiting = $waiting + $advanceWaiting; @endphp
-    @php $filtersOn = count(array_intersect_key($keep, ['moderator' => 1, 'channel' => 1, 'source' => 1])); @endphp
+    @php $filtersOn = count(array_intersect_key($keep, ['moderator' => 1, 'channel' => 1, 'source' => 1, 'type' => 1])); @endphp
     <div x-data="deskFilters({ range: @js($range === 'open' ? '' : $range), who: @js($wide && ! $everyone ? 'mine' : ''), base: @js(route('desk.index')) })"
         {{-- The Filters sheet lives in this card: while it is open the card goes over the bottom bar and the top bar. --}}
         :style="sheet ? 'z-index: 60' : ''"
@@ -182,12 +182,14 @@
                 <p class="mb-1 text-sm font-semibold text-gray-800 md:hidden">{{ __('Filters') }}</p>
                 <span x-show="who !== 'mine'" class="contents max-md:[&>div>button]:w-full"><x-simple-select name="moderator" :options="['' => __('Anyone')] + $staffOptions" :value="(string) ($staffId ?? '')" /></span>
                 <span class="contents max-md:[&>div>button]:w-full"><x-simple-select name="channel" :options="['' => __('Any channel')] + array_map('__', \App\Models\Order::CHANNELS)" :value="$channel ?? ''" /></span>
-                {{-- How the customer found us: the fixed list, plus any other ad platform orders already carry (1 small query on an indexed column). --}}
+                {{-- How the customer found us, as two filters (owner 2026-11-29): Source is the platform, Type is Ads or Organic.
+                     The list also has any other platform orders already carry (1 small query on an indexed column). --}}
                 @php
-                    $sourceOptions = array_map('__', \App\Models\Order::SOURCES);
-                    foreach (\Illuminate\Support\Facades\DB::table('orders')->whereNotNull('ad_source')->whereNotIn('ad_source', array_keys($sourceOptions))->distinct()->limit(20)->pluck('ad_source') as $k) { $sourceOptions[$k] = \App\Models\Order::adSourceLabel($k); }
+                    $sourceOptions = array_map('__', \App\Models\Order::PLATFORMS);
+                    foreach (\Illuminate\Support\Facades\DB::table('orders')->whereNotNull('ad_source')->distinct()->limit(50)->pluck('ad_source') as $k) { $sourceOptions[$pf = \App\Models\Order::platformOf($k)] ??= \Illuminate\Support\Str::headline($pf); }
                 @endphp
                 <span class="contents max-md:[&>div>button]:w-full"><x-simple-select name="source" :options="['' => __('Any source')] + $sourceOptions" :value="$source ?? ''" /></span>
+                <span class="contents max-md:[&>div>button]:w-full"><x-simple-select name="type" :options="['' => __('Any type'), 'ads' => __('Ads'), 'organic' => __('Organic')]" :value="$type ?? ''" /></span>
                 <div class="mt-2 flex items-center gap-2 md:ml-auto md:mt-0">
                     @if ($keep)
                         <a href="{{ route('desk.index', ['tab' => $tab]) }}" class="flex h-10 items-center rounded-lg border border-gray-300 px-3 text-sm text-gray-600 hover:bg-gray-50 md:h-9">{{ __('Clear') }}</a>

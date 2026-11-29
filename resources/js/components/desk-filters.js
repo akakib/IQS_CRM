@@ -25,7 +25,7 @@ export default ({ range, who, base }) => ({
 
     count() {
         const f = this.fields();
-        this.n = ['moderator', 'channel', 'source'].filter((k) => f.get(k)).length; // what sits behind the phone's Filters button
+        this.n = ['moderator', 'channel', 'source', 'type'].filter((k) => f.get(k)).length; // what sits behind the phone's Filters button
     },
 
     setWho(w) {

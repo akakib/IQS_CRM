@@ -209,7 +209,7 @@ class OrderHttpTest extends TestCase
         $this->assertSame('facebook', Order::sourceFromUtm(['source' => 'facebook.com', 'medium' => 'referral', 'source_type' => 'referral'], false));
         $this->assertSame('instagram', Order::sourceFromUtm(['source' => 'l.instagram.com', 'medium' => 'referral'], false));
         $this->assertSame(['facebook', 'tiktok', 'google', 'other'], array_map([Order::class, 'platformOf'], ['fb_ad', 'tiktok_ad', 'google', 'organic']));
-        $this->assertSame(['facebook', 'facebook_ad', 'fb_ad', 'wa_ad'], Order::platformKeys('facebook'));
+        $this->assertSame(['facebook', 'facebook_ad', 'fb_ad'], Order::platformKeys('facebook'));
         $this->assertSame(['other', 'other_ad', 'organic', 'repeat'], Order::platformKeys('other'));
         $this->assertSame('organic', Order::sourceFromUtm(null, false));
         $this->assertSame('repeat', Order::sourceFromUtm(['source' => 'google', 'medium' => 'organic'], true));

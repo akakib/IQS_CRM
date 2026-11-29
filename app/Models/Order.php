@@ -57,15 +57,15 @@ class Order extends Model
 
     /**
      * The Source filter (owner 2026-11-29): the platform alone; Ads or Organic is its own filter, Medium.
-     * WhatsApp is not here: it is where the customer wrote (the channel), and its ad runs on Facebook.
+     * WhatsApp is here by the owner's word (2026-11-29): an order from a WhatsApp ad.
      * Repeat customer is not here either: it is no platform, so it counts as Organic with the source not known.
      */
     public const PLATFORMS = [
-        'facebook' => 'Facebook', 'instagram' => 'Instagram', 'google' => 'Google', 'tiktok' => 'TikTok',
+        'facebook' => 'Facebook', 'instagram' => 'Instagram', 'google' => 'Google', 'whatsapp' => 'WhatsApp', 'tiktok' => 'TikTok',
         'direct' => 'Direct', 'other' => 'Unknown',
     ];
 
-    private const PLATFORM_OF = ['fb_ad' => 'facebook', 'wa_ad' => 'facebook', 'ig_ad' => 'instagram', 'organic' => 'other', 'repeat' => 'other'];
+    private const PLATFORM_OF = ['fb_ad' => 'facebook', 'ig_ad' => 'instagram', 'wa_ad' => 'whatsapp', 'organic' => 'other', 'repeat' => 'other'];
 
     /** The platform of a source key: fb_ad and facebook are both Facebook; tiktok_ad is TikTok. */
     public static function platformOf(string $key): string
@@ -73,7 +73,7 @@ class Order extends Model
         return self::PLATFORM_OF[$key] ?? (str_ends_with($key, '_ad') ? substr($key, 0, -3) : $key);
     }
 
-    /** Every source key of a platform, for a query: facebook is [facebook, facebook_ad, fb_ad, wa_ad]. @return list<string> */
+    /** Every source key of a platform, for a query: facebook is [facebook, facebook_ad, fb_ad]. @return list<string> */
     public static function platformKeys(string $platform): array
     {
         return array_values(array_unique([$platform, $platform.'_ad', ...array_keys(self::PLATFORM_OF, $platform, true)]));

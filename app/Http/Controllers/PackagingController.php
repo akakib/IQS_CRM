@@ -538,7 +538,9 @@ class PackagingController extends Controller
             'store' => (string) settings('store.label_name'),
             'next' => app(BatchService::class)->nextUp($user),
             'recent' => DB::table('batches')->where('created_at', '>=', today())->orderByDesc('id')->limit(10)->get(['id', 'batch_no', 'released_at',
-                DB::raw('(SELECT COUNT(*) FROM orders o WHERE o.batch_id = batches.id) as orders')]),
+                DB::raw('(SELECT COUNT(*) FROM orders o WHERE o.batch_id = batches.id) as orders'),
+                // Still to hand over (packing or packed): 0 = the whole batch went to the rider, shown grey.
+                DB::raw('(SELECT COUNT(*) FROM orders o WHERE o.batch_id = batches.id AND o.status_id IN ('.(implode(',', array_map('intval', \App\Models\OrderStatus::idsFor(['ready_for_packaging', 'packed', 'ready_for_pickup']))) ?: '0').')) as left_n')]),
         ]);
     }
 

@@ -20,8 +20,10 @@ return [
         ['All orders', 'orders.index', 'orders.index', 'orders.reassign', 'list'],
         ['New order', 'orders.create', 'orders.create', 'orders.create', 'plus'],
         ['Courier booking', 'shipping.index', 'shipping.*', 'shipping.view', 'truck'],
-        ['Packaging', 'packaging.index', 'packaging.*', 'packaging.view', 'box'],
+        ['Packaging', 'packaging.index', ['packaging.index', 'packaging.preview', 'packaging.batch*', 'packaging.sheet', 'packaging.labels', 'packaging.issues*', 'packaging.report', 'packaging.scan', 'packaging.printer-test'], 'packaging.view', 'box'],
         ['Handover', 'handover.index', 'handover.*', 'packaging.view', 'swap'],
+        // Owner 2026-11-29: the print station, reached from More under Packaging and Handover (no button on the packer page).
+        ['Reprint labels', 'packaging.print-station', 'packaging.print-station', 'packaging.view', 'printer'],
         ['Returns', 'returns.index', 'returns.*', 'packaging.view', 'refresh'],
         ['Parcel status', 'hotline.index', 'hotline.*', 'hotline.view', 'phone'],
         ['Delivery issues', 'issues.index', 'issues.*', 'orders.view', 'alert'],

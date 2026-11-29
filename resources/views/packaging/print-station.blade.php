@@ -2,7 +2,7 @@
      Connect the sticker printer (Bluetooth) and the receipt printer (USB cable) once; Print next batch then makes the
      batch and prints its stickers and its list right here. The printers are remembered (a dropped Bluetooth link and
      a reopened page connect again by themselves); only Disconnect lets go. The screen is kept on. --}}
-<x-layouts.app :heading="__('Print labels')">
+<x-layouts.app :heading="__('Reprint labels')">
 <div class="mx-auto max-w-xl space-y-3" x-data="station()" x-init="init()">
     <p x-show="!pdfMode" class="rounded-2xl bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900">{{ __('Connect once: the printers are remembered and come back by themselves. Only Disconnect lets them go. Keep this page open on the printing phone (the screen stays on). For Ongoing and Done use another tab or phone.') }}</p>
 
@@ -62,9 +62,10 @@
         <p class="border-b border-gray-100 px-4 py-2 text-sm font-semibold text-gray-900">{{ __('Today\'s batches') }}</p>
         <template x-for="b in recent" :key="b.id">
             <div class="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-2 last:border-0">
-                <button type="button" @click="toggle(b.id)" class="text-left text-sm"><b class="font-mono text-blue-700 underline" x-text="b.batch_no"></b> <span class="text-gray-500" x-text="'· ' + b.orders + ' ' + @js(__('orders'))"></span></button>
+                {{-- Handed over (nothing left to give the rider): grey; still to hand over: blue (owner 2026-11-29). --}}
+                <button type="button" @click="toggle(b.id)" class="text-left text-sm"><b class="font-mono underline" :class="b.left_n == 0 ? 'text-gray-400' : 'text-blue-700'" x-text="b.batch_no"></b> <span class="text-gray-500" x-text="'· ' + b.orders + ' ' + @js(__('orders')) + (b.left_n == 0 ? ' · ' + @js(__('handed over')) : '')"></span></button>
                 <span class="flex shrink-0 gap-1.5">
-                    <button type="button" x-show="pdfMode" x-cloak @click="again(b.id, 'pdf')" :disabled="busy" class="h-8 rounded-lg border border-blue-600 px-3 text-xs font-semibold text-blue-700">PDF</button>
+                    <button type="button" x-show="pdfMode" x-cloak @click="again(b.id, 'pdf')" :disabled="busy" :class="b.left_n == 0 ? 'border-gray-300 text-gray-400' : 'border-blue-600 text-blue-700'" class="h-8 rounded-lg border px-3 text-xs font-semibold">PDF</button>
                     <button type="button" x-show="!pdfMode" @click="again(b.id, 'stickers')" :disabled="busy" class="h-8 rounded-lg border border-gray-300 px-2.5 text-xs font-medium text-gray-700">{{ __('Labels') }}</button>
                     <button type="button" x-show="!pdfMode" @click="again(b.id, 'list')" :disabled="busy" class="h-8 rounded-lg border border-gray-300 px-2.5 text-xs font-medium text-gray-700">{{ __('List') }}</button>
                 </span>

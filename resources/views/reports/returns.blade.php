@@ -1,6 +1,6 @@
 @php
     $url = fn ($f, $t) => route('returns-report.index', ['from' => $f->toDateString(), 'to' => $t->toDateString()]);
-    $presets = [__('7 days') => [today()->subDays(6), today()], __('30 days') => [today()->subDays(29), today()], __('This month') => [today()->startOfMonth(), today()]];
+    $presets = [__('Today') => [today(), today()], __('Yesterday') => [today()->subDay(), today()->subDay()], __('7 days') => [today()->subDays(6), today()], __('30 days') => [today()->subDays(29), today()], __('This month') => [today()->startOfMonth(), today()]];
     $money = fn ($n) => '৳'.number_format((float) $n);
     $pct = fn ($r) => $r === null ? '-' : $r.'%';
     $num = fn ($n) => rtrim(rtrim(number_format((float) $n, 3), '0'), '.');

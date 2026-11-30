@@ -1,6 +1,6 @@
 @php
     $url = fn ($f, $t) => route('riders-report.index', ['from' => $f->toDateString(), 'to' => $t->toDateString()]);
-    $presets = [__('7 days') => [today()->subDays(6), today()], __('30 days') => [today()->subDays(29), today()], __('This month') => [today()->startOfMonth(), today()]];
+    $presets = [__('Today') => [today(), today()], __('Yesterday') => [today()->subDay(), today()->subDay()], __('7 days') => [today()->subDays(6), today()], __('30 days') => [today()->subDays(29), today()], __('This month') => [today()->startOfMonth(), today()]];
     $said = fn ($r) => $r['claims']->take(3)->map(fn ($n, $k) => __($claims[$k] ?? $k).' '.$n)->join(' · ');
 @endphp
 

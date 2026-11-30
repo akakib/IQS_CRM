@@ -1,6 +1,6 @@
 @php
     $url = fn ($f, $t) => route('calls-report.index', ['from' => $f->toDateString(), 'to' => $t->toDateString()]);
-    $presets = [__('7 days') => [today()->subDays(6), today()], __('30 days') => [today()->subDays(29), today()], __('This month') => [today()->startOfMonth(), today()]];
+    $presets = [__('Today') => [today(), today()], __('Yesterday') => [today()->subDay(), today()->subDay()], __('7 days') => [today()->subDays(6), today()], __('30 days') => [today()->subDays(29), today()], __('This month') => [today()->startOfMonth(), today()]];
     $mmss = fn ($s) => $s === null ? '-' : intdiv((int) $s, 60).':'.str_pad((string) ((int) $s % 60), 2, '0', STR_PAD_LEFT);
 @endphp
 

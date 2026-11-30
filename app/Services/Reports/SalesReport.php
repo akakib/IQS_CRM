@@ -269,8 +269,8 @@ class SalesReport
         $count = (clone $q)->selectRaw("COUNT(*) as n, COALESCE(SUM(CASE WHEN o.status_id IN ($returned) THEN 1 ELSE 0 END), 0) as returned")->first();
         $item = (int) ($only['item'] ?? 0);
         $pages = max(1, (int) ceil($count->n / self::PER_PAGE));
-        $rows = $q->leftJoin('users as u', 'u.id', '=', 'o.moderator_id')
-            ->selectRaw('o.id, o.order_no, o.channel, o.status_id, o.grand_total, s.at, cu.name as customer, u.name as moderator, CASE WHEN '.$this->returningSql().' THEN 1 ELSE 0 END as is_returning,
+        $rows = $q->leftJoin('users as u', 'u.id', '=', 'o.moderator_id')->leftJoin('shipments as cs', 'cs.id', '=', 'o.active_shipment_id')
+            ->selectRaw('o.id, o.order_no, o.channel, o.status_id, o.grand_total, s.at, cu.name as customer, u.name as moderator, cs.courier, cs.courier_status, CASE WHEN '.$this->returningSql().' THEN 1 ELSE 0 END as is_returning,
                 (SELECT COUNT(*) FROM order_items x WHERE x.order_id = o.id) as line_count,
                 (SELECT SUM(x.qty) FROM order_items x WHERE x.order_id = o.id AND x.variant_id = ?) as item_qty', [$item])
             ->orderBy('s.at')->orderBy('o.id')->offset((min($page, $pages) - 1) * self::PER_PAGE)->limit(self::PER_PAGE)->get();

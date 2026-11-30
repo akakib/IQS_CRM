@@ -84,6 +84,10 @@ class SalesReportTest extends TestCase
         $this->get(route('sales-report.orders', ['channel' => 'whatsapp']))->assertOk()->assertSee($c->order_no)->assertSee('Repeat customer');
         $this->get(route('sales-report.orders', ['item' => $oil->id]))->assertOk()->assertSee($b->order_no)->assertDontSee($a->order_no)->assertSee('Returned: 0');
         $this->get(route('sales-report.orders', ['day' => today()->toDateString()]))->assertOk()->assertSee('3 orders');
+        // Each order says what the courier last said about its parcel.
+        $ship = \Illuminate\Support\Facades\DB::table('shipments')->insertGetId(['order_id' => $c->id, 'courier' => 'steadfast', 'consignment_id' => '900001', 'cod_amount' => 0, 'courier_status' => 'in_review', 'created_at' => now(), 'updated_at' => now()]);
+        \Illuminate\Support\Facades\DB::table('orders')->where('id', $c->id)->update(['active_shipment_id' => $ship]);
+        $this->get(route('sales-report.orders', ['channel' => 'whatsapp']))->assertOk()->assertSee('Steadfast: In review');
         $this->get(route('sales-report.orders'))->assertNotFound();
         // A whole step (its card), searched, a page at a time.
         $this->get(route('sales-report.orders', ['all' => 1]))->assertOk()->assertSee('3 orders')->assertHeader('X-Pages', '1');

@@ -901,9 +901,14 @@ class PackagingTest extends TestCase
         // Cancelled after packing: the box is opened and the item put back, on the shelf again and back In stock.
         DB::table('orders')->where('id', $b->id)->update(['unpack_needed_at' => now(), 'status_id' => OrderStatus::idFor('cancelled')]);
         // The packer sees it on their own page, with Unpacked to press.
-        $this->actingAs($this->packer)->get('/packaging')->assertOk()->assertSee('Open these boxes and put the items back')->assertSee($b->order_no)->assertSee('Unpacked');
+        // The packer: an Undo pack tab while a box waits, with Put back done; after it the tab is gone and the box is in Undo pack history.
+        $this->actingAs($this->packer)->get('/packaging')->assertOk()->assertSee('Undo pack');
+        $this->get('/packaging?show=unpack')->assertOk()->assertSee('Open these boxes and put the items back')->assertSee($b->order_no)->assertSee('Put back done');
+        $this->get('/packaging/undo-pack-history')->assertOk()->assertDontSee($b->order_no);
         app(\App\Services\Orders\DeskService::class)->markUnpacked($b->fresh(), $this->packer);
         $this->assertSame(1.0, $this->dates->fresh()->stock_qty);
+        $this->get('/packaging')->assertOk()->assertDontSee('Undo pack<', false);
+        $this->get('/packaging/undo-pack-history')->assertOk()->assertSee($b->order_no)->assertSee('Put back by '.$this->packer->name);
         $this->assertSame('in_stock', $this->dates->fresh()->availability_status);
         app(\App\Services\Orders\DeskService::class)->markUnpacked($b->fresh(), $this->packer); // twice changes nothing
         $this->assertSame(1.0, $this->dates->fresh()->stock_qty);

@@ -892,7 +892,7 @@ class DeskService
                 ]);
             if ($touched && $packerId) {
                 $this->notifications->send('courier_cancel_needed', __('Stop: :no was taken back', ['no' => $fresh->order_no]),
-                    __('Do not pack or send it. Open the box, put the items back on the shelf, then press Unpacked on the Packaging page.'), [
+                    __('Do not pack or send it. Open the box, put the items back on the shelf, then press Put back done on the Packaging page (Undo pack).'), [
                         'link' => route('packaging.index'), 'subject' => ['order', $fresh->id], 'priority' => 'urgent', 'user_ids' => [$packerId], 'only' => true,
                     ]);
             }
@@ -902,7 +902,7 @@ class DeskService
     /** The packer opened the box and put the items back. */
     public function markUnpacked(Order $order, User $by): void
     {
-        $done = DB::table('orders')->where('id', $order->id)->whereNotNull('unpack_needed_at')->update(['unpack_needed_at' => null, 'unpack_packer_id' => null]);
+        $done = DB::table('orders')->where('id', $order->id)->whereNotNull('unpack_needed_at')->update(['unpack_needed_at' => null, 'unpack_packer_id' => null, 'unpacked_at' => now(), 'unpacked_by' => $by->id]);
         if ($done && in_array(OrderStatus::map()[$order->fresh()->status_id]['key'], ['packed', 'ready_for_pickup', 'handed_over', 'in_transit', 'delivered', 'partial_delivered', 'returned'], true)) {
             // Packed again since (the old box went out as this parcel): nothing goes back on the shelf.
             $this->systemNote($order->id, __('Box to open cleared by :n: the order was packed again, so nothing went back on the shelf.', ['n' => $by->name]), $by->id);

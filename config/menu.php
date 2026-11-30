@@ -23,6 +23,7 @@ return [
         // Owner 2026-11-29: the print station, reached from More under Packaging and Handover (no button on the packer page).
         ['Reprint labels', 'packaging.print-station', 'packaging.print-station', 'packaging.view', 'printer'],
         ['Returns', 'returns.index', 'returns.*', 'packaging.view', 'refresh'],
+        ['Undo pack history', 'packaging.undo-history', 'packaging.undo-history', 'packaging.view', 'refresh'],
         ['Parcel status', 'hotline.index', 'hotline.*', 'hotline.view', 'phone'],
         ['Delivery issues', 'issues.index', 'issues.*', 'orders.view', 'alert'],
         ['Payments to check', 'payments.index', 'payments.*', 'payments.verify', 'cash'],

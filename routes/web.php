@@ -271,6 +271,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/packaging/orders/{order}/pack', [PackagingController::class, 'pack'])->name('packaging.pack');
         Route::post('/packaging/orders/{order}/hold', [PackagingController::class, 'hold'])->name('packaging.hold');
         Route::post('/packaging/orders/{order}/unpacked', [PackagingController::class, 'unpacked'])->name('packaging.unpacked');
+        Route::get('/packaging/undo-pack-history', [PackagingController::class, 'unpackedHistory'])->name('packaging.undo-history');
         Route::post('/packaging/release', [PackagingController::class, 'release'])->name('packaging.release');
         Route::post('/packaging/batches/next', [PackagingController::class, 'nextBatch'])->name('packaging.next-batch');
         Route::post('/packaging/batches/{batch}/printed', [PackagingController::class, 'batchPrinted'])->whereNumber('batch')->name('packaging.batch-printed');

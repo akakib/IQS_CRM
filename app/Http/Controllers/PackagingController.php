@@ -133,7 +133,7 @@ class PackagingController extends Controller
         $simple = $this->isSimple($user);
         $ongoing = "(o.batch_id IS NOT NULL OR o.packer_id IS NOT NULL OR {$red} OR {$orange} OR EXISTS (SELECT 1 FROM shipment_labels sl WHERE sl.order_id = o.id AND sl.voided_at IS NULL AND sl.printed_at IS NOT NULL))";
         $onGoingCount = $simple ? DB::table('orders as o')->whereRaw($inQueue)->whereRaw($ongoing)->count() : 0;
-        $filter = in_array($request->query('show'), ['red', 'waiting', 'mine', 'hold', 'today', 'packed', 'ongoing'], true) ? $request->query('show')
+        $filter = in_array($request->query('show'), ['red', 'waiting', 'mine', 'hold', 'today', 'packed', 'ongoing', 'unpack'], true) ? $request->query('show')
             : ($simple && $onGoingCount > 0 && ! $request->has('show') ? 'ongoing' : 'all');
         // The packer's search (owner 2026-11-29): order no (or a scanned label), CN or name; it opens the tab the order is in.
         $search = $simple ? mb_substr(trim((string) $request->query('q')), 0, 60) : '';
@@ -175,7 +175,7 @@ class PackagingController extends Controller
         $mine = DB::table('orders')->where('packer_id', $user->id)->where('packed_at', '>=', $since)->get(['packaging_started_at', 'packed_at']);
 
         // A packer (no orders, no packaging management): the simple page, two tabs, one button per order.
-        if ($simple && in_array($filter, ['all', 'ongoing', 'packed', 'hold'], true)) {
+        if ($simple && in_array($filter, ['all', 'ongoing', 'packed', 'hold', 'unpack'], true)) {
             $ids = $queue->pluck('id');
             $counts['ongoing'] = $onGoingCount;
             $counts['to_pack'] = max(0, $counts['all'] - $onGoingCount);
@@ -252,6 +252,13 @@ class PackagingController extends Controller
     }
 
     /** The packer opened a taken-back or cancelled box and put the items back. */
+    /** Undo pack history: the boxes opened and put back, the newest first. */
+    public function unpackedHistory(Request $request): View
+    {
+        return view('packaging.undo-history', ['rows' => DB::table('orders as o')->leftJoin('users as u', 'u.id', '=', 'o.unpacked_by')->whereNotNull('o.unpacked_at')
+            ->orderByDesc('o.unpacked_at')->orderByDesc('o.id')->select(['o.id', 'o.order_no', 'o.status_id', 'o.unpacked_at', 'u.name as by'])->paginate(30)]);
+    }
+
     public function unpacked(Order $order, Request $request): RedirectResponse
     {
         abort_unless((int) $order->unpack_packer_id === $request->user()->id || $request->user()->can('packaging.manage') || ! $order->unpack_packer_id, 403);

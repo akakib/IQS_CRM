@@ -11,7 +11,7 @@
                             <span class="text-gray-500">· {{ $u->packer ? __('was with :n', ['n' => $u->packer]) : __('no packer') }} · {{ \Illuminate\Support\Carbon::parse($u->unpack_needed_at)->diffForHumans() }}</span></span>
                         @if (! $u->unpack_packer_id || (int) $u->unpack_packer_id === auth()->id() || $canManage)
                             <form method="POST" action="{{ route('packaging.unpacked', $u->id) }}">@csrf
-                                <x-button size="sm">{{ __('Unpacked') }}</x-button>
+                                <x-button size="sm">{{ __('Put back done') }}</x-button>
                             </form>
                         @endif
                     </div>

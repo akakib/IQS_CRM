@@ -24,9 +24,6 @@
             if (ok) { this.pop.code = code; this.pop.scanned = true; }
         } }" @keydown.escape.window="pop = null; hold = null">
 
-    {{-- Stop, open the box: orders taken back or cancelled after their label went to the packers (owner 2026-11-30). --}}
-    @include('packaging._to-unpack', ['canManage' => false])
-
     {{-- Print the next batch of stickers (the oldest orders waiting): on To pack only. --}}
     @if ($nextBatch && $nextBatch['ids'] && $filter === 'all')
         {{-- Blue (owner 2026-11-28): a call to act, apart from the green Done. Printing happens on the print station
@@ -51,14 +48,23 @@
     </form>
 
     {{-- Three tabs: waiting to print, the work in hand (the only place with Done), what is done. --}}
-    <div class="mb-3 grid grid-cols-4 gap-1 rounded-2xl bg-gray-200/70 p-1">
+    {{-- Undo pack (owner 2026-11-30): a fifth tab, there only while a box waits to be opened (taken back or cancelled after packing). --}}
+    @php $undo = $toUnpack->isNotEmpty() || $filter === 'unpack'; @endphp
+    <div @class(['mb-3 grid gap-1 rounded-2xl bg-gray-200/70 p-1', 'grid-cols-5' => $undo, 'grid-cols-4' => ! $undo])>
         <a href="{{ route('packaging.index', ['show' => 'all']) }}" @class(['rounded-xl py-3 text-center text-sm sm:text-base', 'bg-white font-semibold text-gray-900 shadow-sm' => $filter === 'all', 'text-gray-600' => $filter !== 'all'])>{{ __('To pack') }}<br><b class="tabular-nums">{{ $counts['to_pack'] }}</b></a>
         <a href="{{ route('packaging.index', ['show' => 'ongoing']) }}" @class(['rounded-xl py-3 text-center text-sm sm:text-base', 'bg-white font-semibold text-gray-900 shadow-sm' => $filter === 'ongoing', 'text-gray-600' => $filter !== 'ongoing'])>{{ __('Ongoing') }}<br><b class="tabular-nums">{{ $counts['ongoing'] }}</b></a>
         <a href="{{ route('packaging.index', ['show' => 'hold']) }}" @class(['rounded-xl py-3 text-center text-sm sm:text-base', 'bg-white font-semibold text-gray-900 shadow-sm' => $filter === 'hold', 'text-gray-600' => $filter !== 'hold'])>{{ __('On hold') }}<br><b class="tabular-nums">{{ $counts['hold'] }}</b></a>
         <a href="{{ $day(today()->toDateString()) }}" @class(['rounded-xl py-3 text-center text-sm sm:text-base', 'bg-white font-semibold text-gray-900 shadow-sm' => $filter === 'packed', 'text-gray-600' => $filter !== 'packed'])>{{ __('Packed') }}<br><b class="tabular-nums">{{ $counts['today'] }}</b></a>
+        @if ($undo)
+            <a href="{{ route('packaging.index', ['show' => 'unpack']) }}" @class(['rounded-xl py-3 text-center text-sm sm:text-base', 'bg-white font-semibold text-red-700 shadow-sm' => $filter === 'unpack', 'text-red-700' => $filter !== 'unpack'])><span class="whitespace-nowrap max-sm:text-[13px] max-sm:tracking-tighter">{{ __('Undo pack') }}</span><br><b class="tabular-nums">{{ $toUnpack->count() }}</b></a>
+        @endif
     </div>
 
-    @if ($filter === 'hold')
+    @if ($filter === 'unpack')
+        @include('packaging._to-unpack', ['canManage' => false])
+        @if ($toUnpack->isEmpty())<x-empty-state :message="__('No box to open.')" />@endif
+        <p class="mt-3 text-center text-sm"><a href="{{ route('packaging.undo-history') }}" class="text-primary hover:underline">{{ __('Undo pack history') }}</a></p>
+    @elseif ($filter === 'hold')
         <div class="space-y-2">@include('packaging._held')</div>
     @elseif ($filter === 'packed')
         @php $from = $packed['list']?->filter('from'); @endphp

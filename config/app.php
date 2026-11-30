@@ -131,4 +131,7 @@ return [
         'store' => env('APP_MAINTENANCE_STORE', 'database'),
     ],
 
+    // The old All orders list: off (owner 2026-11-30, one order page). true brings it back at /orders.
+    'all_orders_page' => (bool) env('ALL_ORDERS_PAGE', false),
+
 ];

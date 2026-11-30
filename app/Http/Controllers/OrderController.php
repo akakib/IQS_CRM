@@ -33,7 +33,12 @@ class OrderController extends Controller
     public function index(Request $request): View|\Illuminate\Http\RedirectResponse
     {
         $user = $request->user();
-        // All orders is for the owner and managers; a moderator (a link, Back from an order) lands on Order management.
+        // All orders is switched off (owner 2026-11-30): one order page. An old link or bookmark lands on the list
+        // (Order activity, owner and managers) or on Order management (everyone else). ALL_ORDERS_PAGE=true brings
+        // the page back (the tests keep it on until what they check is moved to Order management's tests).
+        if (! config('app.all_orders_page')) {
+            return redirect()->route($user->can('orders.reassign') ? 'orders.activity' : 'desk.index');
+        }
         if (! $user->can('orders.reassign')) {
             return redirect()->route('desk.index');
         }

@@ -112,6 +112,12 @@ class OrderHttpTest extends TestCase
 
         // A moderator has no All orders (owner and managers only): the address takes them to Order management.
         $this->actingAs($this->agent)->get('/orders?tab=take')->assertRedirect(route('desk.index'));
+        // All orders switched off (the live setting): the owner lands on Order activity, a moderator on Order management, and the menu has no All orders.
+        config(['app.all_orders_page' => false]);
+        $this->actingAs($this->owner())->get('/orders')->assertRedirect(route('orders.activity'));
+        $this->get('/dashboard')->assertOk()->assertDontSee('All orders');
+        $this->actingAs($this->agent)->get('/orders')->assertRedirect(route('desk.index'));
+        config(['app.all_orders_page' => true]);
         $this->get("/orders/{$order->id}")->assertOk()->assertDontSee('Assign to me');
         $this->post('/desk/next')->assertSessionHas('success');
         $this->assertSame($this->agent->id, $order->fresh()->moderator_id);

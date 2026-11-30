@@ -12,7 +12,7 @@
 <x-dynamic-component :component="$embed ? 'layouts.embed' : 'layouts.app'" :heading="$order->order_no">
     <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-wrap items-center gap-2">
-            <a href="{{ route('orders.index') }}" class="text-sm text-primary hover:underline">{{ __('Orders') }}</a>
+            <a href="{{ route(auth()->user()->can('orders.edit') ? 'desk.index' : 'orders.search') }}" class="text-sm text-primary hover:underline">{{ __('Orders') }}</a>
             <span class="text-gray-300">/</span>
             <x-order-status :order="$order" :statuses="$statuses" />
             <span class="text-xs text-gray-500">

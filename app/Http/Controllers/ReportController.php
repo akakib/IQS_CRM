@@ -31,8 +31,8 @@ class ReportController extends Controller
 
         if ($user->can('orders.view')) {
             $tiles[] = $shop
-                ? [__('Orders today'), DB::table('orders')->where('created_at', '>=', $today)->count(), route('orders.index'), null, true]
-                : [__('My orders today'), DB::table('orders')->where('created_at', '>=', $today)->where('moderator_id', $user->id)->count(), route('orders.index', ['tab' => 'mine']), null];
+                ? [__('Orders today'), DB::table('orders')->where('created_at', '>=', $today)->count(), route($user->can('orders.reassign') ? 'orders.activity' : 'desk.index'), null, true]
+                : [__('My orders today'), DB::table('orders')->where('created_at', '>=', $today)->where('moderator_id', $user->id)->count(), route('desk.index'), null];
             $tiles[] = [__('Waiting to be taken (nobody has it)'), app(\App\Services\Orders\DeskService::class)->whereWaiting(DB::table('orders'))->count(), route('desk.index'), null];
             if ($boss) {
                 $tiles[] = [__('On hold'), DB::table('orders')->where('status_id', OrderStatus::idFor('hold'))->count(), route('desk.index', ['tab' => 'hold']), null];

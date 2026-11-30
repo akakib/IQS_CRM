@@ -69,7 +69,7 @@
             <a href="{{ route('sales-report.index', ['from' => $money['from'], 'to' => $money['to']]) }}" class="text-sm text-primary hover:underline">{{ __('Open Sales report') }}</a>
         </div>
         <div class="grid grid-cols-2 gap-3 md:grid-cols-5">
-            <x-stat-tile soft :label="__('Orders arrived')" :value="number_format($money['arrived'])" :href="route('orders.index')" />
+            <x-stat-tile soft :label="__('Orders arrived')" :value="number_format($money['arrived'])" :href="route(auth()->user()->can('orders.reassign') ? 'orders.activity' : 'desk.index')" />
             <x-stat-tile soft :label="__('Confirmed')" :value="$tk($money['confirmed']->money)" :hint="$orders($confirmedN)" :href="route('sales-report.index', ['from' => $money['from'], 'to' => $money['to']])" />
             <x-stat-tile soft :label="__('Delivered')" :value="$tk($money['delivered']->money)" :hint="$orders($money['delivered']->n)" :href="route('sales-report.index', ['from' => $money['from'], 'to' => $money['to'], 'stage' => 'delivered'])" />
             <x-stat-tile soft :label="__('Ad spend')" :value="$tk($pl['ad_cost'])" :href="route('analysis.index', ['from' => $money['from'], 'to' => $money['to']])" />

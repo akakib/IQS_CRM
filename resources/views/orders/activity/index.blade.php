@@ -100,7 +100,7 @@
         <div x-ref="board">
             @include('orders.activity._board')
         </div>
-        <p class="text-xs text-gray-500">{{ __('Delivered, returned and cancelled orders are in') }} <a href="{{ route('orders.index') }}" class="text-primary hover:underline">{{ __('All orders') }}</a>.</p>
+        <p class="text-xs text-gray-500">{{ __('Delivered, returned and cancelled orders are in') }} <a href="{{ route('desk.index') }}" class="text-primary hover:underline">{{ __('Order management') }}</a>.</p>
 
                 </div>
             </div>

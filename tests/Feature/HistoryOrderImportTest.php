@@ -42,6 +42,9 @@ class HistoryOrderImportTest extends TestCase
             ['cn' => '9001', 'phones' => ['01811000001'], 'booked_at' => '2026-08-01 13:00:00', 'amount' => 1080, 'status' => 'delivered', 'address' => 'x', 'paid' => ['s' => 'delivered', 'at' => '2026-08-03T06:00:00.000000Z', 'cod' => 1080, 'inv' => 'B1', 'pay' => 'SFC-1']],
             ['cn' => '9002', 'phones' => ['01811000002'], 'booked_at' => '2026-08-02 13:00:00', 'amount' => 700, 'status' => 'returned', 'address' => 'x', 'paid' => null],
             ['cn' => '9004', 'phones' => ['01811000004'], 'booked_at' => '2026-08-04 13:00:00', 'amount' => 900, 'status' => 'pending', 'address' => 'x', 'paid' => null],
+            // The website never had this one: a Messenger / WhatsApp order, with what the courier knows.
+            ['cn' => '9005', 'phones' => ['01811000005'], 'name' => 'Chat Buyer', 'booked_at' => '2026-08-05 13:00:00', 'amount' => 1500, 'status' => 'delivered', 'address' => 'Feni',
+                'paid' => ['s' => 'delivered', 'at' => '2026-08-07T06:00:00.000000Z', 'cod' => 1500, 'inv' => 'B5', 'pay' => 'SFC-2', 'name' => 'Chat Buyer', 'phone' => '01811000005', 'items' => '2kg kath badam']],
         ]));
         $notes = DB::table('app_notifications')->count();
         $stock = DB::table('stock_movements')->count();
@@ -49,7 +52,12 @@ class HistoryOrderImportTest extends TestCase
         $this->assertSame(2, app(HistoryOrderImport::class)->run($dir, true)['imported']); // counting only: nothing written
         $this->assertSame(1, DB::table('orders')->count());
         $r = app(HistoryOrderImport::class)->run($dir);
-        $this->assertSame([4, 2, 1, 1, 1, 1], [$r['read'], $r['imported'], $r['delivered'], $r['returned'], $r['no_parcel'], $r['parcel_not_finished']]);
+        $this->assertSame([4, 2, 1, 1, 1, 1, 1], [$r['read'], $r['imported'], $r['delivered'], $r['returned'], $r['no_parcel'], $r['parcel_not_finished'], $r['chat_orders']]);
+        $c = DB::table('orders')->where('order_no', 'S9005')->first();
+        $this->assertSame(['chat', 'Chat Buyer', '2026-08-05 13:00:00', \App\Models\OrderStatus::idFor('delivered'), null], [$c->channel, $c->ship_name, $c->created_at, (int) $c->status_id, $c->moderator_id]);
+        $this->assertSame('2kg kath badam', DB::table('order_items')->where('order_id', $c->id)->value('name_snapshot'));
+        $this->assertSame('Messenger / WhatsApp', \App\Models\Order::channelLabel('chat'));
+        $this->assertArrayNotHasKey('chat', \App\Models\Order::manualChannels()); // nobody picks it by hand
 
         $a = DB::table('orders')->where('external_ref', '501')->first();
         $this->assertSame(['W501', 'web', \App\Models\OrderStatus::idFor('delivered'), null, '2026-08-01 10:00:00', 'fb_ad', 'cod_collected'],
@@ -71,8 +79,9 @@ class HistoryOrderImportTest extends TestCase
         $this->assertSame([$notes, $stock], [DB::table('app_notifications')->count(), DB::table('stock_movements')->count()]);
         $this->assertSame(1, (int) DB::table('customers')->where('id', $a->customer_id)->value('delivered_count'));
         // Again: nothing twice.
-        $this->assertSame(0, app(HistoryOrderImport::class)->run($dir)['imported']);
-        $this->assertSame(3, DB::table('orders')->count());
+        $again = app(HistoryOrderImport::class)->run($dir);
+        $this->assertSame([0, 0], [$again['imported'], $again['chat_orders']]);
+        $this->assertSame(4, DB::table('orders')->count());
         // The next live order takes the next IQ number, as if the old ones had no number.
         $next = app(OrderService::class)->create(['channel' => 'messenger', 'phone' => '01712000002', 'name' => 'Live 2', 'address_line' => 'R', 'items' => [['variant_id' => $dates->id, 'qty' => 1]]], null);
         $this->assertSame((int) substr($live->order_no, 2) + 1, (int) substr($next->order_no, 2));
@@ -80,7 +89,8 @@ class HistoryOrderImportTest extends TestCase
         // Order management says it was imported and that the System did it; the Sales report counts it on its own day.
         $this->actingAs($this->owner())->get('/desk?order='.$a->id)->assertOk()->assertSee('Imported from previous data')->assertSee('W501');
         $s = app(\App\Services\Reports\SalesReport::class)->summary('2026-08-01', '2026-08-03');
-        $this->assertSame([2, 1], [$s['confirmed']['orders'], $s['delivered']['orders']]); // both were confirmed; one came back
+        $this->assertSame([2, 1], [$s['confirmed']['orders'], $s['delivered']['orders']]);
+        $this->assertSame(2, app(\App\Services\Reports\SalesReport::class)->summary('2026-08-01', '2026-08-31')['delivered']['orders']); // with the chat order // both were confirmed; one came back
         array_map('unlink', glob($dir.'/*'));
         rmdir($dir);
     }

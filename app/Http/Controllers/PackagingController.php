@@ -95,7 +95,7 @@ class PackagingController extends Controller
             ->get(['o.id', 'o.order_no', 'o.batch_id', 'o.status_id', 'o.ship_district', 'o.ship_thana', 'o.cod_amount', 'o.packed_at', 'o.packed_version', 'o.current_version', 'o.label_version', 'p.name as packer']);
         $ids = $orders->pluck('id');
         $items = $ids->isEmpty() ? collect() : DB::table('order_items as i')->leftJoin('product_variants as v', 'v.id', '=', 'i.variant_id')->leftJoin('products as pr', 'pr.id', '=', 'v.product_id')
-            ->whereIn('i.order_id', $ids)->orderBy('i.id')->get(['i.order_id', 'i.name_snapshot', 'i.qty', 'i.unit', 'v.size_qty', 'v.size_unit', 'pr.image_url'])->groupBy('order_id');
+            ->whereIn('i.order_id', $ids)->orderBy('i.id')->get(['i.order_id', 'i.name_snapshot', 'i.qty', 'i.unit', 'v.size_qty', 'v.size_unit', 'v.name as variant_name', 'pr.image_url'])->groupBy('order_id');
         $labels = $ids->isEmpty() ? collect() : DB::table('shipment_labels as l')->leftJoin('users as u', 'u.id', '=', 'l.applied_by')->whereIn('l.order_id', $ids)->whereNull('l.voided_at')
             ->orderBy('l.id')->get(['l.order_id', 'l.barcode', 'l.applied_at', 'u.name as by'])->keyBy('order_id');
         $asks = $ids->isEmpty() ? collect() : DB::table('packing_undo_requests as r')->leftJoin('users as u', 'u.id', '=', 'r.requested_by')->whereIn('r.order_id', $ids)->where('r.status', 'open')
@@ -183,7 +183,7 @@ class PackagingController extends Controller
                 'filter' => $filter, 'search' => $search, 'queue' => $queue, 'packed' => $packed, 'counts' => $counts, 'heldInShop' => $held,
                 'nextBatch' => $user->can('packaging.create') ? app(BatchService::class)->nextUp($user) : null,
                 'items' => $ids->isEmpty() ? collect() : DB::table('order_items as i')->leftJoin('product_variants as v', 'v.id', '=', 'i.variant_id')->leftJoin('products as pr', 'pr.id', '=', 'v.product_id')
-                    ->whereIn('i.order_id', $ids)->orderBy('i.id')->get(['i.order_id', 'i.name_snapshot', 'i.qty', 'i.unit', 'v.size_qty', 'v.size_unit', 'pr.image_url'])->groupBy('order_id'),
+                    ->whereIn('i.order_id', $ids)->orderBy('i.id')->get(['i.order_id', 'i.name_snapshot', 'i.qty', 'i.unit', 'v.size_qty', 'v.size_unit', 'v.name as variant_name', 'pr.image_url'])->groupBy('order_id'),
                 'labels' => $ids->isEmpty() ? collect() : DB::table('shipment_labels')->whereIn('order_id', $ids)->whereNull('voided_at')->orderBy('id')->get(['order_id', 'barcode', 'printed_at', 'order_version'])->keyBy('order_id'),
                 'versions' => $ids->isEmpty() ? collect() : DB::table('orders')->whereIn('id', $ids)->get(['id', 'label_version', 'current_version', 'cod_amount'])->keyBy('id'),
                 // A packer's reasons only (not the moderator's: advance, a date, the customer waits).

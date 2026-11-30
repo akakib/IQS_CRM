@@ -6,6 +6,9 @@
     $pack = function ($i) {
         $s = \App\Support\Units::itemSize((object) ['unit' => $i->unit, 'variant' => (object) ['size_qty' => $i->size_qty, 'size_unit' => $i->size_unit]]);
 
+        // No weight set on the product: its size name as typed ("1 pis", "Large"), if it has one.
+        $s = $s ?: (filled($i->variant_name ?? null) && $i->variant_name !== 'Default' ? $i->variant_name : null);
+
         return trim(($s ? $s.' ' : '').\App\Support\Units::qty($i->qty, $i->unit));
     };
     $day = fn ($d) => route('packaging.index', ['show' => 'packed', 'from' => $d, 'to' => $d]);

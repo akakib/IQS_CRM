@@ -114,7 +114,7 @@
                     <template x-if="item">
                         <div>
                             <div class="flex items-center gap-3">
-                                <img x-show="item.image" :src="item.image" onerror="this.style.visibility='hidden'" alt="" class="h-12 w-12 shrink-0 rounded-lg border border-gray-200 object-cover">'
+                                <img data-zoom style="cursor: zoom-in" x-show="item.image" :src="item.image" onerror="this.style.visibility='hidden'" alt="" class="h-12 w-12 shrink-0 rounded-lg border border-gray-200 object-cover">'
                                 <div class="min-w-0 flex-1">
                                     <p class="font-medium leading-snug text-gray-900" x-text="item.name"></p>
                                     <p class="text-sm text-gray-500" x-text="item.category || ''"></p>

@@ -15,5 +15,6 @@
     <x-toaster />
     <x-call-player />
     <x-new-order-popup />
+<x-image-zoom />
 </body>
 </html>

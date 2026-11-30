@@ -2,10 +2,11 @@
      one big button, the next thing to do: Print label, then Done (everything in the box and the label on it, one yes).
      Changed after packing: the row is red, Repack. Packed: their own, today first, any day by date. --}}
 @php
-    $size = function ($i) {
+    // Under each name (owner 2026-11-30): the weight and how many, always, also when the name says the weight (a long name is cut).
+    $pack = function ($i) {
         $s = \App\Support\Units::itemSize((object) ['unit' => $i->unit, 'variant' => (object) ['size_qty' => $i->size_qty, 'size_unit' => $i->size_unit]]);
 
-        return $s && ! str_contains(mb_strtolower(str_replace(' ', '', $i->name_snapshot)), mb_strtolower(str_replace(' ', '', $s))) ? $s : null;
+        return trim(($s ? $s.' ' : '').\App\Support\Units::qty($i->qty, $i->unit));
     };
     $day = fn ($d) => route('packaging.index', ['show' => 'packed', 'from' => $d, 'to' => $d]);
 @endphp
@@ -112,7 +113,7 @@
                             {{-- Who prepared the order (left) and when it was placed (right), owner 2026-11-29. --}}
                             <p class="flex justify-between gap-2 text-xs text-gray-500"><span>@if ($o->moderator ?? null){{ __('Prepared by') }} {{ $o->moderator }}@endif</span><span>{{ __('Placed') }} {{ \Illuminate\Support\Carbon::parse($o->created_at)->format('d M, g:i A') }}</span></p>
                             @foreach ($its as $i)
-                                <div class="flex items-center gap-3 rounded-xl border border-gray-200 px-2 py-1.5 text-sm text-gray-800"><x-product-thumb :src="$i->image_url" /><span class="min-w-0 flex-1">{{ $i->name_snapshot }}{{ ($s = $size($i)) ? ' '.$s : '' }}</span><b class="shrink-0">{{ \App\Support\Units::qty($i->qty, $i->unit) }}</b></div>
+                                <div class="flex items-center gap-3 rounded-xl border border-gray-200 px-2 py-1.5 text-sm text-gray-800"><x-product-thumb :src="$i->image_url" /><span class="min-w-0 flex-1">{{ $i->name_snapshot }}<b class="block text-base text-gray-900">{{ $pack($i) }}</b></span></div>
                             @endforeach
                         </div>
                     </div>
@@ -138,7 +139,7 @@
                     $its = $items[$o->id] ?? collect();
                     $printed = $label && $label->printed_at && $v && (int) $v->label_version === (int) $v->current_version;
                     $repack = (bool) $o->is_red;
-                    $popItems = $its->map(fn ($i) => ['name' => $i->name_snapshot, 'size' => $size($i), 'qty' => \App\Support\Units::qty($i->qty, $i->unit), 'image' => $i->image_url])->values();
+                    $popItems = $its->map(fn ($i) => ['name' => $i->name_snapshot, 'pack' => $pack($i), 'image' => $i->image_url])->values();
                 @endphp
                 <div @class(['rounded-2xl border bg-white p-4', 'border-red-400 bg-red-50' => $repack, 'border-gray-200' => ! $repack])>
                     <div class="flex items-start justify-between gap-3">
@@ -153,7 +154,7 @@
                     </div>
                     <div class="mt-3 flex flex-wrap gap-2">
                         @foreach ($its as $i)
-                            <span class="inline-flex max-w-full items-center gap-2 rounded-xl border border-gray-200 bg-white py-1 pl-1 pr-3 text-sm text-gray-800"><x-product-thumb :src="$i->image_url" /><span class="min-w-0 truncate">{{ $i->name_snapshot }}{{ ($s = $size($i)) ? ' '.$s : '' }}</span><b class="shrink-0">{{ \App\Support\Units::qty($i->qty, $i->unit) }}</b></span>
+                            <span class="flex w-full items-center gap-2 rounded-xl border border-gray-200 bg-white py-1 pl-1 pr-3 text-sm text-gray-800"><x-product-thumb :src="$i->image_url" /><span class="min-w-0 flex-1">{{ $i->name_snapshot }}<b class="block text-base text-gray-900">{{ $pack($i) }}</b></span></span>
                         @endforeach
                     </div>
                     <div class="mt-3">
@@ -226,8 +227,7 @@
                         <template x-for="(i, n) in pop.items" :key="n">
                             <div class="flex items-center gap-3 px-3 py-2 text-base">
                                 <x-product-thumb x-src="i.image" size="lg" />
-                                <span class="min-w-0 flex-1 text-gray-800"><span x-text="i.name"></span> <span class="text-gray-500" x-show="i.size" x-text="i.size"></span></span>
-                                <b class="shrink-0 text-lg tabular-nums" x-text="i.qty"></b>
+                                <span class="min-w-0 flex-1 text-gray-800"><span x-text="i.name"></span><b class="block text-lg text-gray-900" x-text="i.pack"></b></span>
                             </div>
                         </template>
                     </div>

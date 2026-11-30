@@ -139,6 +139,11 @@ class WebsiteApiTest extends TestCase
         $this->assertSame(['Ajwa Dates Premium', 'https://x/new.jpg'], [$v->product->fresh()->name, $v->product->fresh()->image_url]);
         $this->assertSame('1050.00', (string) $v->prices()->first()->regular_price);
         $this->assertSame('in_stock', $v->fresh()->availability_status);
+        // A size of a product saved on the website sends its own webhook: nothing is taken from it (its price stays as here).
+        $nut = ProductVariant::where('sku', 'NUT-250')->firstOrFail();
+        $send(['id' => 201, 'type' => 'variation', 'parent_id' => 102, 'sku' => 'NUT-250', 'regular_price' => '1', 'stock_status' => 'outofstock'], 'product.updated')->assertOk();
+        $this->assertSame('450.00', (string) $nut->prices()->first()->regular_price);
+        $this->assertSame('processed', DB::table('integration_inbox')->where('external_id', 'like', 'product:201:%')->value('status'));
         $send(['id' => 101, 'note' => 'kept'], 'product.deleted')->assertOk();
         $this->assertNotNull(Product::where('external_id', '101')->first());
         config(['store.pull_fields' => 'all']);

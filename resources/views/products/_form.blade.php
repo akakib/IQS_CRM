@@ -45,7 +45,7 @@
             x-data="{
                 rows: {{ \Illuminate\Support\Js::from($initialVariants) }},
                 blank: {{ \Illuminate\Support\Js::from($blankPrices) }},
-                add() { this.rows.push({ id: null, name: '', sku: '', barcode: '', shelf_code: '', unit: 'pcs', pack_qty: 1, weight_g: '', cost_price: '', size_qty: '', size_unit: '', is_active: true, prices: JSON.parse(JSON.stringify(this.blank)) }) },
+                add() { this.rows.push({ id: null, name: '', sku: '', barcode: '', shelf_code: '', unit: 'pcs', pack_qty: 1, weight_g: '', cost_price: '', size_qty: '', size_unit: '', stock_of_id: null, stock_units: '', is_active: true, prices: JSON.parse(JSON.stringify(this.blank)) }) },
             }">
             <div class="mb-4 flex items-start justify-between gap-3">
                 <div class="min-w-0">
@@ -123,6 +123,23 @@
                                     </div>
                                 </div>
                             </div>
+                        </div>
+
+                        {{-- Made of another size (a full box of 42 pieces): its stock is that size's. Offered when the product has another saved size. --}}
+                        <div class="mt-3" x-show="rows.some(r => r.id && r.id !== row.id && !r.stock_of_id)" x-cloak>
+                            <span class="{{ $label }}">{{ __('Stock') }}</span>
+                            <input type="hidden" :name="`variants[${i}][stock_of_id]`" :value="row.stock_of_id || ''">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <div class="inline-flex overflow-hidden rounded-lg border border-gray-300 text-sm">
+                                    <button type="button" @click="row.stock_of_id = null" class="px-2.5 py-1.5" :class="!row.stock_of_id ? 'bg-primary font-medium text-white' : 'bg-white text-gray-600 hover:bg-gray-50'">{{ __('Its own') }}</button>
+                                    <template x-for="r in rows.filter(r => r.id && r.id !== row.id && !r.stock_of_id)" :key="r.id">
+                                        <button type="button" @click="row.stock_of_id = r.id" class="border-l border-gray-200 px-2.5 py-1.5" :class="row.stock_of_id === r.id ? 'bg-primary font-medium text-white' : 'bg-white text-gray-600 hover:bg-gray-50'" x-text="@js(__('From')) + ' ' + (r.name || 'Default')"></button>
+                                    </template>
+                                </div>
+                                <label x-show="row.stock_of_id" class="flex items-center gap-2 text-sm text-gray-600">{{ __('one holds') }}
+                                    <input type="number" step="0.001" min="0.001" :name="`variants[${i}][stock_units]`" x-model="row.stock_units" :required="!!row.stock_of_id" :disabled="!row.stock_of_id" placeholder="42" class="{{ $small }} !w-24"></label>
+                            </div>
+                            <p x-show="row.stock_of_id" class="mt-1 text-xs text-gray-500">{{ __('Selling one takes that many from the other size. It is not counted on its own.') }}</p>
                         </div>
 
                         {{-- Prices: one small table, a price list per row. --}}

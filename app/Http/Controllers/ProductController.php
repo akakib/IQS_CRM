@@ -151,6 +151,7 @@ class ProductController extends Controller
             ? $product->variants()->with('prices')->get()->map(fn (ProductVariant $v) => [
                 'id' => $v->id, 'name' => $v->name, 'sku' => $v->sku, 'barcode' => $v->barcode, 'shelf_code' => $v->shelf_code, 'unit' => $v->unit,
                 'pack_qty' => (float) $v->pack_qty, 'weight_g' => $v->weight_g, 'cost_price' => $v->cost_price,
+                'stock_of_id' => $v->stock_of_variant_id, 'stock_units' => $v->stock_units !== null ? (float) $v->stock_units : '',
                 'size_qty' => $v->size_qty !== null ? (float) $v->size_qty : '', 'size_unit' => $v->size_unit === 'pc' ? 'none' : ($v->size_unit ?? ''),
                 'is_active' => $v->is_active, 'availability' => $v->availabilityLabel(), 'status' => $v->availability_status,
                 'prices' => $lists->mapWithKeys(fn ($l) => [$l->system_key => [

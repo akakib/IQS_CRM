@@ -877,6 +877,34 @@ class PackagingTest extends TestCase
         $this->get('/products/stock?show=out')->assertDontSee($this->dates->product->name.' ', false);
     }
 
+    public function test_a_full_box_size_takes_its_stock_from_the_piece_size(): void
+    {
+        // Dates by the piece, and a full box of 6 made of them (saved on the product page): 10 pieces counted.
+        $box = $this->dates->replicate()->fill(['sku' => 'DATE-BOX', 'name' => '6 pcs Full Box', 'unit' => 'box', 'is_default' => false, 'sort_order' => 1]);
+        $box->save();
+        DB::table('variant_prices')->insert(['variant_id' => $box->id, 'price_list_id' => DB::table('price_lists')->where('system_key', 'online')->value('id'), 'regular_price' => 3000, 'updated_at' => now()]);
+        app(\App\Services\Catalog\ProductService::class)->saveVariant($box->product, $box, ['sku' => 'DATE-BOX', 'name' => '6 pcs Full Box', 'unit' => 'box', 'stock_of_id' => $this->dates->id, 'stock_units' => 6, 'sort_order' => 1], null, 'manual');
+        $this->assertSame($this->dates->id, $box->fresh()->stock_of_variant_id);
+        $this->actingAs($this->desk)->postJson('/products/stock/'.$this->dates->id, ['qty' => 10])->assertOk();
+        $this->postJson('/products/stock/'.$box->id, ['qty' => 5])->assertStatus(422); // counted on the pieces, not here
+        $this->get('/products/stock')->assertOk()->assertSee('from the main size (one holds 6)', false);
+
+        // One box packed: 6 pieces leave the shelf; 4 are left, not enough for another box, so the box is Out of stock (the piece stays In stock).
+        $a = $this->booked('01811111111', [['variant_id' => $box->id, 'qty' => 1]]);
+        $this->actingAs($this->packer);
+        $this->packIt($a);
+        $this->assertSame(4.0, $this->dates->fresh()->stock_qty);
+        $this->assertNull($box->fresh()->stock_qty);
+        $this->assertSame('out_of_stock', $box->fresh()->availability_status);
+        $this->assertSame('in_stock', $this->dates->fresh()->availability_status);
+
+        // The box put back: 10 pieces again, the box is back In stock.
+        DB::table('orders')->where('id', $a->id)->update(['unpack_needed_at' => now(), 'status_id' => OrderStatus::idFor('cancelled')]);
+        app(\App\Services\Orders\DeskService::class)->markUnpacked($a->fresh(), $this->packer);
+        $this->assertSame(10.0, $this->dates->fresh()->stock_qty);
+        $this->assertSame('in_stock', $box->fresh()->availability_status);
+    }
+
     public function test_counted_stock_goes_down_when_packed_back_up_when_the_box_is_put_back_and_out_at_zero(): void
     {
         // Count Dates on the shelf: 3. Nuts are not counted, so they are not tracked.

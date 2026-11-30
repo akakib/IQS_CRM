@@ -104,6 +104,18 @@ class ProductService
         } elseif (! $variant->exists || $variant->size_unit === null || $oldName !== $variant->name) {
             [$variant->size_qty, $variant->size_unit] = \App\Support\Units::sizeFromName($variant->name === 'Default' ? null : $variant->name, $product->name) ?? [null, null];
         }
+        // Made of another size of this product (a full box of 42 pieces): that size's stock is taken. Not of itself,
+        // and not of a size that is itself made of another (one step only). Sent only by the product page.
+        if (array_key_exists('stock_of_id', $row)) {
+            $base = ($row['stock_of_id'] ?? null) && (int) $row['stock_of_id'] !== (int) $variant->id
+                ? $product->variants()->whereKey($row['stock_of_id'])->whereNull('stock_of_variant_id')->value('id') : null;
+            $variant->stock_of_variant_id = $base;
+            $variant->stock_units = $base ? (float) $row['stock_units'] : null;
+            if ($base) {
+                $variant->stock_qty = null; // not counted on its own
+                $variant->stock_counted_at = null;
+            }
+        }
         $variant->save();
 
         $changed = $this->savePrices($variant, $row['prices'] ?? [], $this->lists, $userId, $source);

@@ -86,8 +86,11 @@ class StockService
     {
         $qty = round($qty, 3);
         DB::transaction(function () use ($variantId, $qty, $by, $note) {
-            $v = DB::table('product_variants')->where('id', $variantId)->lockForUpdate()->first(['id', 'stock_qty']);
+            $v = DB::table('product_variants')->where('id', $variantId)->lockForUpdate()->first(['id', 'stock_qty', 'stock_of_variant_id']);
             abort_unless($v, 404);
+            if ($v->stock_of_variant_id) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['qty' => __('This size takes its stock from another size: count that one.')]);
+            }
             $change = round($qty - (float) ($v->stock_qty ?? 0), 3);
             DB::table('product_variants')->where('id', $variantId)->update(['stock_qty' => $qty, 'stock_counted_at' => now()]);
             DB::table('stock_movements')->insert([
@@ -106,6 +109,7 @@ class StockService
      */
     public function settleOrder(Order $order, array $want, string $reason, ?User $by): void
     {
+        $want = $this->inShelfUnits($want);
         DB::transaction(function () use ($order, $want, $reason, $by) {
             $taken = DB::table('stock_movements')->where('order_id', $order->id)->whereIn('reason', ['packed', 'unpacked'])
                 ->groupBy('variant_id')->selectRaw('variant_id, -SUM(qty_change) as n')->pluck('n', 'variant_id')->map(fn ($n) => round((float) $n, 3));
@@ -130,6 +134,7 @@ class StockService
     /** A return received: good items back on the shelf, fractions too (0.9 of a 1 kg pack). @param array<int, float> $good variant => qty */
     public function returnGood(Order $order, array $good, ?User $by): void
     {
+        $good = $this->inShelfUnits($good);
         $counted = DB::table('product_variants')->whereIn('id', array_keys($good))->whereNotNull('stock_qty')->lockForUpdate()->get(['id', 'stock_qty']);
         foreach ($counted as $v) {
             $add = round((float) $good[$v->id], 3);
@@ -144,6 +149,26 @@ class StockService
             ]);
             $this->followAvailability($v->id, $after, $by);
         }
+    }
+
+    /**
+     * A size made of another size (a full box of 42 pieces) holds no stock of its own: its amounts are moved onto
+     * the size on the shelf count (1 box = 42 pieces). One query, none when nothing is asked.
+     *
+     * @param  array<int, float>  $qty  variant => qty
+     * @return array<int, float>
+     */
+    private function inShelfUnits(array $qty): array
+    {
+        if (! $qty) {
+            return $qty;
+        }
+        foreach (DB::table('product_variants')->whereIn('id', array_keys($qty))->whereNotNull('stock_of_variant_id')->get(['id', 'stock_of_variant_id', 'stock_units']) as $v) {
+            $qty[$v->stock_of_variant_id] = round((float) ($qty[$v->stock_of_variant_id] ?? 0) + (float) $qty[$v->id] * (float) $v->stock_units, 3);
+            unset($qty[$v->id]);
+        }
+
+        return $qty;
     }
 
     /** What the order's items are now, as variant => qty. */
@@ -162,6 +187,15 @@ class StockService
             $this->products->setAvailability([$variantId], 'out_of_stock', $by?->id, null, $qty <= 0 ? __('Stock count reached 0') : __('Less than one left'), 'stock');
         } elseif ($qty >= 1 && $v->availability_status === 'out_of_stock' && $v->availability_source === 'stock') {
             $this->products->setAvailability([$variantId], 'in_stock', $by?->id, null, __('Back in stock: :n on the shelf', ['n' => $qty]), 'stock');
+        }
+        // The sizes made of this one (a full box of 42): out when not enough is left for one, back when there is.
+        foreach (DB::table('product_variants')->where('stock_of_variant_id', $variantId)->whereNull('deleted_at')->get(['id', 'stock_units', 'availability_status', 'availability_source']) as $pack) {
+            $enough = $qty >= (float) $pack->stock_units;
+            if (! $enough && $pack->availability_status === 'in_stock') {
+                $this->products->setAvailability([$pack->id], 'out_of_stock', $by?->id, null, __('Not enough left for one: :n on the shelf', ['n' => $qty]), 'stock');
+            } elseif ($enough && $pack->availability_status === 'out_of_stock' && $pack->availability_source === 'stock') {
+                $this->products->setAvailability([$pack->id], 'in_stock', $by?->id, null, __('Back in stock: :n on the shelf', ['n' => $qty]), 'stock');
+            }
         }
     }
 }

@@ -31,7 +31,7 @@ class StockController extends Controller
         $q = mb_strtolower($list->search);
 
         $variants = ProductVariant::query()
-            ->select(['id', 'product_id', 'sku', 'name', 'shelf_code', 'availability_status', 'stock_qty', 'stock_counted_at'])
+            ->select(['id', 'product_id', 'sku', 'name', 'shelf_code', 'availability_status', 'stock_qty', 'stock_counted_at', 'stock_of_variant_id', 'stock_units'])
             ->with('product:id,name,image_url')
             ->when($show === 'not_counted', fn ($w) => $w->whereNull('stock_qty'))
             ->when($show === 'low', fn ($w) => $w->where('stock_qty', '>', 0)->where('stock_qty', '<=', 5))
@@ -63,8 +63,11 @@ class StockController extends Controller
         }
 
         $last = app(StockService::class)->lastChanges($variants->pluck('id')->all());
+        // A size made of another size (a full box of 42): how many of it the other size's count makes. One query, none when the page has no such size.
+        $bases = ($baseIds = $variants->pluck('stock_of_variant_id')->filter()->unique())->isEmpty() ? collect()
+            : ProductVariant::whereIn('id', $baseIds)->get(['id', 'name', 'stock_qty'])->keyBy('id');
 
-        return view('products.stock',compact('variants', 'list', 'show', 'counts', 'last'));
+        return view('products.stock',compact('variants', 'list', 'show', 'counts', 'last', 'bases'));
     }
 
     /** The number counted on the shelf. */

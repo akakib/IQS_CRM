@@ -44,6 +44,9 @@ class ProductRequest extends FormRequest
             'variants.*.size_unit' => ['nullable', Rule::in(['g', 'ml', 'none'])],
             'variants.*.size_qty' => ['nullable', 'numeric', 'min:0', 'max:1000000'],
             'variants.*.cost_price' => ['nullable', 'numeric', 'min:0', 'max:9999999'],
+            // A size made of another size (a full box of 42 pieces): whose stock it takes, and how many.
+            'variants.*.stock_of_id' => ['nullable', 'integer', Rule::in($variantIds)],
+            'variants.*.stock_units' => ['nullable', 'required_with:variants.*.stock_of_id', 'numeric', 'gt:0', 'max:100000'],
             'variants.*.is_active' => ['boolean'],
             'variants.*.prices' => ['array'],
             'variants.*.prices.*.regular' => ['nullable', 'numeric', 'min:0', 'max:9999999'],

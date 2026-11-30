@@ -72,6 +72,13 @@
                     </div>
                     @if (($price = $v->prices->first()?->effective()) !== null)<span class="shrink-0 text-sm font-semibold tabular-nums text-gray-900">৳{{ number_format((float) $price, 0) }}</span>@endif
                     </div>
+                    @if ($v->stock_of_variant_id && ($base = $bases[$v->stock_of_variant_id] ?? null))
+                        {{-- Made of another size: nothing to count here, the number comes from that size. --}}
+                        <div class="text-right">
+                            <p class="text-lg font-semibold tabular-nums text-gray-900">{{ $base->stock_qty === null ? __('Not counted') : (int) floor((float) $base->stock_qty / max(0.001, (float) $v->stock_units)) }}</p>
+                            <p class="text-[11px] text-gray-400">{{ __('from :s (one holds :n)', ['s' => $base->name === 'Default' ? __('the main size') : $base->name, 'n' => (float) $v->stock_units + 0]) }}</p>
+                        </div>
+                    @else
                     <div class="flex items-center gap-3">
                         <div class="text-right">
                             <p class="text-lg font-semibold tabular-nums" :class="qty === null ? 'text-gray-400' : (qty <= 0 ? 'text-red-600' : (qty <= 5 ? 'text-amber-700' : 'text-gray-900'))" x-text="qty === null ? @js(__('Not counted')) : qty"></p>
@@ -85,6 +92,7 @@
                         @endif
                         <button type="button" @click="$dispatch('stock-history', { url: @js(route('products.stock.history', $v->id)), title: @js($label) })" class="text-sm text-primary hover:underline">{{ __('History') }}</button>
                     </div>
+                    @endif
                     <p x-show="err" x-cloak class="text-xs text-red-600 sm:basis-full" x-text="err"></p>
                 </div>
             @endforeach

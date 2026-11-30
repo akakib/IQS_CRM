@@ -877,6 +877,23 @@ class PackagingTest extends TestCase
         $this->get('/products/stock?show=out')->assertDontSee($this->dates->product->name.' ', false);
     }
 
+    public function test_a_label_printed_then_taken_back_waits_in_undo_pack_and_the_scan_says_why(): void
+    {
+        // The label is printed (the sticker is with the packer) but nothing was pressed yet: taken back as booked by mistake.
+        $a = $this->booked('01811111111', [['variant_id' => $this->dates->id, 'qty' => 1]]);
+        DB::table('shipment_labels')->where('order_id', $a->id)->update(['printed_at' => now(), 'printed_by' => $this->packer->id]);
+        app(\App\Services\Orders\DeskService::class)->takeBack($a->fresh(), $this->desk, 'T5 TEST');
+        $this->assertNotNull($a->fresh()->unpack_needed_at);
+        $this->assertSame($this->packer->id, $a->fresh()->unpack_packer_id);
+        $this->actingAs($this->packer)->get('/packaging?show=unpack')->assertOk()->assertSee($a->order_no)->assertSee('Put back done');
+
+        // Its sticker scanned (the voided label, or a bare order number): the reason, not Unknown label.
+        $this->postJson('/packaging/scan', ['code' => $a->order_no])->assertJson(['ok' => false, 'message' => $a->order_no.' was taken back. Do not hand over.']);
+        DB::table('orders')->where('id', $a->id)->update(['status_id' => OrderStatus::idFor('cancelled')]);
+        $this->postJson('/packaging/scan', ['code' => $a->order_no])->assertJson(['ok' => false, 'message' => $a->order_no.' is cancelled. Do not hand over.']);
+        $this->postJson('/packaging/scan', ['code' => 'IQ99999'])->assertJson(['ok' => false, 'message' => 'Unknown label.']);
+    }
+
     public function test_a_full_box_size_takes_its_stock_from_the_piece_size(): void
     {
         // Dates by the piece, and a full box of 6 made of them (saved on the product page): 10 pieces counted.

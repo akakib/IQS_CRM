@@ -96,6 +96,28 @@ class WooApiImporter
         return $result;
     }
 
+    /**
+     * A size (variation) the website sent on its own. One already here is left alone (its price and stock are kept
+     * here); a new size of a product known here comes in, so an order with it is not refused; a size of a product
+     * not here yet brings the whole product.
+     */
+    public function applyNewVariation(array $v, ?int $userId = null): string
+    {
+        $parentId = (string) ($v['parent_id'] ?? '');
+        if ($parentId === '' || $parentId === '0' || empty($v['id'])
+            || DB::table('channel_product_links')->where('channel', 'woocommerce')->where('external_variant_id', (string) $v['id'])->exists()) {
+            return 'skipped';
+        }
+        if (Product::where('external_id', $parentId)->exists()) {
+            return DB::transaction(fn () => $this->importer->importRow($this->row($v, 'variation', $parentId, (int) ($v['menu_order'] ?? 0)), $userId));
+        }
+        if (! $this->api->configured()) {
+            return 'skipped';
+        }
+
+        return $this->applyProduct($this->api->get("products/{$parentId}")->json() ?: [], $userId);
+    }
+
     /** Deleted on the website: put in the trash here (it comes back by itself if the website sends it again). */
     public function removeProduct(string $externalId): bool
     {

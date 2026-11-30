@@ -256,7 +256,17 @@ class ScanService
         $code = strtoupper(trim($code));
         $label = DB::table('shipment_labels')->where('barcode', $code)->first();
         if (! $label) {
-            return [null, null, $this->fail('unknown', __('Unknown label.'))];
+            // An order number with no live label (a sticker printed after its label was voided, or typed by hand):
+            // say why it cannot go, not "Unknown label" (owner 2026-11-30).
+            $o = DB::table('orders')->where('order_no', preg_replace('/-\d+$/', '', $code))->first(['order_no', 'status_id', 'taken_back_at', 'unpack_needed_at']);
+            $why = match (true) {
+                ! $o => null,
+                OrderStatus::map()[$o->status_id]['key'] === 'cancelled' => __(':no is cancelled. Do not hand over.', ['no' => $o->order_no]),
+                (bool) $o->taken_back_at || (bool) $o->unpack_needed_at => __(':no was taken back. Do not hand over.', ['no' => $o->order_no]),
+                default => __(':no has no label now: print its label again.', ['no' => $o->order_no]),
+            };
+
+            return [null, null, $why ? $this->fail('blocked', $why) : $this->fail('unknown', __('Unknown label.'))];
         }
         $order = Order::with('items:id,order_id,name_snapshot,qty,unit')->find($label->order_id);
         if ($label->voided_at && $order && ($order->unpack_needed_at || $order->taken_back_at || OrderStatus::map()[$order->status_id]['key'] === 'cancelled')) {

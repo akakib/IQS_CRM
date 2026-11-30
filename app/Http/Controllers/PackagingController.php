@@ -498,7 +498,9 @@ class PackagingController extends Controller
 
         $full = DB::table('orders')->whereIn('id', $orders->pluck('id'))->get(['id', 'ship_name', 'ship_address', 'ship_thana', 'ship_district', 'cod_amount'])->keyBy('id');
         $labels = DB::table('shipment_labels')->whereIn('order_id', $orders->pluck('id'))->whereNull('voided_at')->orderBy('id')->get(['order_id', 'barcode', 'cod_on_label'])->keyBy('order_id');
-        $stickers = $orders->map(function ($o) use ($full, $labels, $cn, $b) {
+        // No sticker for an order without a live label (taken back or cancelled after the batch was made): its barcode
+        // would be the bare order number, which never scans (owner 2026-11-30).
+        $stickers = $orders->filter(fn ($o) => isset($labels[$o->id]))->values()->map(function ($o) use ($full, $labels, $cn, $b) {
             $f = $full[$o->id]; $l = $labels[$o->id] ?? null;
 
             return ['order_no' => $o->order_no, 'barcode' => $l->barcode ?? $o->order_no, 'cn' => $cn[$o->active_shipment_id] ?? '', 'cod' => number_format((float) ($l->cod_on_label ?? $f->cod_amount)),

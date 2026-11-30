@@ -144,6 +144,11 @@ class WebsiteApiTest extends TestCase
         $send(['id' => 201, 'type' => 'variation', 'parent_id' => 102, 'sku' => 'NUT-250', 'regular_price' => '1', 'stock_status' => 'outofstock'], 'product.updated')->assertOk();
         $this->assertSame('450.00', (string) $nut->prices()->first()->regular_price);
         $this->assertSame('processed', DB::table('integration_inbox')->where('external_id', 'like', 'product:201:%')->value('status'));
+        // A new size added on the website to a product already here comes in, with its price.
+        $send(['id' => 203, 'type' => 'variation', 'parent_id' => 102, 'sku' => 'NUT-1KG', 'status' => 'publish', 'regular_price' => '1600', 'sale_price' => '', 'stock_status' => 'instock', 'menu_order' => 3, 'attributes' => [['name' => 'Weight', 'option' => '1kg']]], 'product.updated')->assertOk();
+        $new = ProductVariant::where('sku', 'NUT-1KG')->firstOrFail();
+        $this->assertSame([Product::where('external_id', '102')->value('id'), '1600.00'], [$new->product_id, (string) $new->prices()->first()->regular_price]);
+        $this->assertSame(3, Product::where('external_id', '102')->firstOrFail()->variants()->count());
         $send(['id' => 101, 'note' => 'kept'], 'product.deleted')->assertOk();
         $this->assertNotNull(Product::where('external_id', '101')->first());
         config(['store.pull_fields' => 'all']);

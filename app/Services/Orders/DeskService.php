@@ -872,8 +872,11 @@ class DeskService
                     ? __('A packer already started this order: ask a manager to take it back.')
                     : __('Only a booked order that is not with the courier yet can be taken back.')]);
             }
-            $touched = $fresh->packer_id || $fresh->packed_at;
-            $packerId = $fresh->packer_id;
+            // With the packers = a packer started or packed it, or its label is printed (the sticker is in their hands,
+            // the box may be packed without anything pressed here): they are told and it waits in Undo pack.
+            $printedBy = DB::table('shipment_labels')->where('order_id', $fresh->id)->whereNotNull('printed_at')->orderByDesc('id')->value('printed_by');
+            $touched = $fresh->packer_id || $fresh->packed_at || $printedBy;
+            $packerId = $fresh->packer_id ?: $printedBy;
             $cn = $fresh->active_shipment_id ? DB::table('shipments')->where('id', $fresh->active_shipment_id)->value('consignment_id') : null;
 
             DB::table('shipment_labels')->where('order_id', $fresh->id)->whereNull('voided_at')
@@ -1038,8 +1041,10 @@ class DeskService
                     'user_ids' => array_values(array_unique(array_filter([$order->moderator_id, $actor?->id, $order->packer_id, ...$this->managerIds()]))),
                 ]);
         }
-        if ($to['key'] === 'cancelled' && ($order->packer_id || $order->packed_at)) {
-            DB::table('orders')->where('id', $order->id)->update(['unpack_needed_at' => now(), 'unpack_packer_id' => $order->packer_id, 'packer_id' => null, 'packaging_started_at' => null]);
+        // Cancelled with the packers (started, packed, or the label printed: the sticker is in their hands): it waits in Undo pack.
+        $printedBy = $to['key'] === 'cancelled' ? DB::table('shipment_labels')->where('order_id', $order->id)->whereNotNull('printed_at')->orderByDesc('id')->value('printed_by') : null;
+        if ($to['key'] === 'cancelled' && ($order->packer_id || $order->packed_at || $printedBy) && ! $order->unpack_needed_at) {
+            DB::table('orders')->where('id', $order->id)->update(['unpack_needed_at' => now(), 'unpack_packer_id' => $order->packer_id ?: $printedBy, 'packer_id' => null, 'packaging_started_at' => null]);
         }
         if ($to['final']) {
             DB::table('order_assignments')->where('order_id', $order->id)->whereNull('ended_at')->update(['ended_at' => now(), 'ended_reason' => 'finished']);

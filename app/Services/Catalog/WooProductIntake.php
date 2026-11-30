@@ -32,9 +32,9 @@ class WooProductIntake
                 $result = match (true) {
                     $inbox->topic === 'product.deleted' => $whole && $this->importer->removeProduct((string) $p['id']) ? 'deleted' : 'skipped',
                     ! $whole && $this->namesPictures->applyOne($p) => 'updated',
-                    // A size saved on the website (its own webhook, e.g. after a price sent from here): its price and stock are
-                    // not taken, and it has no name or picture of the product.
-                    ! $whole && (($p['type'] ?? '') === 'variation' || (int) ($p['parent_id'] ?? 0) > 0) => 'skipped',
+                    // A size saved on the website (its own webhook, e.g. after a price sent from here): one already here is left
+                    // alone (its price and stock are not taken); a new size comes in, so an order with it is not refused.
+                    ! $whole && (($p['type'] ?? '') === 'variation' || (int) ($p['parent_id'] ?? 0) > 0) => $this->importer->applyNewVariation($p),
                     default => $this->importer->applyProduct($p),
                 };
                 DB::table('integration_inbox')->where('id', $inboxId)->update(['status' => 'processed', 'error' => null, 'processed_at' => now()]);

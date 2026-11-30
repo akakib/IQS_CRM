@@ -132,6 +132,17 @@ class WebsiteApiTest extends TestCase
         $this->assertSame('in_stock', $v->availability_status);
         $this->assertSame(1, Product::where('external_id', '101')->count());
 
+        // Name and pictures only (the live setting): saved on the website with a new name, a new picture and another price,
+        // the name and picture follow here at once, the price and stock stay; trashed there, it stays here.
+        config(['store.pull_fields' => 'name,pictures']);
+        $send(['id' => 101, 'type' => 'simple', 'sku' => 'DATE-500', 'name' => 'Ajwa Dates Premium', 'status' => 'publish', 'regular_price' => '5', 'sale_price' => '', 'stock_status' => 'outofstock', 'categories' => [], 'images' => [['src' => 'https://x/new.jpg']]], 'product.updated')->assertOk();
+        $this->assertSame(['Ajwa Dates Premium', 'https://x/new.jpg'], [$v->product->fresh()->name, $v->product->fresh()->image_url]);
+        $this->assertSame('1050.00', (string) $v->prices()->first()->regular_price);
+        $this->assertSame('in_stock', $v->fresh()->availability_status);
+        $send(['id' => 101, 'note' => 'kept'], 'product.deleted')->assertOk();
+        $this->assertNotNull(Product::where('external_id', '101')->first());
+        config(['store.pull_fields' => 'all']);
+
         // Deleted on the website: in the trash here, variants off; the same product sent again comes back.
         $send(['id' => 101], 'product.deleted')->assertOk();
         $this->assertNull(Product::where('external_id', '101')->first());
@@ -140,6 +151,6 @@ class WebsiteApiTest extends TestCase
         $send(['id' => 101, 'type' => 'simple', 'sku' => 'DATE-500', 'name' => 'Ajwa Dates 500g', 'status' => 'publish', 'regular_price' => '1050', 'stock_status' => 'instock', 'categories' => [], 'images' => []], 'product.updated')->assertOk();
         $this->assertNotNull(Product::where('external_id', '101')->first());
         $this->assertSame(1, Product::withTrashed()->where('external_id', '101')->count());
-        $this->assertSame(4, DB::table('integration_inbox')->where('external_id', 'like', 'product:101:%')->where('status', 'processed')->count());
+        $this->assertSame(6, DB::table('integration_inbox')->where('external_id', 'like', 'product:101:%')->where('status', 'processed')->count()); // 4 + the two sent with name and pictures only
     }
 }

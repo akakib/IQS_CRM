@@ -9,8 +9,9 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * Website -> here, for the name and the pictures only (owner 2026-11-30): while products are still kept on the
- * website, a product renamed there or given a new picture shows the same here. Reads only (GET), by the website's
- * own "changed since"; price and stock are never taken (those go from here to the website).
+ * website, a product renamed there or given a new picture shows the same here; price and stock are never taken
+ * (those go from here to the website). The website's "Product updated" webhook uses applyOne() the moment a product
+ * is saved there; sync() is the by-hand catch-up (website:names-pictures), reading only (GET).
  * A product not linked to the website (no external_id) is never touched.
  */
 class WooNamePictureSweep
@@ -60,6 +61,16 @@ class WooNamePictureSweep
         }
 
         return $result;
+    }
+
+    /** One product as the website sent it (its webhook): the name and pictures only. @return bool it is a product known here */
+    public function applyOne(array $product): bool
+    {
+        $result = ['checked' => 0, 'renamed' => 0, 'pictures' => 0];
+        $this->dry = false;
+        $this->apply([$product], $result);
+
+        return $result['checked'] > 0;
     }
 
     /** One page: the linked products in one query, a write only for what differs. */

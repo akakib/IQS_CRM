@@ -9,11 +9,12 @@ use Throwable;
 /**
  * A stored product webhook (integration_inbox row): created / updated applies
  * the product as the website sent it, deleted trashes it here. The website is
- * the master for product data, so nothing is sent back.
+ * the master for product data, so nothing is sent back. With store.pull_fields
+ * set to name,pictures only those two are taken for a product already here.
  */
 class WooProductIntake
 {
-    public function __construct(private WooApiImporter $importer) {}
+    public function __construct(private WooApiImporter $importer, private WooNamePictureSweep $namesPictures) {}
 
     public function process(int $inboxId): ?string
     {
@@ -25,9 +26,14 @@ class WooProductIntake
 
         return Cache::lock('woo:product:'.($p['id'] ?? 0), 30)->block(15, function () use ($inboxId, $inbox, $p) {
             try {
-                $result = $inbox->topic === 'product.deleted'
-                    ? ($this->importer->removeProduct((string) $p['id']) ? 'deleted' : 'skipped')
-                    : $this->importer->applyProduct($p);
+                // Name and pictures only (store.pull_fields, owner 2026-11-30): a product known here keeps its price and
+                // stock, and is not removed here when the website trashes it; one not known yet still comes in whole.
+                $whole = config('store.pull_fields', 'all') === 'all';
+                $result = match (true) {
+                    $inbox->topic === 'product.deleted' => $whole && $this->importer->removeProduct((string) $p['id']) ? 'deleted' : 'skipped',
+                    ! $whole && $this->namesPictures->applyOne($p) => 'updated',
+                    default => $this->importer->applyProduct($p),
+                };
                 DB::table('integration_inbox')->where('id', $inboxId)->update(['status' => 'processed', 'error' => null, 'processed_at' => now()]);
 
                 return $result;

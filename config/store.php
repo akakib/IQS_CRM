@@ -15,6 +15,11 @@ return [
     // wrong price or text typed here never reaches customers; the website stays the place for prices and texts.
     'push_fields' => array_values(array_filter(array_map('trim', explode(',', (string) env('STORE_PUSH_FIELDS', 'stock_status'))))),
 
+    // What a product changed on the website brings here (its "Product updated" webhook): all (the website is the master,
+    // as when products were first brought in), or name,pictures only: price and stock are kept as they are here,
+    // because those now go from here to the website.
+    'pull_fields' => env('STORE_PULL_FIELDS', 'all'),
+
     'woocommerce' => [
         'url' => env('WOO_URL'),
         'key' => env('WOO_KEY'),

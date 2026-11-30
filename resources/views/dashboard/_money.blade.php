@@ -62,6 +62,7 @@
             <x-stat-tile soft :label="__('Handed over')" :value="number_format($money['handed']->n)" :hint="$tk($money['handed']->money)" />
             <x-stat-tile soft :label="__('Cancelled')" :value="number_format($money['cancelled']->n)" :hint="$tk($money['cancelled']->money)" :trend="$money['cancelled']->n ? 'down' : null" />
         </div>
+        <div class="mt-3"><x-button size="sm" :href="route('sales-report.index', ['from' => $money['from'], 'to' => $money['to']])">{{ __('Open Sales report') }}</x-button></div>
     </section>
 
     {{-- Needs action now: the same live counts as before, each opening its list. --}}
@@ -81,7 +82,6 @@
     <section class="rounded-2xl border border-gray-200 bg-white p-4">
         <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
             <h2 class="text-base font-semibold text-gray-900">{{ __('How the business is doing') }}</h2>
-            <a href="{{ route('sales-report.index', ['from' => $money['from'], 'to' => $money['to']]) }}" class="text-sm text-primary hover:underline">{{ __('Open Sales report') }}</a>
         </div>
         <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
             <x-stat-tile soft :label="__('Orders arrived')" :value="number_format($money['arrived'])" :href="route(auth()->user()->can('orders.reassign') ? 'orders.activity' : 'desk.index')" />

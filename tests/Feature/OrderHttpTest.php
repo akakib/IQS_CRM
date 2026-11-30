@@ -117,7 +117,12 @@ class OrderHttpTest extends TestCase
         $this->actingAs($this->owner())->get('/orders')->assertRedirect(route('orders.activity'));
         $this->get('/dashboard')->assertOk()->assertDontSee('All orders');
         $this->actingAs($this->agent)->get('/orders')->assertRedirect(route('desk.index'));
+        // A link to an order opens it in Order management (the owner: any order), with the payments and Add payment there; the popup keeps its own page.
+        $this->actingAs($this->owner())->get("/orders/{$order->id}")->assertRedirect();
+        $this->followingRedirects()->get("/orders/{$order->id}")->assertOk()->assertSee('Order management')->assertSee($order->order_no)->assertSee('Payments');
+        $this->get("/orders/{$order->id}?embed=1")->assertOk();
         config(['app.all_orders_page' => true]);
+        $this->actingAs($this->agent);
         $this->get("/orders/{$order->id}")->assertOk()->assertDontSee('Assign to me');
         $this->post('/desk/next')->assertSessionHas('success');
         $this->assertSame($this->agent->id, $order->fresh()->moderator_id);

@@ -39,60 +39,9 @@
 
     <div class="grid gap-6 xl:grid-cols-3">
         <div class="space-y-6 xl:col-span-2">
-            @foreach ($amendments as $a)
-                <div class="rounded-xl border border-amber-200 bg-amber-50 p-4">
-                    <p class="text-sm font-medium text-amber-900">{{ __('Change waiting for approval') }} · {{ $a->reason }}</p>
-                    <ul class="mt-1 list-inside list-disc text-sm text-amber-900">
-                        @foreach (json_decode($a->changes, true) as $c)
-                            <li>{{ match ($c['type']) {
-                                'added' => __('Add :i ×:q', ['i' => $c['item'], 'q' => $c['to'] + 0]),
-                                'removed' => __('Remove :i', ['i' => $c['item']]),
-                                'qty' => __(':i ×:a → ×:b', ['i' => $c['item'], 'a' => $c['from'] + 0, 'b' => $c['to'] + 0]),
-                                'price' => __(':i ৳:a → ৳:b', ['i' => $c['item'], 'a' => $c['from'], 'b' => $c['to']]),
-                                default => __(':f: :a → :b', ['f' => str_replace(['ship_', '_'], ['', ' '], $c['item']), 'a' => $c['from'], 'b' => $c['to']]),
-                            } }}</li>
-                        @endforeach
-                    </ul>
-                    <p class="mt-1 text-xs text-amber-800">{{ __('Total changes by ৳:d · asked by :n', ['d' => $a->amount_diff, 'n' => $a->by]) }}</p>
-                    @can('orders.approve')
-                        <div class="mt-3 flex gap-2">
-                            <form method="POST" action="{{ route('orders.amendments.decide', [$order, $a->id]) }}">@csrf<input type="hidden" name="decision" value="approve"><x-button size="sm">{{ __('Approve') }}</x-button></form>
-                            <form method="POST" action="{{ route('orders.amendments.decide', [$order, $a->id]) }}" id="amend-reject-{{ $a->id }}">@csrf<input type="hidden" name="decision" value="reject"><x-button type="button" size="sm" variant="secondary" @click="$dispatch('open-confirm', { id: 'reject-confirm', form: 'amend-reject-{{ $a->id }}', label: {{ \Illuminate\Support\Js::from(__('this change')) }} })">{{ __('Reject') }}</x-button></form>
-                        </div>
-                    @endcan
-                </div>
-            @endforeach
+            @include('orders._amendments')
 
-            {{-- Actions: only the transitions this person may do from the current status. --}}
-            @if ($canAct && $targets)
-                <x-card :title="__('Next step')" x-data="{ to: null, needsReason: false, reasonType: 'status', reason: '' }">
-                    <div class="flex flex-wrap gap-2">
-                        @foreach ($targets as $t)
-                            <button type="button" @click="to = @js($t['key']); needsReason = @js($t['requires_reason']); reasonType = @js($t['reason_type']); reason = ''"
-                                class="rounded-lg border px-3 py-2 text-sm font-medium" style="border-color: {{ $t['color'] }}; color: {{ $t['color'] }}"
-                                :style="to === @js($t['key']) ? 'background: {{ $t['color'] }}; color: #fff' : ''">{{ __($t['name']) }}</button>
-                        @endforeach
-                    </div>
-                    <form x-show="to" x-cloak method="POST" action="{{ route('orders.transition', $order) }}" class="mt-4 space-y-2" @select-change="reason = $event.detail ?? ''">
-                        @csrf
-                        <input type="hidden" name="to" :value="to">
-                        <input type="hidden" name="lock_version" value="{{ $order->lock_version }}">
-                        {{-- One reason field; each dropdown (cancel / hold / return / other) only sets it. --}}
-                        <input type="hidden" name="reason_id" :value="reason">
-                        @foreach (['cancel', 'hold', 'return', 'status'] as $type)
-                            <div x-show="reasonType === @js($type) && (needsReason || @js($type) !== 'status')">
-                                <x-simple-select :options="['' => __('Choose a reason')] + $reasons[$type]" value="" full-width class="w-full" />
-                            </div>
-                        @endforeach
-                        <div x-show="to === 'hold'"><x-date-input name="hold_expected_date" :min="now()->toDateString()" :placeholder="__('Follow-up date')" full-width /></div>
-                        <input name="note" maxlength="500" placeholder="{{ __('Note (optional)') }}" class="{{ $input }}">
-                        @error('reason_id')<p class="text-sm text-red-600">{{ $message }}</p>@enderror
-                        @error('status')<p class="text-sm text-red-600">{{ $message }}</p>@enderror
-                        @error('order')<p class="text-sm text-red-600">{{ $message }}</p>@enderror
-                        <x-button>{{ __('Save') }}</x-button>
-                    </form>
-                </x-card>
-            @endif
+            @include('orders._next-step')
 
             <x-card :title="__('Items')">
                 <div class="divide-y divide-gray-100">
@@ -114,49 +63,8 @@
                 </dl>
             </x-card>
 
-            @php $canAddPayment = auth()->user()->can('orders.edit') && ! \App\Models\OrderStatus::map()[$order->status_id]['final']; @endphp
-            @if ($payments->isNotEmpty() || $canAddPayment)
-                <x-card :title="__('Payments')">
-                    @foreach ($payments as $p)
-                        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-50 py-2 text-sm last:border-0">
-                            <span>{{ ucfirst($p->payment_type) }} · {{ $p->method }} · <span class="font-mono">{{ $p->transaction_id ?? '-' }}</span> · <b>৳{{ number_format((float) $p->amount, 2) }}</b></span>
-                            @if ($p->status === 'pending_verification')
-                                @if (auth()->user()->can('payments.verify') || auth()->user()->can('orders.approve'))
-                                    <span class="flex flex-wrap items-center gap-2">
-                                        @if ($p->counts_now)<x-badge color="amber">{{ __('COD already lowered') }}</x-badge>@endif
-                                        <form method="POST" action="{{ route('orders.payments.verify', [$order, $p->id]) }}">@csrf<input type="hidden" name="decision" value="approve"><x-button size="sm">{{ __('Verify') }}</x-button></form>
-                                        <form method="POST" action="{{ route('orders.payments.verify', [$order, $p->id]) }}" id="pay-reject-{{ $p->id }}">@csrf<input type="hidden" name="decision" value="reject"><x-button type="button" size="sm" variant="secondary" @click="$dispatch('open-confirm', { id: 'reject-confirm', form: 'pay-reject-{{ $p->id }}', label: {{ \Illuminate\Support\Js::from('৳'.number_format((float) $p->amount)) }} })">{{ __('Reject') }}</x-button></form>
-                                    </span>
-                                @else
-                                    <x-badge color="amber">{{ $p->counts_now ? __('To check · COD already lowered') : __('Waiting for the check') }}</x-badge>
-                                @endif
-                            @else
-                                <x-badge :color="$p->status === 'verified' ? 'green' : 'red'">{{ ucfirst($p->status) }}</x-badge>
-                            @endif
-                        </div>
-                    @endforeach
-                    @if ($payments->isEmpty())<p class="py-1 text-sm text-gray-500">{{ __('No payment yet.') }}</p>@endif
-                    @if ($canAddPayment)
-                        <details class="mt-2 rounded-lg border border-gray-200" @if ($errors->has('advance.*')) open @endif>
-                            <summary class="cursor-pointer px-3 py-2 text-sm font-medium text-primary">+ {{ __('Add payment') }}</summary>
-                            <form method="POST" action="{{ route('orders.payments.store', $order) }}" class="grid gap-2 p-3 sm:grid-cols-2">
-                                @csrf
-                                <x-simple-select name="advance[method_id]" :options="$paymentMethods" :value="old('advance.method_id')" :placeholder="__('How did they pay?')" full-width />
-                                <input name="advance[amount]" type="number" step="0.01" min="1" required value="{{ old('advance.amount') }}" placeholder="{{ __('Amount (৳)') }}" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-primary focus:outline-none">
-                                <input name="advance[transaction_id]" maxlength="100" value="{{ old('advance.transaction_id') }}" placeholder="{{ __('TrxID') }}" class="w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm focus:border-primary focus:outline-none">
-                                <input name="advance[sender_number]" maxlength="20" value="{{ old('advance.sender_number') }}" placeholder="{{ __('Sender number (optional)') }}" class="w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm focus:border-primary focus:outline-none">
-                                @foreach (['advance.method_id', 'advance.amount', 'advance.transaction_id'] as $f)
-                                    @error($f)<p class="text-sm text-red-600 sm:col-span-2">{{ $message }}</p>@enderror
-                                @endforeach
-                                <p class="text-xs text-gray-500 sm:col-span-2">{{ __('Up to ৳:l lowers the COD at once; more waits for the check before the order can be confirmed.', ['l' => number_format((int) settings('payments.trust_up_to'))]) }}</p>
-                                <div class="sm:col-span-2"><x-button>{{ __('Save payment') }}</x-button></div>
-                            </form>
-                        </details>
-                    @endif
-                </x-card>
-            @endif
+            @include('orders._payments')
 
-            {{-- One timeline: status changes, edits, calls, payments, all with person and time. --}}
             <x-card :title="__('Timeline')">
                 <form method="POST" action="{{ route('orders.notes', $order) }}" class="mb-4 flex flex-col gap-2 md:flex-row" x-data="{ type: 'manual' }">
                     @csrf
@@ -241,33 +149,8 @@
                 @endif
             </x-card>
 
-            {{-- Who held it and how long it took, from the history of the order (admins and managers). --}}
-            @can('orders.reassign')
-                @php($story = app(\App\Services\Orders\OrderTimeline::class)->forOrder($order->id))
-                @php($span = fn ($s) => \App\Services\Reports\WorkTime::span($s))
-                @php($plus = fn ($from, $to) => $to ? $to->format('g:i A').' (+'.$span((int) $from->diffInSeconds($to, true)).')' : '-')
-                <x-card :title="__('Time taken')">
-                    <p class="text-xs text-gray-500">{{ __('Came in :t', ['t' => $story['came']->format('d M, g:i A')]) }}</p>
-                    @forelse ($story['turns'] as $t)
-                        <div class="mt-3 border-t border-gray-100 pt-3 text-sm">
-                            <p class="font-medium text-gray-800">{{ $t['name'] }} <span class="font-normal text-gray-500">· {{ __('given :t', ['t' => $t['given']->format('d M, g:i A')]) }}</span></p>
-                            <dl class="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-xs">
-                                <dt class="text-gray-500">{{ __('Opened') }}</dt><dd class="tabular-nums text-gray-800">{{ $plus($t['given'], $t['opened']) }}</dd>
-                                <dt class="text-gray-500">{{ __('First action') }}</dt><dd class="tabular-nums text-gray-800">{{ $plus($t['given'], $t['acted']) }}</dd>
-                                @if ($t['sent'])
-                                    <dt class="text-gray-500">{{ $t['sent_to'] === 'confirmed' ? __('Confirmed') : __('Cancelled') }}</dt><dd class="tabular-nums text-gray-800">{{ $t['sent']->format('g:i A') }}</dd>
-                                    <dt class="text-gray-500">{{ __('Net time') }}</dt><dd class="font-semibold tabular-nums text-gray-900">{{ $span($t['net_seconds']) }}</dd>
-                                @elseif ($t['ended_reason'] && $t['ended_reason'] !== 'finished')
-                                    <dt class="text-gray-500">{{ __('Ended') }}</dt><dd @class(['text-gray-800', 'font-medium text-red-600' => in_array($t['ended_reason'], ['idle', 'timeout'], true)])>{{ \App\Support\Labels::ended($t['ended_reason']) }}</dd>
-                                @endif
-                            </dl>
-                        </div>
-                    @empty
-                        <p class="mt-2 text-sm text-gray-500">{{ __('Not given to anyone yet.') }}</p>
-                    @endforelse
-                    <p class="mt-3 text-[11px] text-gray-400">{{ __('Net time leaves out No answer until the order came back, and On hold.') }}</p>
-                </x-card>
-            @endcan
+            @include('orders._time-taken')
+
         </div>
     </div>
     <x-confirm-modal id="reject-confirm" :verb="__('Reject')" :message="__('This cannot be undone from here.')" />

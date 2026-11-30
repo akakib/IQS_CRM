@@ -178,10 +178,31 @@ class OrderController extends Controller
         return redirect()->route('orders.show', $order)->with('success', $message);
     }
 
-    public function show(Order $order, Request $request): View
+    public function show(Order $order, Request $request): View|\Illuminate\Http\RedirectResponse
     {
         $user = $request->user();
         abort_unless(Order::visibleTo($user)->whereKey($order->id)->exists(), 403);
+
+        // One order view (owner 2026-11-30): a link to an order (search, a notification, a report) opens it in Order
+        // management, on the tab of its stage. This page stays for the popup (embed=1) and for who cannot open it
+        // there: no Order management, or somebody else's order without the right to see everyone's.
+        if (! config('app.all_orders_page') && ! $request->boolean('embed') && $user->can('orders.edit')
+            && ($order->moderator_id === $user->id || $user->permissionScope('orders.view') === 'all')) {
+            $key = OrderStatus::map()[$order->status_id]['key'];
+            $tab = match (true) {
+                $key === 'new' => 'verify',
+                $key === 'record_verified' => 'call',
+                $key === 'no_answer' => $order->next_call_at && $order->next_call_at->isFuture() ? 'again' : 'call',
+                $key === 'hold' => 'hold',
+                $key === 'confirmed' => in_array($order->booking_state, ['none', 'failed'], true) ? 'send' : 'packaging',
+                in_array($key, ['handed_over', 'in_transit'], true) => 'courier',
+                in_array($key, ['delivered', 'partial_delivered'], true) => 'delivered',
+                in_array($key, ['returned', 'cancelled'], true) => $key,
+                default => 'packaging',
+            };
+
+            return redirect()->route('desk.index', ['tab' => $tab, 'order' => $order->id]);
+        }
 
         $order->load(['items.variant:id,product_id', 'items.variant.product:id,image_url', 'moderator:id,name', 'zone:id,name', 'customer:id,name,orders_count,delivered_count,returned_count,risk_level', 'holdReason:id,label_en']);
         $notes = DB::table('order_notes as n')->leftJoin('users as u', 'u.id', '=', 'n.user_id')

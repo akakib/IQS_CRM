@@ -533,6 +533,17 @@ class DeskController extends Controller
         return [
             'items' => $items,
             'notes' => $notes,
+            // The rest of the old order page, now here (owner 2026-11-30): payments, changes waiting for a yes, and the
+            // next steps for a stage this page has no buttons for (packaging, with the courier, ended).
+            'payments' => DB::table('order_payments as p')->join('payment_methods as m', 'm.id', '=', 'p.method_id')->where('p.order_id', $order->id)->orderBy('p.id')
+                ->get(['p.id', 'p.payment_type', 'p.amount', 'p.transaction_id', 'p.status', 'p.counts_now', 'p.received_at', 'm.name as method']),
+            'paymentMethods' => DB::table('payment_methods')->where('is_active', true)->orderBy('id')->pluck('name', 'id')->all(),
+            'amendments' => DB::table('order_amendments as a')->join('users as u', 'u.id', '=', 'a.requested_by')->join('status_reasons as r', 'r.id', '=', 'a.reason_id')
+                ->where('a.order_id', $order->id)->where('a.approval_status', 'pending')->get(['a.id', 'a.changes', 'a.amount_diff', 'a.created_at', 'u.name as by', 'r.label_en as reason']),
+            // Read only for a stage without buttons of its own, so the working stages cost no more queries for it.
+            'targets' => ($noButtons = ! (in_array($stage = OrderStatus::map()[$order->status_id]['key'], ['new', 'record_verified', 'no_answer', 'hold'], true) || ($stage === 'confirmed' && in_array($order->booking_state, ['none', 'failed'], true))))
+                ? $this->machine->allowedTargets($order, request()->user()) : [],
+            'stepReasons' => $noButtons ? ['cancel' => \App\Models\StatusReason::staffOptions('cancel'), 'hold' => \App\Models\StatusReason::staffOptions('hold'), 'status' => \App\Models\StatusReason::options('status'), 'return' => \App\Models\StatusReason::options('return')] : [],
             // A Talked call saved on this order today (from the history above): Call verified confirms without the call panel.
             'talked' => $notes->contains(fn ($n) => $n->note_type === 'call' && (json_decode((string) $n->meta, true)['call_outcome'] ?? null) === 'answered' && $n->created_at >= today()->toDateTimeString()),
             'duplicates' => $duplicates,

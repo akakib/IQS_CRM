@@ -697,6 +697,23 @@
                                 <x-timeline :entries="$detail['notes']" class="pt-2" x-ref="timeline" />
                             </div>
                         </details>
+
+                    {{-- What the old order page had and this view did not (owner 2026-11-30: one order view): a change waiting
+                         for a yes, the payments, the next step where this page has no buttons of its own, the time taken. --}}
+                    @php
+                        $canAct = $isMine || auth()->user()->permissionScope('orders.view') === 'all';
+                        $ownButtons = in_array($key, ['new', 'record_verified', 'no_answer', 'hold'], true) || ($key === 'confirmed' && in_array($order->booking_state, ['none', 'failed'], true));
+                        $input = 'w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-primary focus:outline-none';
+                    @endphp
+                    <div class="mt-3 space-y-4">
+                        @include('orders._amendments', ['amendments' => $detail['amendments']])
+                        @if (! $ownButtons && $detail['targets'])
+                            @include('orders._next-step', ['targets' => $detail['targets'], 'reasons' => $detail['stepReasons']])
+                        @endif
+                        @include('orders._payments', ['payments' => $detail['payments'], 'paymentMethods' => $detail['paymentMethods']])
+                        @include('orders._time-taken')
+                    </div>
+                    <x-confirm-modal id="reject-confirm" :verb="__('Reject')" :message="__('This cannot be undone from here.')" />
                     </div>
 
                     {{-- Actions for this stage --}}

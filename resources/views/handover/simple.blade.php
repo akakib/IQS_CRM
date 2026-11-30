@@ -46,7 +46,7 @@
                 $slip = [
                     'rider' => trim(($session->rider_name ?? __('Rider')).' '.($session->rider_phone ?? '')),
                     'head' => [\Illuminate\Support\Carbon::parse($session->closed_at)->format('d M Y, g:i A')],
-                    'parcels' => $handed->map(fn ($r) => ['no' => $r->order_no, 'cn' => (string) $r->consignment_id, 'area' => $area($r), 'cod' => '৳'.number_format((float) $r->cod_amount), 'adv' => (float) $r->advance_verified > 0 ? 'Advance ৳'.number_format((float) $r->advance_verified) : ''])->values(),
+                    'parcels' => $handed->map(fn ($r) => ['no' => $r->order_no, 'cn' => (string) $r->consignment_id, 'area' => $area($r), 'cod' => '৳'.number_format((float) $r->cod_amount), 'adv' => (float) $r->advance_verified > 0 ? 'Advance paid ৳'.number_format((float) $r->advance_verified) : ''])->values(),
                     'count' => trans_choice(':count parcel|:count parcels', $handed->count()),
                     'total' => 'COD ৳'.number_format((float) $handed->sum('cod_amount')),
                     // Paid in advance is a sale too (owner 2026-11-30): its total, and COD + advance together, under the COD total.

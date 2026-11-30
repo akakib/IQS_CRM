@@ -251,7 +251,7 @@ window.IqsPrint = (() => {
             for (let x = L; x < R; x += 14) g.fillRect(x, y, 8, 2); y += 10;
             g.font = 'bold 28px Arial'; g.fillText((n + 1) + '. ' + p.no, L, y); money(g, p.cod, R, y); y += 34;
             g.font = '20px Arial'; g.fillText(p.area, L + 34, y); if (p.cn) { g.font = 'bold 20px Arial'; g.textAlign = 'right'; g.fillText('CN ' + p.cn, R, y); g.textAlign = 'left'; } y += 32;
-            if (p.adv) { g.font = 'bold 22px Arial'; money(g, p.adv, R, y - 4); y += 30; } // paid in advance: the amount, so the slip adds up to the sale
+            if (p.adv) { g.font = '20px Arial'; money(g, p.adv, R, y - 4); y += 30; } // paid in advance: the amount, so the slip adds up to the sale
         });
         g.fillRect(L, y, R - L, 3); y += 14;
         g.font = 'bold 28px Arial'; g.fillText(h.count, L, y); money(g, h.total, R, y); y += 36;

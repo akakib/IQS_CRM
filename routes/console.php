@@ -34,6 +34,9 @@ Schedule::command('courier:resync')->everyThirtyMinutes()->withoutOverlapping(20
 // Product changes -> website (one-way), with retry/backoff inside.
 Schedule::command('channel-sync:run')->everyMinute()->withoutOverlapping(5);
 
+// Website -> here: product names and pictures changed there (owner 2026-11-30; never price or stock).
+Schedule::command('website:names-pictures')->everyTenMinutes()->withoutOverlapping(10);
+
 // Call recordings and screenshots: server -> Google Drive (waits on the server while Drive is not connected).
 Schedule::command('calls:proofs-to-drive')->everyMinute()->withoutOverlapping(10);
 

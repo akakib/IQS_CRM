@@ -78,6 +78,16 @@ class WebsiteApiTest extends TestCase
         $this->assertSame('Dry Fruits', $dates->category->parent->name); // the tree came from the website
         $v = ProductVariant::where('sku', 'DATE-500')->firstOrFail();
         $this->assertSame(500, $v->weight_g); // website weight unit g
+
+        // The website has another name and picture than here (renamed there, a new photo): the name and pictures follow, and the
+        // search finds it by the new name; the price stays as it is here.
+        DB::table('variant_prices')->where('variant_id', $v->id)->update(['regular_price' => 999]);
+        DB::table('products')->where('id', $dates->id)->update(['name' => 'Old name', 'image_url' => 'https://x/old.jpg', 'gallery' => null]);
+        $this->assertSame(['checked' => 2, 'renamed' => 1, 'pictures' => 1, 'busy' => false, 'error' => null], app(\App\Services\Catalog\WooNamePictureSweep::class)->sync());
+        $this->assertSame(['Ajwa Dates 500g', 'https://x/img1.jpg', ['https://x/img2.jpg']], [$dates->fresh()->name, $dates->fresh()->image_url, $dates->fresh()->gallery]);
+        $this->assertStringContainsString('ajwa', mb_strtolower($v->fresh()->search_text));
+        $this->assertEquals(999, DB::table('variant_prices')->where('variant_id', $v->id)->value('regular_price'));
+        $this->assertSame(['checked' => 2, 'renamed' => 0, 'pictures' => 0, 'busy' => false, 'error' => null], app(\App\Services\Catalog\WooNamePictureSweep::class)->sync()); // nothing new: nothing written
         $this->assertSame('in_stock', $v->availability_status);
         $this->assertSame('850.00', (string) $v->prices()->first()->sale_price);
 

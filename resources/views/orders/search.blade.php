@@ -123,6 +123,12 @@
                                                 <span class="font-mono text-lg font-semibold text-gray-900">{{ $o->order_no }}</span>
                                             @endif
                                             <x-order-status :order="$o" :statuses="$statuses" />
+                                            {{-- Undo pack (owner 2026-11-30): the box still waits to be opened, or it was opened and the items put back (not once it is packed again). --}}
+                                            @if ($o->unpack_needed_at)
+                                                <x-badge color="red">{{ __('Open the box: put back') }}</x-badge>
+                                            @elseif ($o->unpacked_at && ! $o->packed_at)
+                                                <x-badge color="green">{{ __('Put back :t', ['t' => \Illuminate\Support\Carbon::parse($o->unpacked_at)->format('d M, g:i A')]) }}</x-badge>
+                                            @endif
                                         </p>
                                         <p class="mt-0.5 text-base text-gray-800">{{ $o->ship_name }}</p>
                                     </div>

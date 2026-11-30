@@ -50,7 +50,7 @@ class OrderSearchController extends Controller
                         ->when(! $phone && strlen($digits) < 6, $nameMatch),
                 })
                 ->orderByDesc('orders.id')->limit(25)
-                ->get(['orders.id', 'order_no', 'external_ref', 'status_id', 'moderator_id', 'customer_id', 'ship_name', 'ship_phone', 'ship_thana', 'ship_district', 'grand_total', 'cod_amount', 'active_shipment_id', 'created_at', 'channel']);
+                ->get(['orders.id', 'order_no', 'external_ref', 'status_id', 'moderator_id', 'customer_id', 'ship_name', 'ship_phone', 'ship_thana', 'ship_district', 'grand_total', 'cod_amount', 'active_shipment_id', 'created_at', 'channel', 'unpack_needed_at', 'unpacked_at', 'packed_at']);
         }
 
         // Parcels imported from a courier file (history only), found by their CN.

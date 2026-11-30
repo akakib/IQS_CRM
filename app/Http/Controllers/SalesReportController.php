@@ -29,11 +29,19 @@ class SalesReportController extends Controller
         }
         $start = Carbon::parse($from);
         $days = $start->diffInDays(Carbon::parse($to)) + 1;
-        $by = $days > 62 ? 'month' : 'day';
+        // One day picked: its 24 hours. More days: each day (each month past two months). (owner 2026-12-01)
+        $by = $days > 62 ? 'month' : ($from === $to ? 'hour' : 'day');
 
-        // Every day (or month) in the dates, the empty ones too, oldest first: the bars.
+        // Every hour, day or month in the dates, the empty ones too, oldest first: the bars.
         $found = $this->sales->periods($stage, $from, $to, $by)->keyBy('period');
-        $bars = collect(CarbonPeriod::create($from, $by === 'month' ? '1 month' : '1 day', $by === 'month' ? Carbon::parse($to)->startOfMonth() : $to))
+        $hourName = fn (int $h) => ($h % 12 ?: 12).($h < 12 ? 'am' : 'pm');
+        $bars = $by === 'hour' ? collect(range(0, 23))->map(function (int $h) use ($found, $from, $start, $hourName) {
+            $key = $from.' '.sprintf('%02d', $h);
+            $r = $found[$key] ?? null;
+
+            return ['key' => $key, 'label' => $h % 3 === 0 ? $hourName($h) : '', 'title' => $start->format('d M').', '.$hourName($h).' to '.$hourName(($h + 1) % 24),
+                'orders' => $r->orders ?? 0, 'money' => $r->money ?? 0, 'kg' => round(($r->grams ?? 0) / 1000, 2)];
+        }) : collect(CarbonPeriod::create($from, $by === 'month' ? '1 month' : '1 day', $by === 'month' ? Carbon::parse($to)->startOfMonth() : $to))
             ->map(function ($d) use ($found, $by) {
                 $key = $d->format($by === 'month' ? 'Y-m' : 'Y-m-d');
                 $r = $found[$key] ?? null;
@@ -88,7 +96,7 @@ class SalesReportController extends Controller
     {
         [$from, $to, $stage] = $this->filters($request);
         $only = array_filter([
-            'day' => preg_match('/^\d{4}-\d{2}(-\d{2})?$/', (string) $request->query('day')) ? $request->query('day') : null,
+            'day' => preg_match('/^\d{4}-\d{2}(-\d{2}( \d{2})?)?$/', (string) $request->query('day')) ? $request->query('day') : null,
             'item' => (int) $request->query('item') ?: null,
             'product' => (int) $request->query('product') ?: null,
             'channel' => array_key_exists((string) $request->query('channel'), Order::CHANNELS) ? $request->query('channel') : null,

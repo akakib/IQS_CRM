@@ -32,7 +32,7 @@
         items: {{ \Illuminate\Support\Js::from($items) }},
         get max() { return Math.max(1, ...this.bars.map(b => b[this.metric])) },
         get top() { const k = this.itemMetric; return [...this.items].sort((a, b) => b[k] - a[k]).slice(0, 10) },
-        barText(b) { const v = b[this.metric]; return ! v ? '' : this.metric === 'money' ? (v >= 1000 ? (v / 1000).toFixed(1) + 'k' : Math.round(v)) : v },
+        barText(b) { const v = b[this.metric]; return ! v ? '' : this.metric === 'money' ? (v >= 1000 ? (v / 1000).toFixed(@js($by === 'hour' ? 0 : 1)) + 'k' : Math.round(v)) : v },
         async show(params, title) {
             this.params = params; this.q = ''; this.page = 1; this.pages = 1;
             this.title = title; this.order = null; this.html = ''; this.pop = true;
@@ -193,22 +193,22 @@
         </section>
     @endif
 
-    {{-- By day (by month when the dates run past two months). Tap a bar for its orders. --}}
+    {{-- One day picked: by hour. More days: by day (by month when the dates run past two months). Tap a bar for its orders. --}}
     <section class="mb-5 rounded-2xl border border-gray-200 bg-white p-4">
         <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <h2 class="text-base font-semibold text-gray-900">{{ __(':s by :p', ['s' => __(SalesReport::STAGES[$stage]), 'p' => $by === 'month' ? __('month') : __('day')]) }}</h2>
+            <h2 class="text-base font-semibold text-gray-900">{{ __(':s by :p', ['s' => __(SalesReport::STAGES[$stage]), 'p' => ['month' => __('month'), 'hour' => __('hour')][$by] ?? __('day')]) }}</h2>
             <div class="grid grid-cols-3 gap-1 rounded-xl bg-gray-100 p-1">
                 @foreach (['orders' => __('Orders'), 'money' => '৳', 'kg' => __('kg')] as $k => $l)
                     <button type="button" @click="metric = @js($k)" :class="metric === @js($k) ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500'" class="min-h-8 rounded-lg px-3 text-xs font-semibold">{{ $l }}</button>
                 @endforeach
             </div>
         </div>
-        <div class="flex h-52 items-end gap-1.5 overflow-x-auto border-b border-gray-200 pb-6 pt-2">
+        <div class="flex h-52 items-end {{ $by === 'hour' ? 'gap-0.5' : 'gap-1.5 overflow-x-auto' }} border-b border-gray-200 pb-6 pt-2">
             <template x-for="b in bars" :key="b.key">
-                <button type="button" @click="show({ day: b.key }, b.title)" :aria-label="b.title" class="group relative flex h-full min-w-[1.4rem] flex-1 flex-col items-center justify-end">
+                <button type="button" @click="show({ day: b.key }, b.title)" :aria-label="b.title" class="group relative flex h-full {{ $by === 'hour' ? 'min-w-0' : 'min-w-[1.4rem]' }} flex-1 flex-col items-center justify-end">
                     <span class="mb-0.5 text-[10px] tabular-nums text-gray-500" x-text="barText(b)"></span>
                     <span class="w-full max-w-9 rounded-t-md group-hover:ring-2 group-hover:ring-primary group-hover:ring-offset-1" :class="b[metric] ? 'bg-primary' : 'bg-gray-200'" :style="`height: ${Math.max(2, b[metric] / max * 150)}px`"></span>
-                    <span class="absolute -bottom-5 text-[10px] text-gray-500" x-text="b.label"></span>
+                    <span class="absolute -bottom-5 whitespace-nowrap text-[10px] text-gray-500" x-text="b.label"></span>
                 </button>
             </template>
         </div>

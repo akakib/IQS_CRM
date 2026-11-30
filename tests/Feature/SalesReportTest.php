@@ -67,7 +67,7 @@ class SalesReportTest extends TestCase
         // The page: the three side by side, the chosen step's items, by day; Print / PDF and Excel.
         $this->actingAs($owner)->get(route('sales-report.index'))->assertOk()
             ->assertSeeInOrder(['Confirmed', '2', 'Packed', '1', 'Delivered', '1'])->assertSee('2 kg · 2 L')->assertSee('Dates 500g')->assertSee('1.5 kg')
-            ->assertSee('Confirmed by day')->assertSee('Where the orders came from')->assertSee('Messenger');
+            ->assertSee('Confirmed by hour')->assertSee('Where the orders came from')->assertSee('Messenger');
 
         // Where they came from: both new customers; then a third order by the first (delivered) customer is returning.
         $sales = app(\App\Services\Reports\SalesReport::class);
@@ -88,6 +88,11 @@ class SalesReportTest extends TestCase
         $ship = \Illuminate\Support\Facades\DB::table('shipments')->insertGetId(['order_id' => $c->id, 'courier' => 'steadfast', 'consignment_id' => '900001', 'cod_amount' => 0, 'courier_status' => 'in_review', 'created_at' => now(), 'updated_at' => now()]);
         \Illuminate\Support\Facades\DB::table('orders')->where('id', $c->id)->update(['active_shipment_id' => $ship]);
         $this->get(route('sales-report.orders', ['channel' => 'whatsapp']))->assertOk()->assertSee('Steadfast: In review');
+        // One day picked: the chart is by hour, and an hour's bar opens that hour's orders. More days: by day.
+        $this->get(route('sales-report.index'))->assertSee('Confirmed by hour')->assertDontSee('Confirmed by day');
+        $this->get(route('sales-report.index', ['from' => today()->subDay()->toDateString(), 'to' => today()->toDateString()]))->assertSee('Confirmed by day');
+        $this->get(route('sales-report.orders', ['day' => today()->toDateString().' '.now()->format('H')]))->assertOk()->assertSee('3 orders');
+        $this->get(route('sales-report.orders', ['day' => today()->toDateString().' '.now()->addHours(2)->format('H')]))->assertOk()->assertSee('No orders.');
         $this->get(route('sales-report.orders'))->assertNotFound();
         // A whole step (its card), searched, a page at a time.
         $this->get(route('sales-report.orders', ['all' => 1]))->assertOk()->assertSee('3 orders')->assertHeader('X-Pages', '1');

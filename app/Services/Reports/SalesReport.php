@@ -189,10 +189,10 @@ class SalesReport
         })->values()->all();
     }
 
-    /** By day or by month: orders, money, grams and ml at this step. Newest first. */
+    /** By hour (one day picked), by day or by month: orders, money, grams and ml at this step. Newest first. */
     public function periods(string $stage, string $from, string $to, string $by): Collection
     {
-        $key = $by === 'month' ? 'substr(s.at, 1, 7)' : 'substr(s.at, 1, 10)';
+        $key = 'substr(s.at, 1, '.(['month' => 7, 'hour' => 13][$by] ?? 10).')';
         $orders = DB::table('orders as o')->joinSub($this->stage($stage, $from, $to), 's', 's.order_id', '=', 'o.id')
             ->groupByRaw($key)->selectRaw($key.' as period, COUNT(*) as orders, SUM(o.grand_total) as money')->get()->keyBy('period');
         $amount = $this->items($stage, $from, $to)->groupByRaw($key)->selectRaw($key.' as period, '.$this->gramsSql().' as grams, '.$this->mlSql().' as ml')->get()->keyBy('period');

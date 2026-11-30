@@ -1,6 +1,8 @@
 @php
     $range = fn (int $days) => route('orders.activity', array_filter(['from' => today()->subDays($days - 1)->toDateString(), 'to' => today()->toDateString(), 'staff' => $filters['staff']]));
     $isRange = fn (int $days) => $filters['from'] === today()->subDays($days - 1)->toDateString() && $filters['to'] === today()->toDateString();
+    $yesterday = today()->subDay()->toDateString();
+    $isYesterday = $filters['from'] === $yesterday && $filters['to'] === $yesterday;
     $withStaff = fn (?string $staff) => route('orders.activity', array_filter(['from' => $filters['from'], 'to' => $filters['to'], 'staff' => $staff]));
 @endphp
 
@@ -63,6 +65,7 @@
         <div class="mb-4 space-y-3">
             <div class="flex flex-wrap items-center gap-2">
                 <a href="{{ $range(1) }}" @class(['rounded-full border px-3 py-1.5 text-sm', 'border-primary bg-primary text-white' => $isRange(1), 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50' => ! $isRange(1)])>{{ __('Today') }}</a>
+                <a href="{{ route('orders.activity', array_filter(['from' => $yesterday, 'to' => $yesterday, 'staff' => $filters['staff']])) }}" @class(['rounded-full border px-3 py-1.5 text-sm', 'border-primary bg-primary text-white' => $isYesterday, 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50' => ! $isYesterday])>{{ __('Yesterday') }}</a>
                 <a href="{{ $range(7) }}" @class(['rounded-full border px-3 py-1.5 text-sm', 'border-primary bg-primary text-white' => $isRange(7), 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50' => ! $isRange(7)])>{{ __('7 days') }}</a>
                 <a href="{{ $range(30) }}" @class(['rounded-full border px-3 py-1.5 text-sm', 'border-primary bg-primary text-white' => $isRange(30), 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50' => ! $isRange(30)])>{{ __('30 days') }}</a>
                 <form method="GET" x-ref="dates" class="flex flex-wrap items-center gap-2">

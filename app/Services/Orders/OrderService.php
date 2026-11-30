@@ -102,7 +102,8 @@ class OrderService
                 'duplicate_address' => $match['address'] ?? null,
             ] + $totals + ['cod_amount' => $totals['grand_total']]);
 
-            $order->forceFill(['order_no' => 'IQ'.(10000 + $order->id)])->save();
+            // The next number in the row: orders brought in from before T5 CRM (their own W numbers) take no IQ number.
+            $order->forceFill(['order_no' => 'IQ'.(10000 + $order->id - DB::table('orders')->whereNotNull('imported_at')->where('id', '<', $order->id)->count())])->save();
             $order->items()->createMany($items);
             $this->snapshot($order, 1, $by?->id);
 

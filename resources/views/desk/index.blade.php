@@ -365,7 +365,7 @@
                         <span class="min-w-0">
                             <span class="block truncate text-sm font-medium text-gray-800">{{ $row->ship_name }}</span>
                             <span class="block truncate font-mono text-xs text-gray-500">{{-- Everyone's orders: who has it, in place of where it came from (that is on the order itself). --}}
-                                {{ $row->order_no }} · {{ $money($row->grand_total) }} · @if ($everyone)<span class="font-sans {{ $row->moderator_name ? '' : 'text-amber-700' }}">{{ $row->moderator_name ?: __('Nobody yet') }}</span>@else{{ \App\Models\Order::sourceLabel($row) }}@endif</span>
+                                {{ $row->order_no }} · {{ $money($row->grand_total) }} · @if ($everyone)<span class="font-sans {{ $row->moderator_name ? '' : 'text-amber-700' }}">{{ $row->moderator_name ?: (($row->imported_at ?? null) ? __('System') : __('Nobody yet')) }}</span>@else{{ \App\Models\Order::sourceLabel($row) }}@endif</span>
                         </span>
                         <span class="shrink-0 text-right">
                             @if ($found)
@@ -450,6 +450,7 @@
                                     <h2 class="text-xl font-semibold text-gray-900">{{ $order->ship_name }}</h2>
                                     <p class="mt-0.5 text-[13px] text-gray-500">
                                         <span class="font-mono">{{ $order->order_no }}</span> ·
+                                        @if ($order->imported_at)<span class="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-600" title="{{ __('Brought in on :d. Nobody here worked on it.', ['d' => \Illuminate\Support\Carbon::parse($order->imported_at)->format('d M Y')]) }}">{{ __('Imported from previous data') }} · {{ __('System') }}</span> ·@endif
                                         @if ($woo = \App\Models\Order::websiteAdminUrl($order))<a href="{{ $woo }}" target="_blank" rel="noopener">{{ \App\Models\Order::sourceLabel($order) }}</a>@else{{ \App\Models\Order::sourceLabel($order) }}@endif
                                         · {{ $age($order->created_at) }}
                                     </p>

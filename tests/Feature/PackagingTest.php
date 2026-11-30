@@ -850,6 +850,13 @@ class PackagingTest extends TestCase
         $this->dates->forceFill(['availability_status' => 'out_of_stock'])->save();
         $this->actingAs($this->packer)->get('/products/stock')->assertOk()->assertSeeInOrder(['Out of stock', 'In stock'])
             ->assertSee($this->dates->product->name)->assertDontSee('Not counted')->assertDontSee('History');
+        // The selling price shows on both tabs.
+        $list = \App\Models\PriceList::firstOrCreate(['system_key' => \App\Models\PriceList::ONLINE], ['name' => 'Online']);
+        \App\Models\VariantPrice::updateOrCreate(['variant_id' => $this->dates->id, 'price_list_id' => $list->id], ['regular_price' => 1234]);
+        $this->get('/products/stock')->assertOk()->assertSee('৳1,234');
+        $this->dates->forceFill(['availability_status' => 'in_stock'])->save();
+        $this->get('/products/stock?show=in')->assertOk()->assertSee('৳1,234');
+        $this->dates->forceFill(['availability_status' => 'out_of_stock'])->save();
         $this->get('/products/stock?show=in')->assertOk()->assertDontSee($this->dates->product->name.' ', false);
         // Who counts stock keeps the full page.
         $this->actingAs($this->desk)->get('/products/stock')->assertOk()->assertSee('Stock count')->assertSee('Not counted');

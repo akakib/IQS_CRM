@@ -131,7 +131,10 @@ class PackagingController extends Controller
         // The packer's page: Ongoing = printed or started (in a batch, a label printed, a packer on it, changed after packing);
         // To pack = the rest, waiting for Print next batch. Opening the page: Ongoing first while it has work.
         $simple = $this->isSimple($user);
-        $ongoing = "(o.batch_id IS NOT NULL OR o.packer_id IS NOT NULL OR {$red} OR {$orange} OR EXISTS (SELECT 1 FROM shipment_labels sl WHERE sl.order_id = o.id AND sl.voided_at IS NULL AND sl.printed_at IS NOT NULL))";
+        // Changed after its label was printed and not packed yet (owner 2026-11-30): the sticker is with the packers and
+        // the box may be filled with the old items, so the packer's page shows it red until it is packed.
+        $stale = '(o.packed_version IS NULL AND EXISTS (SELECT 1 FROM shipment_labels sx WHERE sx.order_id = o.id AND sx.printed_at IS NOT NULL AND sx.voided_at IS NOT NULL AND sx.order_version < o.current_version))';
+        $ongoing = "(o.batch_id IS NOT NULL OR o.packer_id IS NOT NULL OR {$red} OR {$orange} OR {$stale} OR EXISTS (SELECT 1 FROM shipment_labels sl WHERE sl.order_id = o.id AND sl.voided_at IS NULL AND sl.printed_at IS NOT NULL))";
         $onGoingCount = $simple ? DB::table('orders as o')->whereRaw($inQueue)->whereRaw($ongoing)->count() : 0;
         $filter = in_array($request->query('show'), ['red', 'waiting', 'mine', 'hold', 'today', 'packed', 'ongoing', 'unpack'], true) ? $request->query('show')
             : ($simple && $onGoingCount > 0 && ! $request->has('show') ? 'ongoing' : 'all');
@@ -167,7 +170,7 @@ class PackagingController extends Controller
             ->when($search !== '', $find)
             ->orderBy('o.created_at')->orderBy('o.id') // always oldest first (owner 2026-11-29): placed first on top, a new order joins at the end
             ->selectRaw("o.id, o.order_no, o.status_id, o.created_at, o.packaging_sent_at, o.packaging_started_at, o.packer_id, o.ship_district, o.ship_thana, o.edited_after_pack,
-                m.name as moderator, p.name as packer, {$red} as is_red, {$orange} as is_orange,
+                m.name as moderator, p.name as packer, {$red} as is_red, {$orange} as is_orange, {$stale} as is_stale,
                 (SELECT COUNT(*) FROM order_items i WHERE i.order_id = o.id) as items")
             ->paginate(self::PER_PAGE)->withQueryString();
 
@@ -184,6 +187,9 @@ class PackagingController extends Controller
                 'nextBatch' => $user->can('packaging.create') ? app(BatchService::class)->nextUp($user) : null,
                 'toUnpack' => DB::table('orders as o')->leftJoin('users as p', 'p.id', '=', 'o.unpack_packer_id')->whereNotNull('o.unpack_needed_at')
                     ->orderBy('o.unpack_needed_at')->limit(50)->get(['o.id', 'o.order_no', 'o.unpack_needed_at', 'o.unpack_packer_id', 'p.name as packer']),
+                // What changed, for the orders edited after their label was printed (one query, none when there is no such order on the page).
+                'changed' => ($staleIds = $queue->where('is_stale', 1)->pluck('id'))->isEmpty() ? collect() : DB::table('order_notes')->whereIn('order_id', $staleIds)->where('note_type', 'amendment')
+                    ->orderBy('id')->pluck('body', 'order_id'),
                 'items' => $ids->isEmpty() ? collect() : DB::table('order_items as i')->leftJoin('product_variants as v', 'v.id', '=', 'i.variant_id')->leftJoin('products as pr', 'pr.id', '=', 'v.product_id')
                     ->whereIn('i.order_id', $ids)->orderBy('i.id')->get(['i.order_id', 'i.name_snapshot', 'i.qty', 'i.unit', 'v.size_qty', 'v.size_unit', 'v.name as variant_name', 'pr.image_url'])->groupBy('order_id'),
                 'labels' => $ids->isEmpty() ? collect() : DB::table('shipment_labels')->whereIn('order_id', $ids)->whereNull('voided_at')->orderBy('id')->get(['order_id', 'barcode', 'printed_at', 'order_version'])->keyBy('order_id'),

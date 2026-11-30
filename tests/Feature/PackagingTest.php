@@ -894,6 +894,27 @@ class PackagingTest extends TestCase
         $this->postJson('/packaging/scan', ['code' => 'IQ99999'])->assertJson(['ok' => false, 'message' => 'Unknown label.']);
     }
 
+    public function test_an_order_edited_after_its_label_was_printed_is_red_for_the_packer_and_the_scan_says_so(): void
+    {
+        // The label is printed (the packer may be filling the box), then the order gets one more piece.
+        $a = $this->booked('01811111111', [['variant_id' => $this->dates->id, 'qty' => 1]]);
+        DB::table('shipment_labels')->where('order_id', $a->id)->update(['printed_at' => now(), 'printed_by' => $this->packer->id]);
+        $old = $this->label($a);
+        $this->post(route('packaging.next-batch'));
+        app(OrderEditor::class)->request($a->fresh(), ['items' => [['variant_id' => $this->dates->id, 'qty' => 3]]], (int) DB::table('status_reasons')->where('reason_type', 'amendment')->value('id'), $this->desk, $a->fresh()->lock_version);
+        $this->assertNotSame($old, $this->label($a));
+
+        // The packer's page: the order is red, says why and what changed; the pack scan of the new label says it too.
+        $this->actingAs($this->packer)->get('/packaging?show=ongoing')->assertOk()->assertSee($a->order_no)
+            ->assertSee('Changed after the label was printed: check the box, use the new label');
+        $this->postJson('/packaging/scan', ['code' => $this->label($a)])->assertJson(['ok' => true, 'level' => 'edited', 'message' => 'This order was edited after its label was printed: check every item, then press Packed.']);
+        $this->postJson('/packaging/scan', ['code' => $old])->assertJson(['ok' => false]); // the old label never scans
+
+        // Packed: no longer red.
+        $this->packIt($a);
+        $this->get('/packaging?show=ongoing')->assertDontSee('Changed after the label was printed');
+    }
+
     public function test_a_full_box_size_takes_its_stock_from_the_piece_size(): void
     {
         // Dates by the piece, and a full box of 6 made of them (saved on the product page): 10 pieces counted.

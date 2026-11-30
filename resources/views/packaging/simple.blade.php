@@ -20,7 +20,11 @@
         // Done = scan the label on the box first: only this order's label lets the yes through (the server checks it again).
         check(c) {
             const code = String(c || '').trim().toUpperCase(), ok = !!this.pop && code === this.pop.label;
-            window.dispatchEvent(new CustomEvent('scan-result', { detail: ok ? { ok: true, message: @js(__('Right label.')), close: true } : { ok: false, message: @js(__('Wrong label')) + ': ' + code + '. ' + @js(__('This box needs')) + ' ' + (this.pop?.label || '') } }));
+            // An older label of this same order: the order was edited after that label was printed (owner 2026-11-30: the scan says so).
+            const old = !ok && !!this.pop && code.startsWith(this.pop.no.toUpperCase() + '-');
+            window.dispatchEvent(new CustomEvent('scan-result', { detail: ok
+                ? { ok: true, message: this.pop.stale ? @js(__('Right label. This order was edited: check every item.')) : @js(__('Right label.')), close: true }
+                : { ok: false, message: (old ? @js(__('Old label: this order was edited. Check the items and put on the new label')) : @js(__('Wrong label')) + ': ' + code + '. ' + @js(__('This box needs'))) + ' ' + (this.pop?.label || '') } }));
             if (ok) { this.pop.code = code; this.pop.scanned = true; }
         } }" @keydown.escape.window="pop = null; hold = null">
 
@@ -151,15 +155,20 @@
                     $its = $items[$o->id] ?? collect();
                     $printed = $label && $label->printed_at && $v && (int) $v->label_version === (int) $v->current_version;
                     $repack = (bool) $o->is_red;
+                    $stale = ! $repack && (bool) ($o->is_stale ?? false); // edited after its label was printed, not packed yet
                     $popItems = $its->map(fn ($i) => ['name' => $i->name_snapshot, 'pack' => $pack($i), 'image' => $i->image_url])->values();
                 @endphp
-                <div @class(['rounded-2xl border bg-white p-4', 'border-red-400 bg-red-50' => $repack, 'border-gray-200' => ! $repack])>
+                <div @class(['rounded-2xl border bg-white p-4', 'border-red-400 bg-red-50' => $repack || $stale, 'border-gray-200' => ! $repack && ! $stale])>
                     <div class="flex items-start justify-between gap-3">
                         <div class="min-w-0">
                             <p class="flex flex-wrap items-baseline gap-x-3"><span class="font-mono text-xl font-bold text-gray-900">{{ $label->barcode ?? $o->order_no }}</span>
                                 @if ($cns[$o->id] ?? null)<span class="text-sm text-gray-600">CN <b class="font-semibold text-gray-900">{{ $cns[$o->id] }}</b></span>@endif</p>
                             <p class="text-sm text-gray-500">{{ collect([$o->ship_thana, \App\Support\BdDistricts::name($o->ship_district)])->filter()->unique()->join(', ') ?: '-' }} · {{ trans_choice(':count item|:count items', $its->count(), ['count' => $its->count()]) }}</p>
                             @if ($repack)<p class="mt-1 text-sm font-semibold text-red-700">{{ __('Changed after packing: open the box and pack it again') }}</p>@endif
+                            @if ($stale)
+                                <p class="mt-1 text-sm font-semibold text-red-700">{{ __('Changed after the label was printed: check the box, use the new label') }}</p>
+                                @if ($what = $changed[$o->id] ?? null)<p class="mt-0.5 text-sm text-red-800">{{ \Illuminate\Support\Str::before($what, ' · reason:') }}</p>@endif
+                            @endif
                         </div>
                         {{-- When the order was placed, top right (owner 2026-11-29), same words as the To pack list. --}}
                         <p class="shrink-0 text-right text-xs text-gray-500">{{ __('Placed') }}<br>{{ \Illuminate\Support\Carbon::parse($o->created_at)->format('d M, g:i A') }}</p>
@@ -177,7 +186,7 @@
                         @if (! $label || (! $printed && $label->printed_at))
                             <a href="{{ route('packaging.labels', ['orders' => $o->id]) }}" target="_blank" class="flex h-12 w-full items-center justify-center rounded-xl border-2 border-primary bg-white text-base font-semibold text-primary lg:w-auto lg:flex-1">{{ __('Print label') }}</a>
                         @else
-                            <button type="button" @click="pop = { no: @js($o->order_no), label: @js(strtoupper($label->barcode)), items: @js($popItems), url: @js(route('packaging.mark-done', $o->id)), repack: @js($repack), scanned: false, code: '' }; $nextTick(() => document.querySelector('#done-scan button[aria-label]')?.click())"
+                            <button type="button" @click="pop = { no: @js($o->order_no), label: @js(strtoupper($label->barcode)), items: @js($popItems), url: @js(route('packaging.mark-done', $o->id)), repack: @js($repack), stale: @js($stale), what: @js($stale ? \Illuminate\Support\Str::before((string) ($changed[$o->id] ?? ''), ' · reason:') : ''), scanned: false, code: '' }; $nextTick(() => document.querySelector('#done-scan button[aria-label]')?.click())"
                                 @class(['lockable flex h-12 w-full items-center justify-center rounded-xl text-base font-semibold text-white lg:w-auto lg:flex-1', 'bg-red-600 hover:bg-red-700' => $repack, 'bg-primary hover:bg-primary-dark' => ! $repack])>
                                 {{-- Scan icon (owner 2026-11-29): Done opens the camera, the picture says so. --}}
                                 <svg class="mr-2 h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 8V5a1 1 0 011-1h3M16 4h3a1 1 0 011 1v3M20 16v3a1 1 0 01-1 1h-3M8 20H5a1 1 0 01-1-1v-3M8 9v6M11 9v6M14 9v6M17 9v6"/></svg>{{ $repack ? __('Repack done') : __('Packing Done') }}</button>
@@ -234,6 +243,10 @@
             <template x-if="pop && pop.scanned">
                 <div>
                     <p class="font-mono text-2xl font-bold text-gray-900" x-text="pop.no"></p>
+                    <div x-show="pop.stale" class="mt-2 rounded-xl border border-red-300 bg-red-50 p-3">
+                        <p class="text-base font-semibold text-red-700">{{ __('This order was edited after the label was printed. Check every item.') }}</p>
+                        <p x-show="pop.what" class="mt-1 text-sm text-red-800" x-text="pop.what"></p>
+                    </div>
                     <p class="mt-1 text-base font-medium text-gray-700">সব প্রোডাক্ট এই প্যাকেজে দেওয়া হয়েছে?</p>{{-- Bangla on purpose: the owner asked for the packer's two questions in Bangla (2026-11-28). --}}
                     <div class="mt-3 divide-y divide-gray-100 rounded-xl border border-gray-200">
                         <template x-for="(i, n) in pop.items" :key="n">

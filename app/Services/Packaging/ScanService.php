@@ -82,9 +82,16 @@ class ScanService
             $order->forceFill(['packaging_started_at' => now()])->save();
         }
 
+        // Edited after an earlier label of it was printed, not packed since: the box may hold the old items.
+        $stale = ! $repack && $order->packed_version === null && DB::table('shipment_labels')->where('order_id', $order->id)
+            ->whereNotNull('printed_at')->whereNotNull('voided_at')->where('order_version', '<', $order->current_version)->exists();
         $r = $this->log('packaging', null, $code, $order, $label, [
-            'ok' => true, 'level' => $repack ? 'edited' : 'ok', 'result' => 'ok',
-            'message' => $repack ? __('Repack: fix the box, then tick every item.') : __('Yours. Tick every item, then press Packed.'),
+            'ok' => true, 'level' => $repack || $stale ? 'edited' : 'ok', 'result' => 'ok',
+            'message' => match (true) {
+                $repack => __('Repack: fix the box, then tick every item.'),
+                $stale => __('This order was edited after its label was printed: check every item, then press Packed.'),
+                default => __('Yours. Tick every item, then press Packed.'),
+            },
         ], $by);
         $r['checklist'] = $this->checklist($order, $repack);
 

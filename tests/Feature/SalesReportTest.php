@@ -116,6 +116,15 @@ class SalesReportTest extends TestCase
         $team = $sales->team('confirmed', today()->toDateString(), today()->toDateString());
         $this->assertSame([2, array_sum(array_column($team['rows'], 'orders'))], [$team['total']['orders'], $team['total']['orders']]);
         $this->get(route('sales-report.index'))->assertSee('Team')->assertSee('by person and source');
+
+        // On hold after it was confirmed: not a sale until it is confirmed again, so it is left out the same way and said so.
+        DB::table('orders')->where('id', $c->id)->update(['status_id' => \App\Models\OrderStatus::idFor('hold')]);
+        $held = $sales->summary(today()->toDateString(), today()->toDateString())['confirmed'];
+        $this->assertSame([1, 3, 1, 1], [$held['orders'], $held['all_orders'], $held['cancelled'], $held['hold']]);
+        $this->assertSame(1, $sales->count('confirmed', today()->toDateString(), today()->toDateString()));
+        $this->get(route('sales-report.index'))->assertSee('1 on hold (')->assertSee('not counted. With it: 3 orders')->assertDontSee('Since then');
+        $this->get(route('sales-report.orders', ['all' => 1]))->assertSee('1 order')->assertDontSee($c->order_no);
+        DB::table('orders')->where('id', $c->id)->update(['status_id' => \App\Models\OrderStatus::idFor('confirmed')]);
         $zip = new \ZipArchive;
         $zip->open($this->get(route('sales-report.excel'))->baseResponse->getFile()->getPathname());
         $this->assertStringContainsString('name="Orders"', $book = $zip->getFromName('xl/workbook.xml'));

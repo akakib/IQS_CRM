@@ -76,7 +76,7 @@
         @foreach (SalesReport::STAGES as $key => $label)
             @php
                 $s = $summary[$key];
-                // The numbers are without the orders cancelled since (owner 2026-11-30); what was left out is told under them.
+                // The numbers are without the orders cancelled since and the ones on hold now; what was left out is told under them.
                 $n = $s['orders'];
                 $amount = $s['money'];
                 $confirmedNet = $summary['confirmed']['orders'];
@@ -93,8 +93,9 @@
                 <span class="mt-1 block text-3xl font-bold tabular-nums text-gray-900">{{ number_format($n) }} <span class="text-sm font-medium text-gray-500">{{ trans_choice('order|orders', $n) }}</span></span>
                 <span class="block text-base font-semibold tabular-nums text-gray-800">{{ $money($amount) }}</span>
                 <span class="mt-1 block text-sm tabular-nums text-gray-600">{{ Units::amount($s['grams'], $s['ml']) }}{{ $extra ? ' · '.$extra : '' }}</span>
-                @if ($s['cancelled'])<span class="mt-2 block text-xs font-medium text-amber-700">{{ __(':n cancelled (:m) not counted. With it: :o orders, :t', ['n' => $s['cancelled'], 'm' => $money($s['cancelled_money']), 'o' => number_format($s['all_orders']), 't' => $money($s['all_money'])]) }}</span>@endif
-                @php $since = array_filter([__(':n on hold', ['n' => $s['hold']]) => $s['hold'], __(':n returned', ['n' => $s['returned']]) => $s['returned']]); @endphp
+                @php $left = array_filter([__(':n cancelled (:m)', ['n' => $s['cancelled'], 'm' => $money($s['cancelled_money'])]) => $s['cancelled'], __(':n on hold (:m)', ['n' => $s['hold'], 'm' => $money($s['hold_money'])]) => $s['hold']]); @endphp
+                @if ($left)<span class="mt-2 block text-xs font-medium text-amber-700">{{ __(':list not counted. With it: :o orders, :t', ['list' => implode(', ', array_keys($left)), 'o' => number_format($s['all_orders']), 't' => $money($s['all_money'])]) }}</span>@endif
+                @php $since = array_filter([__(':n returned', ['n' => $s['returned']]) => $s['returned']]); @endphp
                 @if ($since)<span class="mt-2 block text-xs font-medium text-amber-700">{{ __('Since then: :list', ['list' => implode(' · ', array_keys($since))]) }}</span>@endif
             </a>
         @endforeach

@@ -83,17 +83,16 @@
             <h2 class="text-base font-semibold text-gray-900">{{ __('How the business is doing') }}</h2>
             <a href="{{ route('sales-report.index', ['from' => $money['from'], 'to' => $money['to']]) }}" class="text-sm text-primary hover:underline">{{ __('Open Sales report') }}</a>
         </div>
-        <div class="grid grid-cols-2 gap-3 md:grid-cols-5">
+        <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
             <x-stat-tile soft :label="__('Orders arrived')" :value="number_format($money['arrived'])" :href="route(auth()->user()->can('orders.reassign') ? 'orders.activity' : 'desk.index')" />
-            <x-stat-tile soft :label="__('Confirmed')" :value="$tk($money['confirmed']->money)" :hint="$orders($confirmedN)" :href="route('sales-report.index', ['from' => $money['from'], 'to' => $money['to']])" />
             <x-stat-tile soft :label="__('Delivered')" :value="$tk($money['delivered']->money)" :hint="$orders($money['delivered']->n)" :href="route('sales-report.index', ['from' => $money['from'], 'to' => $money['to'], 'stage' => 'delivered'])" />
             <x-stat-tile soft :label="__('Ad spend')" :value="$tk($pl['ad_cost'])" :href="route('analysis.index', ['from' => $money['from'], 'to' => $money['to']])" />
             <x-stat-tile soft :label="__('Cost per order')" :value="$confirmedN ? $tk($pl['ad_cost'] / $confirmedN) : '-'" :hint="$confirmedN ? __('Ad spend per confirmed order') : __('No confirmed orders')" />
         </div>
 
         @php($oneDay = count($money['days']) < 2)
-        <div class="mt-4 grid gap-4 {{ $oneDay ? '' : 'lg:grid-cols-2' }}">
-            {{-- Orders per day (per month past two months), only when there is more than one; one day is the hour chart alone. --}}
+        <div class="mt-4">
+            {{-- One day picked: orders per hour of that day. More than one day: orders per day (per month past two months). Never both (owner 2026-11-30). --}}
             @unless ($oneDay)
             <div x-data="{ tip: null }">
                 <div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
@@ -113,9 +112,8 @@
                     <span>{{ last($money['days'])['label'] }}</span>
                 </div>
             </div>
-            @endunless
+            @else
 
-            {{-- Orders per hour of the day. --}}
             <div x-data="{ tip: null }">
                 <div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
                     <p class="text-sm text-gray-600">{{ __('Orders by hour') }}</p>
@@ -135,6 +133,7 @@
                     @endforeach
                 </div>
             </div>
+            @endunless
         </div>
     </section>
 

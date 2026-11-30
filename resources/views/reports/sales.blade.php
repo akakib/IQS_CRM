@@ -145,6 +145,53 @@
         @endif
     </section>
 
+    {{-- The team (owner 2026-11-30): each person's orders and money at this step, per channel, each channel on its own.
+         A computer: one table; a phone: a card a person. --}}
+    @if ($team['rows'])
+        <section class="mb-5 rounded-2xl border border-gray-200 bg-white p-4">
+            <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+                <h2 class="text-base font-semibold text-gray-900">{{ __('Team') }}</h2>
+                <span class="text-xs text-gray-500">{{ __(':s orders in these dates, by person and source', ['s' => __(SalesReport::STAGES[$stage])]) }}</span>
+            </div>
+            <div class="hidden overflow-x-auto md:block">
+                <table class="w-full text-sm">
+                    <thead>
+                        <tr class="border-b border-gray-200 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">
+                            <th class="py-2 pr-3">{{ __('Person') }}</th>
+                            @foreach ($team['channels'] as $c)<th class="px-3 py-2 text-right">{{ Order::channelLabel($c) }}</th>@endforeach
+                            <th class="py-2 pl-3 text-right">{{ __('Total') }}</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-gray-100">
+                        @foreach ([...$team['rows'], ['name' => __('Total'), 'total' => true] + $team['total']] as $r)
+                            <tr @class(['tabular-nums', 'bg-gray-50 font-semibold' => $r['total'] ?? false])>
+                                <td class="py-2 pr-3 font-medium text-gray-900">{{ $r['name'] }}</td>
+                                @foreach ($team['channels'] as $c)
+                                    <td class="px-3 py-2 text-right">@if ($cell = $r['cells'][$c] ?? null)<span class="block text-gray-900">{{ $cell['orders'] }}</span><span class="block text-xs text-gray-500">{{ $money($cell['money']) }}</span>@else<span class="text-gray-300">-</span>@endif</td>
+                                @endforeach
+                                <td class="py-2 pl-3 text-right"><span class="block font-semibold text-gray-900">{{ $r['orders'] }}</span><span class="block text-xs text-gray-600">{{ $money($r['money']) }}</span></td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            </div>
+            <div class="space-y-2 md:hidden">
+                @foreach ([...$team['rows'], ['name' => __('Total'), 'total' => true] + $team['total']] as $r)
+                    <div @class(['rounded-xl border border-gray-200 p-3', 'bg-gray-50' => $r['total'] ?? false])>
+                        <p class="flex items-baseline justify-between gap-2"><span class="font-semibold text-gray-900">{{ $r['name'] }}</span><span class="text-sm tabular-nums text-gray-900">{{ trans_choice(':n order|:n orders', $r['orders'], ['n' => $r['orders']]) }} · <b>{{ $money($r['money']) }}</b></span></p>
+                        <div class="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-sm">
+                            @foreach ($team['channels'] as $c)
+                                @if ($cell = $r['cells'][$c] ?? null)
+                                    <span class="text-gray-600">{{ Order::channelLabel($c) }}</span><span class="text-right tabular-nums text-gray-900">{{ $cell['orders'] }} · {{ $money($cell['money']) }}</span>
+                                @endif
+                            @endforeach
+                        </div>
+                    </div>
+                @endforeach
+            </div>
+        </section>
+    @endif
+
     {{-- By day (by month when the dates run past two months). Tap a bar for its orders. --}}
     <section class="mb-5 rounded-2xl border border-gray-200 bg-white p-4">
         <div class="mb-2 flex flex-wrap items-center justify-between gap-2">

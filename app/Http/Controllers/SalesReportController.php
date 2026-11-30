@@ -47,6 +47,7 @@ class SalesReportController extends Controller
             'summary' => $this->sales->summary($from, $to),
             'channels' => $this->sales->channels($stage, $from, $to),
             'products' => $this->sales->products($stage, $from, $to),
+            'team' => $this->sales->team($stage, $from, $to),
             'bars' => $bars,
         ]);
     }
@@ -117,7 +118,32 @@ class SalesReportController extends Controller
             $p->product.($p->variant !== 'Default' ? ' · '.$p->variant : ''), $p->sku, (float) $p->qty,
             $p->grams > 0 ? round($p->grams / 1000, 3) : null, $p->ml > 0 ? round($p->ml / 1000, 3) : null, (float) $p->money,
         ]);
-        $file = \App\Support\Xlsx::write(__(SalesReport::STAGES[$stage]), [__('Item'), 'SKU', __('Qty'), __('Kg'), __('Litre'), __('Amount')], $rows, [48, 16, 8, 10, 10, 12]);
+        // Three sheets (owner 2026-11-30): the orders one by one, the team per channel, and the items.
+        $statuses = \App\Models\OrderStatus::map();
+        $orders = $this->sales->orderRows($stage, $from, $to)->map(fn ($o) => [
+            Carbon::parse($o->at)->format('d M Y, g:i A'), $o->order_no, $o->ship_name, \App\Models\Order::channelLabel($o->channel), $o->person ?? '-',
+            (float) $o->grand_total, (float) $o->cod_amount, __($statuses[$o->status_id]['name'] ?? '-'),
+        ]);
+        $team = $this->sales->team($stage, $from, $to);
+        $teamHead = [__('Person')];
+        foreach ($team['channels'] as $c) {
+            array_push($teamHead, \App\Models\Order::channelLabel($c).' '.__('orders'), \App\Models\Order::channelLabel($c).' '.__('amount'));
+        }
+        array_push($teamHead, __('Total orders'), __('Total amount'));
+        $teamRow = function (string $name, array $r) use ($team) {
+            $row = [$name];
+            foreach ($team['channels'] as $c) {
+                array_push($row, $r['cells'][$c]['orders'] ?? 0, $r['cells'][$c]['money'] ?? 0);
+            }
+
+            return [...$row, $r['orders'], $r['money']];
+        };
+        $teamRows = [...array_map(fn ($r) => $teamRow($r['name'], $r), $team['rows']), $teamRow(__('Total'), $team['total'])];
+        $file = \App\Support\Xlsx::writeSheets([
+            [__('Orders'), [__('When'), __('Order'), __('Customer'), __('Source'), __('Person'), __('Amount'), 'COD', __('Status now')], $orders, [22, 12, 28, 18, 18, 12, 12, 18]],
+            [__('Team'), $teamHead, $teamRows, [22, ...array_fill(0, count($teamHead) - 1, 16)]],
+            [__('Items'), [__('Item'), 'SKU', __('Qty'), __('Kg'), __('Litre'), __('Amount')], $rows, [48, 16, 8, 10, 10, 12]],
+        ]);
 
         return response()->download($file, __('Sales :s :f to :t', ['s' => __(SalesReport::STAGES[$stage]), 'f' => $from, 't' => $to]).'.xlsx',
             ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])->deleteFileAfterSend();

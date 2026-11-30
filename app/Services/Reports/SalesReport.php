@@ -214,6 +214,40 @@ class SalesReport
     }
 
     /**
+     * The team (owner 2026-11-30): for each person, the orders and money at this step in the dates, per channel
+     * (Website, WhatsApp, Messenger, Facebook comments, Instagram... each on its own). Credit as in count(): packed
+     * by the packer, confirmed and delivered by whoever confirmed it (the moderator when nobody did). One query.
+     *
+     * @return array{channels: list<string>, rows: list<array{name: string, cells: array<string, array{orders: int, money: float}>, orders: int, money: float}>, total: array}
+     */
+    public function team(string $stage, string $from, string $to): array
+    {
+        $who = $stage === 'packed' ? 'o.packer_id' : 'COALESCE(o.confirmed_by, o.moderator_id)';
+        $found = DB::table('orders as o')->joinSub($this->stage($stage, $from, $to), 's', 's.order_id', '=', 'o.id')
+            ->leftJoin('users as u', 'u.id', '=', DB::raw($who))
+            ->groupBy('u.id', 'u.name', 'o.channel')
+            ->selectRaw('u.id as user_id, u.name, o.channel, COUNT(*) as orders, COALESCE(SUM(o.grand_total), 0) as money')->get();
+
+        $cell = fn ($g) => ['orders' => (int) $g->sum('orders'), 'money' => (float) $g->sum('money')];
+        $channels = $found->groupBy('channel')->map($cell)->sortByDesc('orders');
+        $rows = $found->groupBy('user_id')->map(fn ($g) => ['name' => $g->first()->name ?? __('Nobody'), 'cells' => $g->groupBy('channel')->map($cell)->all()] + $cell($g))
+            ->sortByDesc('orders')->values()->all();
+
+        return ['channels' => $channels->keys()->all(), 'rows' => $rows, 'total' => ['cells' => $channels->all()] + $cell($found)];
+    }
+
+    /** The orders at this step, one a row, for the Excel file: when, order no, customer, channel, who, amount, what it is now. */
+    public function orderRows(string $stage, string $from, string $to, int $limit = 10000): Collection
+    {
+        $who = $stage === 'packed' ? 'o.packer_id' : 'COALESCE(o.confirmed_by, o.moderator_id)';
+
+        return DB::table('orders as o')->joinSub($this->stage($stage, $from, $to), 's', 's.order_id', '=', 'o.id')
+            ->leftJoin('users as u', 'u.id', '=', DB::raw($who))
+            ->orderBy('s.at')->orderBy('o.id')->limit($limit)
+            ->get(['s.at', 'o.order_no', 'o.ship_name', 'o.channel', 'u.name as person', 'o.grand_total', 'o.cod_amount', 'o.status_id']);
+    }
+
+    /**
      * The orders behind a number on the page, for its popup: one day (or month), one item, or one channel
      * or the whole step (its card), at this step. Oldest first, a page of PER_PAGE at a time, searched by order no,
      * customer name or phone; with how many there are and how many came back (returned).

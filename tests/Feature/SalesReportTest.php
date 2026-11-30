@@ -108,6 +108,17 @@ class SalesReportTest extends TestCase
         $this->get(route('sales-report.index', ['stage' => 'packed']))->assertOk()->assertSee('1.5 kg')->assertDontSee('Oil 1 L');
         $this->get(route('sales-report.print', ['stage' => 'confirmed']))->assertOk()->assertSee('Sales: Confirmed')->assertDontSee('Oil 1 L'); // the only order with oil was cancelled
         $this->get(route('sales-report.excel'))->assertOk()->assertDownload();
+        // The team, per channel, and the Excel file with its three sheets: the orders one by one, the team, the items.
+        $team = $sales->team('confirmed', today()->toDateString(), today()->toDateString());
+        $this->assertSame([2, array_sum(array_column($team['rows'], 'orders'))], [$team['total']['orders'], $team['total']['orders']]);
+        $this->get(route('sales-report.index'))->assertSee('Team')->assertSee('by person and source');
+        $zip = new \ZipArchive;
+        $zip->open($this->get(route('sales-report.excel'))->baseResponse->getFile()->getPathname());
+        $this->assertStringContainsString('name="Orders"', $book = $zip->getFromName('xl/workbook.xml'));
+        $this->assertStringContainsString('name="Team"', $book);
+        $this->assertStringContainsString('name="Items"', $book);
+        $this->assertStringContainsString($a->order_no, $zip->getFromName('xl/worksheets/sheet1.xml'));
+        $this->assertStringNotContainsString($b->order_no, $zip->getFromName('xl/worksheets/sheet1.xml')); // the cancelled one is no sale
 
         $staff = User::factory()->create();
         $this->actingAs($staff)->get(route('sales-report.index'))->assertForbidden();

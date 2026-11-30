@@ -20,35 +20,57 @@ final class Xlsx
      */
     public static function write(string $sheetName, array $headers, iterable $rows, array $widths = []): string
     {
+        return self::writeSheets([[$sheetName, $headers, $rows, $widths]]);
+    }
+
+    /**
+     * One file with a sheet for each: [name, headers, rows, widths].
+     *
+     * @param  list<array{0: string, 1: list<string>, 2: iterable, 3?: list<int>}>  $sheets
+     * @return string path of a temporary file (delete it after sending)
+     */
+    public static function writeSheets(array $sheets): string
+    {
         $path = tempnam(sys_get_temp_dir(), 'xlsx');
         $zip = new ZipArchive;
         if ($zip->open($path, ZipArchive::OVERWRITE) !== true) {
             throw new RuntimeException('Could not create the Excel file.');
         }
 
-        $sheet = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            .'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-            .'<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>';
-        if ($widths) {
-            $sheet .= '<cols>';
-            foreach ($widths as $i => $w) {
-                $sheet .= '<col min="'.($i + 1).'" max="'.($i + 1).'" width="'.$w.'" customWidth="1"/>';
+        $types = $names = $rels = '';
+        foreach (array_values($sheets) as $n => $one) {
+            [$sheetName, $headers, $rows] = $one;
+            $widths = $one[3] ?? [];
+            $sheet = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                .'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                .'<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>';
+            if ($widths) {
+                $sheet .= '<cols>';
+                foreach ($widths as $i => $w) {
+                    $sheet .= '<col min="'.($i + 1).'" max="'.($i + 1).'" width="'.$w.'" customWidth="1"/>';
+                }
+                $sheet .= '</cols>';
             }
-            $sheet .= '</cols>';
+            $sheet .= '<sheetData>'.self::row(1, $headers, 1);
+            $r = 1;
+            foreach ($rows as $row) {
+                $sheet .= self::row(++$r, $row, 0);
+            }
+            $sheet .= '</sheetData></worksheet>';
+            $no = $n + 1;
+            $zip->addFromString("xl/worksheets/sheet{$no}.xml", $sheet);
+            $types .= '<Override PartName="/xl/worksheets/sheet'.$no.'.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>';
+            $names .= '<sheet name="'.self::esc(mb_substr($sheetName, 0, 31)).'" sheetId="'.$no.'" r:id="rId'.$no.'"/>';
+            $rels .= '<Relationship Id="rId'.$no.'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet'.$no.'.xml"/>';
         }
-        $sheet .= '<sheetData>'.self::row(1, $headers, 1);
-        $r = 1;
-        foreach ($rows as $row) {
-            $sheet .= self::row(++$r, $row, 0);
-        }
-        $sheet .= '</sheetData></worksheet>';
+        $styleRel = 'rId'.(count($sheets) + 1);
 
         $zip->addFromString('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             .'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
             .'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
             .'<Default Extension="xml" ContentType="application/xml"/>'
             .'<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-            .'<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            .$types
             .'<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
             .'</Types>');
         $zip->addFromString('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -57,11 +79,11 @@ final class Xlsx
             .'</Relationships>');
         $zip->addFromString('xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             .'<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-            .'<sheets><sheet name="'.self::esc(mb_substr($sheetName, 0, 31)).'" sheetId="1" r:id="rId1"/></sheets></workbook>');
+            .'<sheets>'.$names.'</sheets></workbook>');
         $zip->addFromString('xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             .'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            .'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
-            .'<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+            .$rels
+            .'<Relationship Id="'.$styleRel.'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
             .'</Relationships>');
         // Style 0 = normal, 1 = bold header with a light fill.
         $zip->addFromString('xl/styles.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -74,7 +96,6 @@ final class Xlsx
             .'<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
             .'<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs>'
             .'</styleSheet>');
-        $zip->addFromString('xl/worksheets/sheet1.xml', $sheet);
         $zip->close();
 
         return $path;

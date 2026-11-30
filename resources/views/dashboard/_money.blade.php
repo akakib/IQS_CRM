@@ -54,7 +54,8 @@
     <section class="rounded-2xl border border-gray-200 bg-white p-4">
         <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
             <h2 class="text-base font-semibold text-gray-900">{{ $picked === [$t->toDateString(), $t->toDateString()] ? __('Today') : $showing }}</h2>
-            <p class="text-xs text-gray-500">{{ __('Follows the dates picked above') }}</p>
+            <a href="{{ route('sales-report.index', ['from' => $money['from'], 'to' => $money['to']]) }}" class="inline-flex items-center gap-1 text-sm text-primary hover:underline">{{ __('Sales report') }}
+                <svg class="h-4 w-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 14 14 6M7 6h7v7"/></svg></a>
         </div>
         <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
             <x-stat-tile soft :label="__('Confirmed')" :value="number_format($confirmedN)" :hint="$tk($money['confirmed']->money)" :href="$sr('confirmed')" />
@@ -62,7 +63,6 @@
             <x-stat-tile soft :label="__('Handed over')" :value="number_format($money['handed']->n)" :hint="$tk($money['handed']->money)" />
             <x-stat-tile soft :label="__('Cancelled')" :value="number_format($money['cancelled']->n)" :hint="$tk($money['cancelled']->money)" :trend="$money['cancelled']->n ? 'down' : null" />
         </div>
-        <div class="mt-3"><x-button size="sm" :href="route('sales-report.index', ['from' => $money['from'], 'to' => $money['to']])">{{ __('Open Sales report') }}</x-button></div>
     </section>
 
     {{-- Needs action now: the same live counts as before, each opening its list. --}}

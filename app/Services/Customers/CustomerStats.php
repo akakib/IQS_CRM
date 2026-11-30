@@ -45,7 +45,10 @@ class CustomerStats
         foreach ($ids->chunk(500) as $chunk) {
             $own = DB::table('orders')->whereIn('customer_id', $chunk)->groupBy('customer_id')
                 ->selectRaw('customer_id, COUNT(*) as n, SUM(CASE WHEN status_id IN ('.self::list($delivered).') THEN 1 ELSE 0 END) as d,
-                    SUM(CASE WHEN status_id IN ('.self::list($returned).') THEN 1 ELSE 0 END) as r, MIN(created_at) as first')
+                    SUM(CASE WHEN status_id IN ('.self::list($returned).') THEN 1 ELSE 0 END) as r, MIN(created_at) as first,
+                    SUM(CASE WHEN imported_at IS NULL THEN 1 ELSE 0 END) as hn,
+                    SUM(CASE WHEN imported_at IS NULL AND status_id IN ('.self::list($delivered).') THEN 1 ELSE 0 END) as hd,
+                    SUM(CASE WHEN imported_at IS NULL AND status_id IN ('.self::list($returned).') THEN 1 ELSE 0 END) as hr')
                 ->get()->keyBy('customer_id');
             $past = DB::table('customer_past_orders')->whereIn('customer_id', $chunk)->groupBy('customer_id')
                 ->selectRaw("customer_id, COUNT(*) as n, SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) as d, SUM(CASE WHEN status = 'returned' THEN 1 ELSE 0 END) as r, MIN(ordered_at) as first")
@@ -57,9 +60,11 @@ class CustomerStats
                     'orders_count' => (int) ($o->n ?? 0) + (int) ($p->n ?? 0),
                     'delivered_count' => (int) ($o->d ?? 0) + (int) ($p->d ?? 0),
                     'returned_count' => (int) ($o->r ?? 0) + (int) ($p->r ?? 0),
-                    'iqs_orders_count' => (int) ($o->n ?? 0),
-                    'iqs_delivered_count' => (int) ($o->d ?? 0),
-                    'iqs_returned_count' => (int) ($o->r ?? 0),
+                    // With IQS = worked here. An order brought in from before T5 CRM counts in the totals above, as the
+                    // imported files did, so the verification rules trust a customer exactly as before.
+                    'iqs_orders_count' => (int) ($o->hn ?? 0),
+                    'iqs_delivered_count' => (int) ($o->hd ?? 0),
+                    'iqs_returned_count' => (int) ($o->hr ?? 0),
                     // The first order ever, here or in an imported history (Pathao, Steadfast...): "Oldest customer" sorts by it.
                     'first_order_at' => collect([$o->first ?? null, $p->first ?? null])->filter()->min(),
                 ]);

@@ -53,7 +53,8 @@ class WebsiteStatusPush
     /** @return list<string> the website statuses to set now, in order (empty: nothing to send) */
     public function plan(Order $order): array
     {
-        if ($order->channel !== 'web' || blank($order->external_ref)) {
+        // An order brought in from before T5 CRM is never sent back to the website.
+        if ($order->channel !== 'web' || blank($order->external_ref) || $order->imported_at) {
             return [];
         }
         $now = (string) $order->external_status;

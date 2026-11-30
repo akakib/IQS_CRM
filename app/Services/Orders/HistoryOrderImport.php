@@ -57,7 +57,7 @@ class HistoryOrderImport
         $variants = DB::table('product_variants')->whereNull('deleted_at')->get(['id', 'sku', 'unit', 'weight_g'])->keyBy('sku');
         $payoutId = null;
         $out = ['read' => 0, 'already_here' => 0, 'no_parcel' => 0, 'parcel_not_finished' => 0, 'imported' => 0, 'delivered' => 0, 'partial_delivered' => 0, 'returned' => 0, 'new_customers' => 0, 'items_not_in_catalog' => 0,
-            'chat_orders' => 0, 'chat_delivered' => 0, 'chat_partial_delivered' => 0, 'chat_returned' => 0];
+            'parcel_of_an_order_here' => 0, 'chat_orders' => 0, 'chat_delivered' => 0, 'chat_partial_delivered' => 0, 'chat_returned' => 0];
         $touched = [];
         $cns = [];
         $now = now();
@@ -187,11 +187,26 @@ class HistoryOrderImport
 
         // Steadfast carried it and the website never had it: a Messenger or WhatsApp order (owner 2026-12-01), with what
         // the courier knows: who, where, how much, what it said was inside, and how it ended. Made when it was booked.
+        // A parcel of an order that was made here (booked from the website in the first days of T5 CRM) is that order's,
+        // not a new one: the same phone, booked from an hour before to ten days after the order.
+        $live = [];
+        foreach (DB::table('orders')->whereNull('imported_at')->get(['ship_phone', 'created_at']) as $o) {
+            $live[$o->ship_phone][] = strtotime($o->created_at);
+        }
         foreach ($parcels as $p) {
             $end = self::FINAL[$p['paid']['s'] ?? $p['status']] ?? null;
             $phone = Phone::normalize($p['phones'][0] ?? ($p['paid']['phone'] ?? ''));
             if (! empty($p['used']) || isset($cnsHere[$p['cn']]) || ! $end || ! $phone) {
                 continue;
+            }
+            foreach ($p['phones'] as $ph) {
+                foreach ($live[$ph] ?? [] as $t) {
+                    if ($p['t'] >= $t - 3600 && $p['t'] <= $t + 10 * 86400) {
+                        $out['parcel_of_an_order_here']++;
+
+                        continue 3;
+                    }
+                }
             }
             if ($limit !== null && $out['imported'] + $out['chat_orders'] >= $limit) {
                 break;

@@ -137,7 +137,8 @@
         </div>
     </section>
 
-    {{-- Profit: orders that ended in the dates, as Analysis counts them. --}}
+    {{-- Profit: orders that ended in the dates, as Analysis counts them. Off for now (config app.dashboard_profit). --}}
+    @if (config('app.dashboard_profit'))
     <section class="rounded-2xl border border-gray-200 bg-white p-4">
         <div class="mb-1 flex flex-wrap items-baseline justify-between gap-2">
             <h2 class="text-base font-semibold text-gray-900">{{ __('Profit') }}</h2>
@@ -158,6 +159,7 @@
             <p class="mt-3 text-xs text-amber-700">{{ trans_choice(':n order has an item with no cost price, so its whole price counts as profit.|:n orders have an item with no cost price, so their whole price counts as profit.', $money['missingCost'], ['n' => $money['missingCost']]) }}</p>
         @endif
     </section>
+    @endif
 
     {{-- Products and stock: best sellers in the dates, or what is out of stock now. --}}
     <section class="rounded-2xl border border-gray-200 bg-white p-4" x-data="{ tab: 'selling' }">

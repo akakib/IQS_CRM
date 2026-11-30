@@ -36,7 +36,7 @@ class HomeMoney
                 ->whereExists(fn ($e) => $e->selectRaw('1')->from('order_events as e')->whereColumn('e.order_id', 'o.id')->whereIn('e.to_status_id', $cancelled)->whereBetween('e.created_at', $range))
                 ->selectRaw('COUNT(*) as n, COALESCE(SUM(o.grand_total), 0) as money')->first(),
             'pl' => $this->profit->totals($from, $to),
-            'missingCost' => $this->profit->missingCost($from, $to),
+            'missingCost' => config('app.dashboard_profit') ? $this->profit->missingCost($from, $to) : 0, // only the Profit card reads it
             'atCourier' => $atCourier,
             'paidOut' => (float) DB::table('courier_payouts')->whereBetween('paid_on', [$from, $to])->sum(DB::raw('total_collected - total_charge')),
             'advance' => (float) DB::table('order_payments')->where('payment_type', 'advance')->where('status', 'verified')->whereBetween('verified_at', $range)->sum('amount'),

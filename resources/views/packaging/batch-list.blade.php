@@ -96,5 +96,6 @@
 
         <div class="foot">{{ __('Packed by') }}: ____________________<br>{{ $batch->batch_no }} · {{ __('printed :t', ['t' => now()->format('d M, g:i A')]) }}</div>
     </div>
+<x-pull-refresh />
 </body>
 </html>

@@ -74,5 +74,6 @@
     @if ($autoprint || request()->boolean('print'))
         <script>window.addEventListener('load', () => setTimeout(() => window.print(), 300));</script>
     @endif
+<x-pull-refresh />
 </body>
 </html>

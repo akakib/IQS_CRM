@@ -74,5 +74,6 @@
             @endif
         </div>
     @endforeach
+<x-pull-refresh />
 </body>
 </html>

@@ -78,5 +78,6 @@
             @endforeach
         </tbody>
     </table>
+<x-pull-refresh />
 </body>
 </html>

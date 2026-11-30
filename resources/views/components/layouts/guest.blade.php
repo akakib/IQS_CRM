@@ -19,5 +19,6 @@
         {{ $slot }}
     </div>
 </div>
+<x-pull-refresh />
 </body>
 </html>

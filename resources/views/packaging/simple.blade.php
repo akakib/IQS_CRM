@@ -24,6 +24,9 @@
             if (ok) { this.pop.code = code; this.pop.scanned = true; }
         } }" @keydown.escape.window="pop = null; hold = null">
 
+    {{-- Stop, open the box: orders taken back or cancelled after their label went to the packers (owner 2026-11-30). --}}
+    @include('packaging._to-unpack', ['canManage' => false])
+
     {{-- Print the next batch of stickers (the oldest orders waiting): on To pack only. --}}
     @if ($nextBatch && $nextBatch['ids'] && $filter === 'all')
         {{-- Blue (owner 2026-11-28): a call to act, apart from the green Done. Printing happens on the print station

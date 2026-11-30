@@ -70,6 +70,7 @@
                             · <span :class="{ 'text-green-700': status === 'in_stock', 'text-amber-700': status === 'backorder', 'text-red-600': status === 'out_of_stock' }" x-text="({{ \Illuminate\Support\Js::from(array_map('__', \App\Models\ProductVariant::AVAILABILITY)) }})[status]"></span></p>
                         @if ($lc = $last[$v->id] ?? null)<p class="text-[11px] text-gray-400">{{ __('Last change: :w · :p · :t', ['w' => $lc['why'], 'p' => $lc['who'] ?? '-', 't' => $lc['at']->format('d M, g:i A')]) }}</p>@endif
                     </div>
+                    @if (($price = $v->prices->first()?->effective()) !== null)<span class="shrink-0 text-sm font-semibold tabular-nums text-gray-900">৳{{ number_format((float) $price, 0) }}</span>@endif
                     </div>
                     <div class="flex items-center gap-3">
                         <div class="text-right">

@@ -859,7 +859,7 @@ class PackagingTest extends TestCase
         $this->dates->forceFill(['availability_status' => 'out_of_stock'])->save();
         $this->get('/products/stock?show=in')->assertOk()->assertDontSee($this->dates->product->name.' ', false);
         // Who counts stock keeps the full page.
-        $this->actingAs($this->desk)->get('/products/stock')->assertOk()->assertSee('Stock count')->assertSee('Not counted');
+        $this->actingAs($this->desk)->get('/products/stock')->assertOk()->assertSee('Stock count')->assertSee('Not counted')->assertSee('৳1,234'); // the price is there too
     }
 
     public function test_a_packer_who_may_change_stock_taps_a_row_to_turn_it_in_or_out(): void

@@ -48,16 +48,16 @@ class StockController extends Controller
             SUM(CASE WHEN stock_qty > 0 AND stock_qty <= 5 THEN 1 ELSE 0 END) as low, SUM(CASE WHEN availability_status = \'out_of_stock\' THEN 1 ELSE 0 END) as out_n,
             SUM(CASE WHEN availability_status = \'backorder\' THEN 1 ELSE 0 END) as pre_n')->first();
 
+        // The selling price beside each row (owner 2026-11-30): the Online list's, the sale price while a sale runs.
+        $onlineId = \Illuminate\Support\Facades\DB::table('price_lists')->where('system_key', \App\Models\PriceList::ONLINE)->value('id');
+        $variants->load(['prices' => fn ($p) => $p->where('price_list_id', $onlineId)->select(['variant_id', 'price_list_id', 'regular_price', 'sale_price', 'sale_starts_at', 'sale_ends_at'])]);
+
         if ($simple) {
             // Who may change stock taps a row: In stock <-> Out of stock. The product's other sizes come along
             // (one query for the page), so the popup can offer all sizes at once.
             $canChange = $u->can('products.availability');
             $sizes = $canChange ? ProductVariant::query()->whereIn('product_id', $variants->pluck('product_id')->unique())
                 ->orderBy('sort_order')->orderBy('id')->get(['id', 'product_id', 'name', 'availability_status'])->groupBy('product_id') : collect();
-
-            // The selling price beside each row (owner 2026-11-30): the Online list's, the sale price while a sale runs.
-            $onlineId = \Illuminate\Support\Facades\DB::table('price_lists')->where('system_key', \App\Models\PriceList::ONLINE)->value('id');
-            $variants->load(['prices' => fn ($p) => $p->where('price_list_id', $onlineId)->select(['variant_id', 'price_list_id', 'regular_price', 'sale_price', 'sale_starts_at', 'sale_ends_at'])]);
 
             return view('products.stock-simple', compact('variants', 'list', 'show', 'counts', 'canChange', 'sizes'));
         }

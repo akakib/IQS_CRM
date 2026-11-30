@@ -20,15 +20,24 @@ class SalesReport
     /** Orders on one page of a popup list. */
     public const PER_PAGE = 25;
 
-    /** @return array{order_id: int, at: string} rows of the orders that reached this step in the range (once each) */
-    public function stage(string $stage, string $from, string $to): Builder
+    /**
+     * The orders that reached this step in the range (once each). An order cancelled since is not counted
+     * (owner 2026-11-30: a cancelled order is no sale), here and so in everything that reads this: the tiles, where
+     * the orders came from, by day, by person, the dashboard and the Telegram summaries. $withCancelled = as it was,
+     * for the line that says how many were left out.
+     *
+     * @return array{order_id: int, at: string}
+     */
+    public function stage(string $stage, string $from, string $to, bool $withCancelled = false): Builder
     {
         $range = [$from.' 00:00:00', $to.' 23:59:59'];
+        $cancelled = OrderStatus::idsFor(['cancelled']) ?: [0];
         $event = fn (array $keys) => DB::table('order_events')->whereIn('to_status_id', OrderStatus::idsFor($keys))->whereBetween('created_at', $range)
+            ->when(! $withCancelled, fn ($q) => $q->whereNotIn('order_id', DB::table('orders')->select('id')->whereIn('status_id', $cancelled)))
             ->groupBy('order_id')->selectRaw('order_id, MIN(created_at) as at');
 
         return match ($stage) {
-            'packed' => DB::table('orders')->whereBetween('packed_at', $range)->selectRaw('id as order_id, packed_at as at'),
+            'packed' => DB::table('orders')->whereBetween('packed_at', $range)->when(! $withCancelled, fn ($q) => $q->whereNotIn('status_id', $cancelled))->selectRaw('id as order_id, packed_at as at'),
             'delivered' => $event(['delivered', 'partial_delivered']),
             default => $event(['confirmed']),
         };
@@ -51,17 +60,22 @@ class SalesReport
      * Orders, money, grams and ml at each step. A step counts what happened in the dates (an order confirmed
      * today stays in today's Confirmed), so what became of them since is told beside it: now cancelled,
      * on hold, or returned. An order held and confirmed again counts once (its first confirm).
+     * orders and money leave out the ones cancelled since (owner 2026-11-30); cancelled and cancelled_money say what
+     * was left out, all_orders and all_money are the numbers with them.
      */
     public function summary(string $from, string $to): array
     {
         $now = fn (string $key) => 'COALESCE(SUM(CASE WHEN o.status_id IN ('.implode(',', array_map('intval', OrderStatus::idsFor([$key]) ?: [0])).') THEN 1 ELSE 0 END), 0)';
+        $moneyNow = fn (string $key) => 'COALESCE(SUM(CASE WHEN o.status_id IN ('.implode(',', array_map('intval', OrderStatus::idsFor([$key]) ?: [0])).') THEN o.grand_total ELSE 0 END), 0)';
         $out = [];
         foreach (array_keys(self::STAGES) as $stage) {
-            $orders = DB::table('orders as o')->joinSub($this->stage($stage, $from, $to), 's', 's.order_id', '=', 'o.id')
-                ->selectRaw('COUNT(*) as orders, COALESCE(SUM(o.grand_total), 0) as money, '.$now('cancelled').' as cancelled, '.$now('hold').' as hold, '.$now('returned').' as returned')
+            $orders = DB::table('orders as o')->joinSub($this->stage($stage, $from, $to, true), 's', 's.order_id', '=', 'o.id')
+                ->selectRaw('COUNT(*) as orders, COALESCE(SUM(o.grand_total), 0) as money, '.$now('cancelled').' as cancelled, '.$now('hold').' as hold, '.$now('returned').' as returned, '
+                    .$moneyNow('cancelled').' as cancelled_money')
                 ->first();
             $amount = $this->items($stage, $from, $to)->selectRaw($this->gramsSql().' as grams, '.$this->mlSql().' as ml')->first();
-            $out[$stage] = ['orders' => (int) $orders->orders, 'money' => (float) $orders->money, 'cancelled' => (int) $orders->cancelled, 'hold' => (int) $orders->hold, 'returned' => (int) $orders->returned,
+            $out[$stage] = ['orders' => (int) $orders->orders - (int) $orders->cancelled, 'money' => (float) $orders->money - (float) $orders->cancelled_money,
+                'all_orders' => (int) $orders->orders, 'all_money' => (float) $orders->money, 'cancelled' => (int) $orders->cancelled, 'cancelled_money' => (float) $orders->cancelled_money, 'hold' => (int) $orders->hold, 'returned' => (int) $orders->returned,
                 'grams' => (float) ($amount->grams ?? 0), 'ml' => (float) ($amount->ml ?? 0)];
         }
 

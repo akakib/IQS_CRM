@@ -76,9 +76,13 @@
         @foreach (SalesReport::STAGES as $key => $label)
             @php
                 $s = $summary[$key];
+                // The numbers are without the orders cancelled since (owner 2026-11-30); what was left out is told under them.
+                $n = $s['orders'];
+                $amount = $s['money'];
+                $confirmedNet = $summary['confirmed']['orders'];
                 $extra = match ($key) {
-                    'confirmed' => $s['orders'] ? __('avg :m an order', ['m' => $money($s['money'] / $s['orders'])]) : null,
-                    'packed' => $summary['confirmed']['orders'] ? __(':p% of confirmed', ['p' => (int) round($s['orders'] / $summary['confirmed']['orders'] * 100)]) : null,
+                    'confirmed' => $n ? __('avg :m an order', ['m' => $money($amount / $n)]) : null,
+                    'packed' => $confirmedNet ? __(':p% of confirmed', ['p' => (int) round($n / $confirmedNet * 100)]) : null,
                     default => null,
                 };
             @endphp
@@ -86,10 +90,11 @@
                 <span class="flex items-center justify-between gap-2">
                     <span class="text-sm font-semibold text-gray-600">{{ __($label) }}</span>
                 </span>
-                <span class="mt-1 block text-3xl font-bold tabular-nums text-gray-900">{{ number_format($s['orders']) }} <span class="text-sm font-medium text-gray-500">{{ trans_choice('order|orders', $s['orders']) }}</span></span>
-                <span class="block text-base font-semibold tabular-nums text-gray-800">{{ $money($s['money']) }}</span>
+                <span class="mt-1 block text-3xl font-bold tabular-nums text-gray-900">{{ number_format($n) }} <span class="text-sm font-medium text-gray-500">{{ trans_choice('order|orders', $n) }}</span></span>
+                <span class="block text-base font-semibold tabular-nums text-gray-800">{{ $money($amount) }}</span>
                 <span class="mt-1 block text-sm tabular-nums text-gray-600">{{ Units::amount($s['grams'], $s['ml']) }}{{ $extra ? ' · '.$extra : '' }}</span>
-                @php $since = array_filter([__(':n cancelled', ['n' => $s['cancelled']]) => $s['cancelled'], __(':n on hold', ['n' => $s['hold']]) => $s['hold'], __(':n returned', ['n' => $s['returned']]) => $s['returned']]); @endphp
+                @if ($s['cancelled'])<span class="mt-2 block text-xs font-medium text-amber-700">{{ __(':n cancelled (:m) not counted. With it: :o orders, :t', ['n' => $s['cancelled'], 'm' => $money($s['cancelled_money']), 'o' => number_format($s['all_orders']), 't' => $money($s['all_money'])]) }}</span>@endif
+                @php $since = array_filter([__(':n on hold', ['n' => $s['hold']]) => $s['hold'], __(':n returned', ['n' => $s['returned']]) => $s['returned']]); @endphp
                 @if ($since)<span class="mt-2 block text-xs font-medium text-amber-700">{{ __('Since then: :list', ['list' => implode(' · ', array_keys($since))]) }}</span>@endif
             </a>
         @endforeach

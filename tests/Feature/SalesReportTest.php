@@ -98,13 +98,15 @@ class SalesReportTest extends TestCase
         $this->get(route('sales-report.index'))->assertSee('Tap a category for its items by size.');
         $this->get(route('sales-report.orders', ['product' => $dates['product_id']]))->assertOk()->assertSee($a->order_no)->assertSee($c->order_no);
 
-        // Cancelled after it was confirmed: still in today's Confirmed (it was confirmed today), told beside it and in the popup.
+        // Cancelled after it was confirmed: no sale, so it leaves today's Confirmed (the tile, the lists, the popups); the tile says what was left out.
         DB::table('orders')->where('id', $b->id)->update(['status_id' => \App\Models\OrderStatus::idFor('cancelled')]);
-        $this->assertSame([3, 1, 0], [$sales->summary(today()->toDateString(), today()->toDateString())['confirmed']['orders'], $sales->summary(today()->toDateString(), today()->toDateString())['confirmed']['cancelled'], $sales->summary(today()->toDateString(), today()->toDateString())['confirmed']['hold']]);
-        $this->get(route('sales-report.index'))->assertSee('Since then: 1 cancelled');
-        $this->get(route('sales-report.orders', ['item' => $oil->id]))->assertSee('Now cancelled');
+        $now = $sales->summary(today()->toDateString(), today()->toDateString())['confirmed'];
+        $this->assertSame([2, 3, 1, 0], [$now['orders'], $now['all_orders'], $now['cancelled'], $now['hold']]);
+        $this->assertSame(2, $sales->count('confirmed', today()->toDateString(), today()->toDateString()));
+        $this->get(route('sales-report.index'))->assertSee('1 cancelled (')->assertSee('not counted. With it: 3 orders');
+        $this->get(route('sales-report.orders', ['item' => $oil->id]))->assertDontSee($b->order_no);
         $this->get(route('sales-report.index', ['stage' => 'packed']))->assertOk()->assertSee('1.5 kg')->assertDontSee('Oil 1 L');
-        $this->get(route('sales-report.print', ['stage' => 'confirmed']))->assertOk()->assertSee('Sales: Confirmed')->assertSee('Oil 1 L');
+        $this->get(route('sales-report.print', ['stage' => 'confirmed']))->assertOk()->assertSee('Sales: Confirmed')->assertDontSee('Oil 1 L'); // the only order with oil was cancelled
         $this->get(route('sales-report.excel'))->assertOk()->assertDownload();
 
         $staff = User::factory()->create();

@@ -236,7 +236,7 @@ class HandoverController extends Controller
         $handed = DB::table('scan_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')
             ->leftJoin('shipments as sh', 'sh.id', '=', 'o.active_shipment_id')
             ->where('l.handover_session_id', $session)->where('l.result', 'ok')
-            ->orderByDesc('l.id')->get(['o.id', 'o.order_no', 'o.ship_name', 'o.ship_district', 'o.ship_thana', 'o.cod_amount', 'sh.consignment_id', 'l.created_at', 'l.manual']);
+            ->orderByDesc('l.id')->get(['o.id', 'o.order_no', 'o.ship_name', 'o.ship_district', 'o.ship_thana', 'o.cod_amount', 'o.advance_verified', 'sh.consignment_id', 'l.created_at', 'l.manual']);
 
         return [
             'handed' => $handed,

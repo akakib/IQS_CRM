@@ -57,7 +57,7 @@
         },
     }">
 
-<div class="flex min-h-screen">
+<div id="app-shell" class="flex min-h-screen">
     <div x-show="sidebarOpen" x-cloak @click="sidebarOpen = false" class="fixed inset-0 z-40 bg-black/50 lg:hidden"></div>
 
     {{-- A computer: the sidebar on the left. A phone and tablet: the menu slides in from the right (More in the bottom bar). --}}
@@ -185,5 +185,26 @@
     </div>
 </div>
 <x-break-control part="screen" />
+{{-- iPhone, opened from the Home screen: after the keyboard closes the phone can keep measuring the page short, and
+     the bottom bar then floats in the middle. Once the typing ends, the page is laid out again so it is measured afresh. --}}
+<script>
+    if (window.navigator.standalone === true) { (function () {
+        var maxH = window.innerHeight, timer, fails = 0;
+        var broken = function () { var vv = window.visualViewport; return maxH - window.innerHeight > 4 || (vv && vv.offsetTop > 1); };
+        window.addEventListener('resize', function () { if (window.innerHeight > maxH) { maxH = window.innerHeight; } });
+        window.addEventListener('orientationchange', function () { maxH = 0; });
+        document.addEventListener('focusout', function () {
+            clearTimeout(timer);
+            timer = setTimeout(function () {
+                var a = document.activeElement, shell = document.getElementById('app-shell');
+                if (! shell || fails > 2 || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) || ! broken()) { return; }
+                var y = window.scrollY;
+                shell.style.display = 'none'; void shell.offsetHeight; shell.style.display = '';
+                window.scrollTo(0, y);
+                setTimeout(function () { fails = broken() ? fails + 1 : 0; }, 300);
+            }, 150);
+        });
+    })(); }
+</script>
 </body>
 </html>

@@ -15,7 +15,7 @@ use Illuminate\View\View;
  * Staff do the work in Order management; here the admin watches, opens any
  * order and can hand it to someone else.
  *
- * Queries: one for all column counts, one per column for its first cards
+ * Queries: one for all column counts, one for New, nobody took (no dates), one per column for its first cards
  * (users joined, no lazy loading), one for the staff filter.
  */
 class OrderActivityController extends Controller
@@ -26,7 +26,10 @@ class OrderActivityController extends Controller
     {
         $filters = $this->filters($request);
         $columns = $this->columns();
-        $base = $this->base($filters);
+        $dated = $this->base($filters);
+        // New, nobody took: every order still waiting for someone, whatever the dates picked.
+        $open = $this->base(['from' => null, 'to' => null] + $filters);
+        $base = fn (string $key) => $key === 'waiting' ? $open : $dated;
 
         // Load more in one column: just its next cards.
         if ($request->filled('column') && isset($columns[$request->query('column')])) {
@@ -34,8 +37,8 @@ class OrderActivityController extends Controller
             $page = max(2, (int) $request->query('page', 2));
 
             return response()->view('orders.activity._cards', [
-                'cards' => $this->cards($base, $columns[$key], $page), 'column' => $key, 'statuses' => OrderStatus::map(),
-                'more' => $this->countIn($base, $columns[$key]) > $page * self::PER_COLUMN, 'page' => $page,
+                'cards' => $this->cards($base($key), $columns[$key], $page), 'column' => $key, 'statuses' => OrderStatus::map(),
+                'more' => $this->countIn($base($key), $columns[$key]) > $page * self::PER_COLUMN, 'page' => $page,
             ]);
         }
 
@@ -45,14 +48,15 @@ class OrderActivityController extends Controller
             $select[] = "SUM(CASE WHEN {$col['sql']} THEN 1 ELSE 0 END) as n_{$key}";
             $bindings = [...$bindings, ...$col['bind']];
         }
-        $counts = collect((array) (clone $base)->selectRaw(implode(', ', $select), $bindings)->first())
+        $counts = collect((array) (clone $dated)->selectRaw(implode(', ', $select), $bindings)->first())
             ->mapWithKeys(fn ($n, $k) => [substr($k, 2) => (int) $n])->all();
+        $counts['waiting'] = $this->countIn($open, $columns['waiting']);
 
         $data = [
             'filters' => $filters,
             'columns' => $columns,
             'counts' => $counts,
-            'cards' => collect($columns)->map(fn ($col, $key) => $counts[$key] ? $this->cards($base, $col, 1) : collect())->all(),
+            'cards' => collect($columns)->map(fn ($col, $key) => $counts[$key] ? $this->cards($base($key), $col, 1) : collect())->all(),
             'statuses' => OrderStatus::map(),
             'perColumn' => self::PER_COLUMN,
             'staff' => DB::table('users')->where('is_active', true)

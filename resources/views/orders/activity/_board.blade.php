@@ -33,6 +33,9 @@
                     </span>
                     <span class="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium tabular-nums text-gray-600">{{ $counts[$key] }}</span>
                 </header>
+                @if ($key === 'waiting')
+                    <p class="mb-2 px-1 text-xs text-gray-500">{{ __('Every order nobody has taken yet. The dates above do not change this list.') }}</p>
+                @endif
                 <div class="space-y-2 rounded-xl bg-gray-100/70 p-2" data-column="{{ $key }}">
                     @forelse ($cards[$key] as $o)
                         @include('orders.activity._card', ['o' => $o])

@@ -966,6 +966,9 @@ class DeskTest extends TestCase
             ->assertSee(route('desk.index', ['order' => $a->id]), false)->assertDontSee('embed=1', false);
         $this->get('/orders/activity', ['X-Board' => '1'])->assertOk()->assertDontSee('<html', false)->assertSee($a->order_no);
         $this->get('/orders/activity?staff='.$this->mahim->id)->assertOk()->assertSee($a->order_no)->assertDontSee($b->order_no);
+        // New, nobody took does not follow the dates: other stages do.
+        $this->get('/orders/activity?from=2020-01-01&to=2020-01-02')->assertOk()
+            ->assertSee($b->order_no)->assertDontSee($a->order_no)->assertSee('The dates above do not change this list.');
         $this->get('/orders/activity?column=waiting&page=2')->assertOk()->assertDontSee($b->order_no); // only 2 orders: page 2 is empty
 
         // Staff cannot open the board.

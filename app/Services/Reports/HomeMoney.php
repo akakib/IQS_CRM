@@ -20,6 +20,8 @@ class HomeMoney
         $step = fn (string $stage) => DB::table('orders as o')->joinSub($this->sales->stage($stage, $from, $to), 's', 's.order_id', '=', 'o.id')
             ->selectRaw('COUNT(*) as n, COALESCE(SUM(o.grand_total), 0) as money')->first();
 
+        $cancelled = \App\Models\OrderStatus::idsFor(['cancelled']) ?: [0];
+
         // Delivered, the courier has the cash, and it is not in a payout statement yet (as Payments > COD counts it).
         $atCourier = DB::table('shipments')->whereNotNull('final_at')->where('collected_amount', '>', 0)->whereNull('payout_id')
             ->selectRaw('COUNT(*) as n, COALESCE(SUM(collected_amount - COALESCE(delivery_charge, 0)), 0) as money')->first();
@@ -27,6 +29,12 @@ class HomeMoney
         return [
             'confirmed' => $step('confirmed'),
             'delivered' => $step('delivered'),
+            'packed' => $step('packed'),
+            'handed' => $step('handed_over'),
+            // Cancelled in the dates and still cancelled now.
+            'cancelled' => DB::table('orders as o')->whereIn('o.status_id', $cancelled)
+                ->whereExists(fn ($e) => $e->selectRaw('1')->from('order_events as e')->whereColumn('e.order_id', 'o.id')->whereIn('e.to_status_id', $cancelled)->whereBetween('e.created_at', $range))
+                ->selectRaw('COUNT(*) as n, COALESCE(SUM(o.grand_total), 0) as money')->first(),
             'pl' => $this->profit->totals($from, $to),
             'missingCost' => $this->profit->missingCost($from, $to),
             'atCourier' => $atCourier,

@@ -49,6 +49,21 @@
 </div>
 
 <div class="space-y-4">
+    {{-- The day at a glance, first thing (owner 2026-11-30): confirmed, given to the rider, packed, cancelled in the picked dates. --}}
+    @php($sr = fn (string $stage) => route('sales-report.index', ['from' => $money['from'], 'to' => $money['to'], 'stage' => $stage]))
+    <section class="rounded-2xl border border-gray-200 bg-white p-4">
+        <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+            <h2 class="text-base font-semibold text-gray-900">{{ $picked === [$t->toDateString(), $t->toDateString()] ? __('Today') : $showing }}</h2>
+            <p class="text-xs text-gray-500">{{ __('Follows the dates picked above') }}</p>
+        </div>
+        <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <x-stat-tile soft :label="__('Confirmed')" :value="number_format($confirmedN)" :hint="$tk($money['confirmed']->money)" :href="$sr('confirmed')" />
+            <x-stat-tile soft :label="__('Handed over')" :value="number_format($money['handed']->n)" :hint="$tk($money['handed']->money)" />
+            <x-stat-tile soft :label="__('Packed')" :value="number_format($money['packed']->n)" :hint="$tk($money['packed']->money)" :href="$sr('packed')" />
+            <x-stat-tile soft :label="__('Cancelled')" :value="number_format($money['cancelled']->n)" :hint="$tk($money['cancelled']->money)" :trend="$money['cancelled']->n ? 'down' : null" />
+        </div>
+    </section>
+
     {{-- Needs action now: the same live counts as before, each opening its list. --}}
     <section class="rounded-2xl border border-gray-200 bg-white p-4">
         <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">

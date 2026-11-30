@@ -39,6 +39,8 @@ class SalesReport
         return match ($stage) {
             'packed' => DB::table('orders')->whereBetween('packed_at', $range)->when(! $withCancelled, fn ($q) => $q->whereNotIn('status_id', $cancelled))->selectRaw('id as order_id, packed_at as at'),
             'delivered' => $event(['delivered', 'partial_delivered']),
+            // Given to the rider (the dashboard's top card; not a Sales report tile).
+            'handed_over' => $event(['handed_over']),
             default => $event(['confirmed']),
         };
     }

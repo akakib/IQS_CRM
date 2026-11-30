@@ -174,7 +174,9 @@ class ReportsTest extends TestCase
             $this->actingAs($owner)->get(route('analysis.index', ['group' => $g]))->assertOk()->assertSee('Profit before ads');
         }
         $this->get(route('kpi.index'))->assertOk()->assertSee('Mahim');
-        $this->get(route('dashboard'))->assertOk()->assertSee('Orders arrived');
+        $home = app(\App\Services\Reports\HomeMoney::class)->build(today()->toDateString(), today()->toDateString());
+        $this->assertSame([1, 0], [(int) $home['confirmed']->n, (int) $home['cancelled']->n]);
+        $this->get(route('dashboard'))->assertOk()->assertSee('Orders arrived')->assertSeeInOrder(['Handed over', 'Packed', 'Cancelled', 'Needs action now']);
 
         $viewer = User::factory()->create();
         $viewer->roles()->attach($this->role(['analysis.view'], ['profit'], 'Viewer')->id);

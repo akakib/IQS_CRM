@@ -6,7 +6,7 @@
     use App\Services\Reports\SalesReport;
     use App\Support\Units;
     $q = fn (array $more = []) => array_merge(['from' => $from, 'to' => $to, 'stage' => $stage], $more);
-    $presets = [__('Today') => [today(), today()], __('7 days') => [today()->subDays(6), today()], __('This month') => [today()->startOfMonth(), today()]];
+    $presets = [__('Today') => [today(), today()], __('Yesterday') => [today()->subDay(), today()->subDay()], __('7 days') => [today()->subDays(6), today()], __('This month') => [today()->startOfMonth(), today()]];
     $money = fn ($n) => '৳'.number_format((float) $n);
     $num = fn ($n) => rtrim(rtrim(number_format((float) $n, 3), '0'), '.');
     $stageWord = mb_strtolower(__(SalesReport::STAGES[$stage]));

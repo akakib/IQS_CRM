@@ -2,7 +2,7 @@
      Earned = delivered; On the way = not finished yet; Lost = cancelled or returned. A row opens that person's orders. --}}
 @php
     $money = fn ($n) => '৳'.number_format((float) $n);
-    $presets = [__('Today') => [today(), today()], __('7 days') => [today()->subDays(6), today()], __('This month') => [today()->startOfMonth(), today()]];
+    $presets = [__('Today') => [today(), today()], __('Yesterday') => [today()->subDay(), today()->subDay()], __('7 days') => [today()->subDays(6), today()], __('This month') => [today()->startOfMonth(), today()]];
     $state = ['won' => [__('Delivered'), 'bg-green-100 text-green-800'], 'open' => [__('On the way'), 'bg-gray-100 text-gray-700'], 'lost' => [__('Cancelled or returned'), 'bg-red-100 text-red-700']];
 @endphp
 

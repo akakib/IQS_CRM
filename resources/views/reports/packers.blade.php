@@ -1,6 +1,6 @@
 @php
     $url = fn ($f, $t) => route('packers-report.index', ['from' => $f->toDateString(), 'to' => $t->toDateString()]);
-    $presets = [__('Today') => [today(), today()], __('7 days') => [today()->subDays(6), today()], __('30 days') => [today()->subDays(29), today()], __('This month') => [today()->startOfMonth(), today()]];
+    $presets = [__('Today') => [today(), today()], __('Yesterday') => [today()->subDay(), today()->subDay()], __('7 days') => [today()->subDays(6), today()], __('30 days') => [today()->subDays(29), today()], __('This month') => [today()->startOfMonth(), today()]];
     $span = fn ($s) => \App\Services\Reports\WorkTime::span($s);
 @endphp
 

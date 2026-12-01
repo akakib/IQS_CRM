@@ -544,9 +544,47 @@ class PackagingController extends Controller
      * The print station: one page open all day on the shop's Android phone, printers connected once.
      * Print next batch makes the batch and prints it here, without leaving the page (a new page drops the printers).
      */
-    public function printStation(Request $request): View
+    /**
+     * Which day's batches the print station lists (owner 2026-12-01): Today or Yesterday for everyone, any other day
+     * only for the packaging managers (and the owner). A packer asking for another day gets today.
+     */
+    private function stationDay(Request $request): \Illuminate\Support\Carbon
     {
         $user = $request->user();
+        $asked = (string) $request->query('day', '');
+        $day = match (true) {
+            $asked === 'yesterday' => today()->subDay(),
+            (bool) preg_match('/^\d{4}-\d{2}-\d{2}$/', $asked) && strtotime($asked) !== false => \Illuminate\Support\Carbon::parse($asked)->startOfDay(),
+            default => today(),
+        };
+        $mayLookBack = $user->isOwner() || $user->can('packaging.manage');
+
+        return ($day->gt(today()) || (! $mayLookBack && $day->lt(today()->subDay()))) ? today() : $day;
+    }
+
+    /** The print station is for the packers (who print) and the packaging managers (who look back and reprint). */
+    private function stationAccess(Request $request): bool
+    {
+        $u = $request->user();
+        abort_unless($u->isOwner() || $u->can('packaging.create') || $u->can('packaging.manage'), 403);
+
+        return $u->isOwner() || $u->can('packaging.create'); // may make a new batch
+    }
+
+    /** May this person reprint from this batch? Packers: today's and yesterday's; managers: any. */
+    private function mayReprintBatch(Request $request, int $batchId): bool
+    {
+        $user = $request->user();
+
+        return $user->isOwner() || $user->can('packaging.manage')
+            || DB::table('batches')->where('id', $batchId)->where('created_at', '>=', today()->subDay())->exists();
+    }
+
+    public function printStation(Request $request): View
+    {
+        $mayMake = $this->stationAccess($request);
+        $user = $request->user();
+        $day = $this->stationDay($request);
 
         return view('packaging.print-station', [
             // Ticked on the packer page: printed as one batch with one tap here.
@@ -554,7 +592,8 @@ class PackagingController extends Controller
                 ->whereNull('batch_id')->orderBy('id')->pluck('order_no', 'id'),
             'store' => (string) settings('store.label_name'),
             'next' => app(BatchService::class)->nextUp($user),
-            'recent' => DB::table('batches')->where('created_at', '>=', today())->orderByDesc('id')->limit(10)->get(['id', 'batch_no', 'released_at',
+            'day' => $day, 'mayLookBack' => $user->isOwner() || $user->can('packaging.manage'), 'mayMake' => $mayMake,
+            'recent' => DB::table('batches')->whereBetween('created_at', [$day->copy()->startOfDay(), $day->copy()->endOfDay()])->orderByDesc('id')->limit(60)->get(['id', 'batch_no', 'released_at',
                 DB::raw('(SELECT COUNT(*) FROM orders o WHERE o.batch_id = batches.id) as orders'),
                 // Still to hand over (packing or packed): 0 = the whole batch went to the rider, shown grey.
                 DB::raw('(SELECT COUNT(*) FROM orders o WHERE o.batch_id = batches.id AND o.status_id IN ('.(implode(',', array_map('intval', \App\Models\OrderStatus::idsFor(['ready_for_packaging', 'packed', 'ready_for_pickup']))) ?: '0').')) as left_n')]),
@@ -565,8 +604,14 @@ class PackagingController extends Controller
     public function stationBatch(Request $request, BatchService $batches): JsonResponse
     {
         // A batch to print again, the orders ticked on the packer page (Print selected), or the next batch in turn.
+        $mayMake = $this->stationAccess($request);
+        // A new batch is the packers' work; a manager only prints one again.
+        abort_unless($mayMake || $request->filled('batch'), 403);
         $only = $request->filled('orders') ? array_values(array_filter(array_map('intval', (array) $request->input('orders')))) : null;
         $id = $request->filled('batch') ? (int) $request->input('batch') : $batches->makeNext($request->user(), $only);
+        if ($request->filled('batch') && ! $this->mayReprintBatch($request, $id)) {
+            return response()->json(['ok' => false, 'message' => __('Only a manager can print a batch older than yesterday.')], 403);
+        }
         if (! $id) {
             return response()->json(['ok' => false, 'message' => __('No new order to print.')]);
         }
@@ -582,6 +627,7 @@ class PackagingController extends Controller
      */
     public function stationLabel(Request $request): JsonResponse
     {
+        $this->stationAccess($request);
         $code = strtoupper(preg_replace('/\s+/', '', (string) $request->input('code')));
         if ($code === '') {
             return response()->json(['ok' => false, 'message' => __('Type or scan the order or label no.')]);

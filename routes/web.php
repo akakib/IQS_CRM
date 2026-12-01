@@ -255,6 +255,10 @@ Route::middleware('auth')->group(function () {
         Route::post('/packaging/report', [PackagingController::class, 'report'])->name('packaging.report');
         Route::get('/packaging/issues', [PackagingController::class, 'issues'])->name('packaging.issues');
         Route::get('/returns', [\App\Http\Controllers\ReturnController::class, 'index'])->name('returns.index');
+        // Reprint labels: the packers, and the packaging managers to look back and reprint (checked inside).
+        Route::get('/packaging/print-station', [PackagingController::class, 'printStation'])->name('packaging.print-station');
+        Route::post('/packaging/print-station/batch', [PackagingController::class, 'stationBatch'])->name('packaging.station-batch');
+        Route::post('/packaging/print-station/label', [PackagingController::class, 'stationLabel'])->name('packaging.station-label');
         Route::post('/packaging/issues/{report}', [PackagingController::class, 'resolve'])->whereNumber('report')->name('packaging.issues.resolve');
         Route::get('/handover', [HandoverController::class, 'index'])->name('handover.index');
         Route::get('/handover/{session}', [HandoverController::class, 'show'])->whereNumber('session')->name('handover.show');
@@ -276,9 +280,6 @@ Route::middleware('auth')->group(function () {
         Route::post('/packaging/release', [PackagingController::class, 'release'])->name('packaging.release');
         Route::post('/packaging/batches/next', [PackagingController::class, 'nextBatch'])->name('packaging.next-batch');
         Route::post('/packaging/batches/{batch}/printed', [PackagingController::class, 'batchPrinted'])->whereNumber('batch')->name('packaging.batch-printed');
-        Route::get('/packaging/print-station', [PackagingController::class, 'printStation'])->name('packaging.print-station');
-        Route::post('/packaging/print-station/batch', [PackagingController::class, 'stationBatch'])->name('packaging.station-batch');
-        Route::post('/packaging/print-station/label', [PackagingController::class, 'stationLabel'])->name('packaging.station-label');
         Route::post('/packaging/orders/{order}/mark/{mark}', [PackagingController::class, 'mark'])->whereIn('mark', ['packed', 'label'])->name('packaging.mark');
         Route::post('/packaging/orders/{order}/undo-ask', [PackagingController::class, 'undoAsk'])->name('packaging.undo-ask');
         Route::post('/packaging/orders/{order}/done', [PackagingController::class, 'markDone'])->name('packaging.mark-done');

@@ -293,6 +293,53 @@ class PackagingTest extends TestCase
         $this->get(route('packaging.print-station'))->assertSee('Reprint one label');
     }
 
+    /** Corner cases (owner 2026-12-01): packers see today's and yesterday's batches; a manager any day. */
+    public function test_corner_cases_of_which_days_batches_the_print_station_lists(): void
+    {
+        $orders = collect(['01811111111', '01822222222', '01833333333'])->map(fn ($p) => $this->booked($p, [['variant_id' => $this->dates->id, 'qty' => 1]]));
+        $this->actingAs($this->packer);
+        $ids = [];
+        foreach ($orders as $o) {
+            $ids[] = $this->postJson(route('packaging.station-batch'), ['orders' => [$o->id]])->assertJsonPath('ok', true)->json('id');
+        }
+        [$today, $yesterday, $old] = $ids;
+        $no = fn ($id) => DB::table('batches')->where('id', $id)->value('batch_no');
+        DB::table('batches')->where('id', $yesterday)->update(['created_at' => today()->subDay()->setTime(15, 0)]);
+        DB::table('batches')->where('id', $old)->update(['created_at' => today()->subDays(5)->setTime(10, 0)]);
+        $page = fn (array $q = []) => $this->get(route('packaging.print-station', $q))->assertOk();
+
+        // A packer: Today and Yesterday, nothing older, and no day picker.
+        $page()->assertSee($no($today))->assertDontSee($no($yesterday))->assertDontSee($no($old))->assertSee('Yesterday')->assertDontSee('Other day');
+        $page(['day' => 'yesterday'])->assertSee($no($yesterday))->assertDontSee($no($today))->assertSee('Yesterday&#039;s batches', false);
+        // Asking for an older day by hand, a day to come, or rubbish: today instead, never the old batch.
+        foreach ([today()->subDays(5)->toDateString(), today()->addDay()->toDateString(), 'abc', '2026-13-45', '<script>'] as $d) {
+            $page(['day' => $d])->assertSee($no($today))->assertDontSee($no($old));
+        }
+        // Nor by asking for the old batch's labels straight.
+        $this->postJson(route('packaging.station-batch'), ['batch' => $old])->assertForbidden()->assertJsonPath('ok', false);
+        $this->postJson(route('packaging.station-batch'), ['batch' => $yesterday])->assertOk()->assertJsonPath('batch', $no($yesterday));
+
+        // A packaging manager (and the owner): any day before today, with a day picker.
+        $manager = User::factory()->create(['name' => 'Taukir']);
+        $manager->roles()->attach($this->role(['packaging.view', 'packaging.manage'], [], 'Packaging manager')->id); // as the Manager role holds them on production
+        app(\App\Services\PermissionService::class)->bump();
+        foreach ([$manager, $this->desk] as $who) {
+            $this->actingAs($who);
+            $page()->assertSee('Other day');
+            $page(['day' => today()->subDays(5)->toDateString()])->assertSee($no($old))->assertDontSee($no($today))->assertSee('Batches of '.today()->subDays(5)->format('d M Y'));
+            $this->postJson(route('packaging.station-batch'), ['batch' => $old])->assertOk()->assertJsonPath('batch', $no($old));
+            $page(['day' => today()->subDays(30)->toDateString()])->assertSee('No batch on this day.');
+            $page(['day' => today()->addDays(3)->toDateString()])->assertSee($no($today)); // a day to come: today
+        }
+        // A manager who does not pack looks back and reprints, but makes no new batch and sees no button for it.
+        $this->actingAs($manager);
+        $page()->assertDontSee('Print next batch');
+        $this->postJson(route('packaging.station-batch'))->assertForbidden();
+        $this->postJson(route('packaging.station-label'), ['code' => $orders[0]->order_no])->assertJsonPath('ok', true);
+        // Someone with neither (a moderator) cannot open the page at all.
+        $this->actingAs(User::factory()->create())->get(route('packaging.print-station'))->assertForbidden();
+    }
+
     /** Corner cases (owner 2026-12-01): one parcel's label out of a batch, never the whole batch by mistake. */
     public function test_corner_cases_of_reprinting_one_label_of_a_batch(): void
     {

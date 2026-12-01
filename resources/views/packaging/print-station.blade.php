@@ -25,6 +25,7 @@
 
     {{-- One press: the next batch, its stickers, its list. --}}
     {{-- Ticked on the packer page (urgent, out of turn): one tap makes them one batch and prints it. --}}
+    @if ($mayMake)
     <template x-if="picked.length">
         <div class="mb-3 rounded-2xl border-2 border-blue-600 bg-blue-50 p-4">
             <p class="text-sm text-blue-900">{{ __('Selected on the packer page') }}: <b x-text="picked.map(p => p.no).join(', ')"></b></p>
@@ -36,6 +37,7 @@
         <span class="text-xl font-semibold" x-text="pdfMode ? @js(__('Make next batch')) : @js(__('Print next batch'))">{{ __('Print next batch') }}</span>
         <span class="text-sm" x-text="next ? next + ' ' + @js(__('orders')) : @js(__('Nothing waiting'))"></span>
     </button>
+    @endif
     {{-- PDF mode: the batch just made (or picked below), its two files. A tap saves (the phone allows a file only from a tap). --}}
     <div x-show="pdfMode && ready" x-cloak class="rounded-2xl border border-blue-200 bg-white p-4">
         <p class="text-sm font-semibold text-gray-900" x-text="ready ? ready.batch + ' · ' + ready.labels.length + ' ' + @js(__('orders')) : ''"></p>
@@ -60,7 +62,23 @@
     {{-- Today's batches: print again (a lost list, a whole batch). One label opens the batch's orders, each with its own
          Label button, so one parcel's label is printed without the rest (owner 2026-12-01: tapping the batch no was not found). --}}
     <div class="rounded-2xl border border-gray-200 bg-white">
-        <p class="border-b border-gray-100 px-4 py-2 text-sm font-semibold text-gray-900">{{ __('Today\'s batches') }}</p>
+        {{-- Which day: Today and Yesterday for everyone; any other day for the packaging managers only (owner 2026-12-01). --}}
+        @php
+            $isToday = $day->isToday();
+            $isYesterday = $day->isYesterday();
+            $chip = fn (bool $on) => 'inline-flex h-8 items-center rounded-full border px-3 text-xs font-semibold '.($on ? 'border-blue-600 bg-blue-600 text-white' : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50');
+        @endphp
+        <div class="flex flex-wrap items-center gap-2 border-b border-gray-100 px-4 py-2">
+            <p class="mr-auto text-sm font-semibold text-gray-900">{{ $isToday ? __('Today\'s batches') : ($isYesterday ? __('Yesterday\'s batches') : __('Batches of :d', ['d' => $day->format('d M Y')])) }}</p>
+            <a href="{{ route('packaging.print-station') }}" class="{{ $chip($isToday) }}">{{ __('Today') }}</a>
+            <a href="{{ route('packaging.print-station', ['day' => 'yesterday']) }}" class="{{ $chip($isYesterday) }}">{{ __('Yesterday') }}</a>
+            @if ($mayLookBack)
+                <form method="GET" action="{{ route('packaging.print-station') }}" x-data x-ref="dayForm">
+                    <x-date-input name="day" size="sm" :value="$isToday || $isYesterday ? null : $day->toDateString()" :max="today()->toDateString()" :placeholder="__('Other day')" :clearable="false"
+                        @date-change="$nextTick(() => $refs.dayForm.requestSubmit())" />
+                </form>
+            @endif
+        </div>
         {{-- One wrapper per batch: a template draws only its first element, so the row and its orders must share one. --}}
         <template x-for="b in recent" :key="b.id">
             <div class="border-b border-gray-100 last:border-0">
@@ -87,7 +105,7 @@
             </div>
             </div>
         </template>
-        <p x-show="!recent.length" class="px-4 py-3 text-sm text-gray-500">{{ __('No batch yet today.') }}</p>
+        <p x-show="!recent.length" class="px-4 py-3 text-sm text-gray-500">{{ $isToday ? __('No batch yet today.') : __('No batch on this day.') }}</p>
     </div>
     {{-- Printer test moved here from the packer's page (owner 2026-11-29): only needed when a printer acts up. --}}
     <p class="text-center text-sm"><a href="{{ route('packaging.printer-test') }}" class="text-gray-500 underline">{{ __('Printer not working? Printer test') }}</a></p>

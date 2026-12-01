@@ -54,30 +54,37 @@
         <div x-show="choices.length" x-cloak class="mt-2 flex flex-wrap gap-2">
             <template x-for="c in choices" :key="c"><button type="button" @click="findOne(c)" class="h-10 rounded-xl border border-blue-600 px-3 font-mono text-sm font-semibold text-blue-700" x-text="c"></button></template>
         </div>
-        <button type="button" x-show="pdfMode && oneReady" x-cloak @click="IqsPrint.labelsPdf([oneReady], store, oneReady.barcode + '-label.pdf')" class="mt-2 h-11 w-full rounded-xl bg-blue-600 text-sm font-semibold text-white" x-text="@js(__('Label PDF')) + ' ' + (oneReady ? oneReady.barcode : '')"></button>
+        <button type="button" x-show="pdfMode && oneReady" x-cloak @click="onePdf(oneReady)" class="mt-2 h-11 w-full rounded-xl bg-blue-600 text-sm font-semibold text-white" x-text="@js(__('Label PDF')) + ' ' + (oneReady ? oneReady.barcode : '')"></button>
     </div>
 
-    {{-- Today's batches: print again (a lost list, a whole batch); a tap on the batch no lists its orders, each label on its own. --}}
+    {{-- Today's batches: print again (a lost list, a whole batch). One label opens the batch's orders, each with its own
+         Label button, so one parcel's label is printed without the rest (owner 2026-12-01: tapping the batch no was not found). --}}
     <div class="rounded-2xl border border-gray-200 bg-white">
         <p class="border-b border-gray-100 px-4 py-2 text-sm font-semibold text-gray-900">{{ __('Today\'s batches') }}</p>
+        {{-- One wrapper per batch: a template draws only its first element, so the row and its orders must share one. --}}
         <template x-for="b in recent" :key="b.id">
-            <div class="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-2 last:border-0">
+            <div class="border-b border-gray-100 last:border-0">
+            <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
                 {{-- Handed over (nothing left to give the rider): grey; still to hand over: blue (owner 2026-11-29). --}}
                 <button type="button" @click="toggle(b.id)" class="text-left text-sm"><b class="font-mono underline" :class="b.left_n == 0 ? 'text-gray-400' : 'text-blue-700'" x-text="b.batch_no"></b> <span class="text-gray-500" x-text="'· ' + b.orders + ' ' + @js(__('orders')) + (b.left_n == 0 ? ' · ' + @js(__('handed over')) : '')"></span></button>
                 <span class="flex shrink-0 gap-1.5">
+                    <button type="button" @click="toggle(b.id)" :class="open === b.id ? 'border-blue-600 bg-blue-600 text-white' : 'border-blue-600 text-blue-700'" class="h-8 rounded-lg border px-2.5 text-xs font-semibold">{{ __('One label') }}</button>
                     <button type="button" x-show="pdfMode" x-cloak @click="again(b.id, 'pdf')" :disabled="busy" :class="b.left_n == 0 ? 'border-gray-300 text-gray-400' : 'border-blue-600 text-blue-700'" class="h-8 rounded-lg border px-3 text-xs font-semibold">PDF</button>
                     <button type="button" x-show="!pdfMode" @click="again(b.id, 'stickers')" :disabled="busy" class="h-8 rounded-lg border border-gray-300 px-2.5 text-xs font-medium text-gray-700">{{ __('Labels') }}</button>
                     <button type="button" x-show="!pdfMode" @click="again(b.id, 'list')" :disabled="busy" class="h-8 rounded-lg border border-gray-300 px-2.5 text-xs font-medium text-gray-700">{{ __('List') }}</button>
                 </span>
             </div>
-            <div x-show="open === b.id" x-cloak class="border-b border-gray-100 bg-gray-50 px-4 py-2">
+            <div x-show="open === b.id" x-cloak class="border-t border-gray-100 bg-gray-50 px-4 py-2">
                 <template x-for="s in (orders[b.id] || [])" :key="s.order_no">
                     <div class="flex items-center justify-between py-1">
-                        <span class="text-sm"><b class="font-mono" x-text="s.barcode"></b> <span class="text-gray-500" x-show="s.cn" x-text="'CN ' + s.cn"></span></span>
-                        <button type="button" @click="printOne(s)" :disabled="busy" class="h-8 rounded-lg border border-blue-600 px-3 text-xs font-semibold text-blue-700">{{ __('Label') }}</button>
+                        <span class="min-w-0 text-sm"><b class="font-mono" x-text="s.barcode"></b> <span class="text-gray-800" x-text="s.name"></span> <span class="text-gray-500" x-show="s.cn" x-text="'CN ' + s.cn"></span></span>
+                        {{-- A phone that cannot reach the printer: the tap itself saves this one label as a PDF. --}}
+                        <button type="button" @click="pdfMode ? onePdf(s) : printOne(s)" :disabled="busy" class="h-8 shrink-0 rounded-lg border border-blue-600 px-3 text-xs font-semibold text-blue-700" x-text="pdfMode ? @js(__('Label PDF')) : @js(__('Print label'))"></button>
                     </div>
                 </template>
                 <p x-show="!(orders[b.id] || []).length" class="text-sm text-gray-500">{{ __('Loading…') }}</p>
+                <p x-show="(orders[b.id] || []).length" class="pt-1 text-xs text-gray-500">{{ __('Each button prints that one parcel only.') }}</p>
+            </div>
             </div>
         </template>
         <p x-show="!recent.length" class="px-4 py-3 text-sm text-gray-500">{{ __('No batch yet today.') }}</p>
@@ -151,6 +158,8 @@ function station() {
                 await this.printOne(j.sticker);
             } catch (e) { this.fail(e); }
         },
+        // One label as a PDF file, from the tap itself (the shop name lives in this script, not in the page's data).
+        onePdf(s) { IqsPrint.labelsPdf([s], store, s.barcode + '-label.pdf'); this.say(s.barcode + ': ' + @js(__('label saved as a PDF.'))); },
         // One label: the printer (or, on an iPhone, a PDF button). Not marked printed again: it was printed before.
         async printOne(s) {
             if (this.pdfMode) { this.oneReady = s; this.say(s.barcode + ': ' + @js(__('ready. Tap Label PDF to save it.'))); return; }

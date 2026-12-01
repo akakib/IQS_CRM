@@ -1,7 +1,7 @@
 {{-- The daily sales sheet (SalesReportController::dailySheet): the day's booked orders and the orders on hold, for
      paper or PDF the same way as every list. No business name on it. Opened to read first; Print / PDF to save. --}}
 @php
-    $tk = fn ($n) => '৳'.number_format((float) $n);
+    $tk = fn ($n) => '৳'.number_format((float) $n, round((float) $n, 2) == floor((float) $n) ? 0 : 2);
     $colors = \App\Models\Order::CHANNEL_COLORS;
     $source = fn (?string $c) => '<span class="src" style="background:'.e($colors[$c] ?? '#9ca3af').'">'.e(\App\Models\Order::channelLabel($c)).'</span>';
     $go = fn (\Illuminate\Support\Carbon $d) => route('sales-report.daily-sheet', array_filter(['day' => $d->toDateString(), 'person' => request('person')]));
@@ -76,7 +76,7 @@
                         <td>{{ $o->ship_name }}</td>
                         <td class="mono">{{ $o->consignment_id ?: '-' }}</td>
                         <td class="n">{{ number_format((float) $o->grand_total, 2) }}</td>
-                        <td class="n">{{ number_format((float) $o->delivery_charge) }}</td>
+                        <td class="n">{{ number_format((float) $o->delivery_charge, 2) }}</td>
                         <td class="n">{{ number_format($o->after, 2) }}</td>
                         <td class="note">{{ $o->note }}</td>
                         @unless ($person)<td>{{ $o->person ?? '-' }}</td>@endunless
@@ -86,7 +86,7 @@
             <tfoot><tr>
                 <td colspan="5">{{ __('Total, :n orders', ['n' => number_format($totals['orders'])]) }}{{ $rows->where('cancelled', true)->count() ? ' ('.__('cancelled ones not counted').')' : '' }}</td>
                 <td class="n">{{ number_format($totals['amount'], 2) }}</td>
-                <td class="n">{{ number_format($totals['delivery']) }}</td>
+                <td class="n">{{ number_format($totals['delivery'], 2) }}</td>
                 <td class="n">{{ number_format($totals['after'], 2) }}</td>
                 <td colspan="{{ $person ? 1 : 2 }}"></td>
             </tr></tfoot>
@@ -111,7 +111,7 @@
                         <td>{{ $o->ship_name }}</td>
                         <td class="mono">{{ $o->consignment_id ?: '-' }}</td>
                         <td class="n">{{ number_format((float) $o->grand_total, 2) }}</td>
-                        <td class="n">{{ number_format((float) $o->delivery_charge) }}</td>
+                        <td class="n">{{ number_format((float) $o->delivery_charge, 2) }}</td>
                         <td>{{ $o->reason ? __($o->reason) : '-' }}{{ $o->hold_note ? ' · '.$o->hold_note : '' }}</td>
                         @unless ($person)<td>{{ $o->person ?? '-' }}</td>@endunless
                     </tr>

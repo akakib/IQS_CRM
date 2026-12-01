@@ -23,7 +23,8 @@ class EnsureTwoFactor
     public function handle(Request $request, Closure $next): Response
     {
         $user = $request->user();
-        if (! $user || $request->routeIs(...self::OPEN) || ! $request->hasSession()
+        // Staging (iqs.top5way.com, APP_ENV=staging) signs in with the password alone (owner 2026-12-02). Production always asks.
+        if (! $user || $request->routeIs(...self::OPEN) || ! $request->hasSession() || app()->environment('staging')
             || (app()->runningUnitTests() && ! config('auth.two_factor_in_tests'))) {
             return $next($request);
         }

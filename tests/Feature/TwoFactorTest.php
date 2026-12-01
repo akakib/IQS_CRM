@@ -126,6 +126,16 @@ class TwoFactorTest extends TestCase
         $this->actingAs($staff->fresh())->get('/dashboard')->assertRedirect(route('two-factor.setup'));
     }
 
+    public function test_staging_asks_no_code_production_does(): void
+    {
+        $u = $this->owner();
+        $this->app['env'] = 'staging';
+        $this->actingAs($u)->get('/profile')->assertOk();
+        $this->app['env'] = 'production';
+        $this->flushSession();
+        $this->actingAs($u)->get('/profile')->assertRedirect(route('two-factor.setup'));
+    }
+
     public function test_sign_in_pages_and_webhooks_are_not_held_back(): void
     {
         $this->get('/login')->assertOk();

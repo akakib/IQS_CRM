@@ -104,6 +104,9 @@
             </a>
         @endforeach
     </div>
+    @if ($packingNote = SalesReport::packingNote($from))
+        <p class="-mt-3 mb-5 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{{ $packingNote }}</p>
+    @endif
 
     {{-- Where the orders came from: returning or new customer, and per channel. --}}
     <section class="mb-5 rounded-2xl border border-gray-200 bg-white p-4">

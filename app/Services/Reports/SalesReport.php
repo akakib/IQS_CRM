@@ -17,6 +17,22 @@ class SalesReport
 {
     public const STAGES = ['confirmed' => 'Confirmed', 'packed' => 'Packed', 'delivered' => 'Delivered'];
 
+    /**
+     * The note for dates that start before packing was recorded in the CRM (owner 2026-12-01): before that day,
+     * and for the old orders brought in from previous data, orders were packed outside it, so Packed looks low.
+     * Null when the dates start on or after that day. One cached MIN(packed_at).
+     */
+    public static function packingNote(string $from): ?string
+    {
+        $since = \Illuminate\Support\Facades\Cache::remember('packing-since', now()->addDay(), fn () => DB::table('orders')->min('packed_at'));
+        if (! $since || $from >= substr((string) $since, 0, 10)) {
+            return null;
+        }
+
+        return __('Packing is recorded in T5 CRM from :d. Orders before that, and the old orders brought in from previous data, were packed outside it, so Packed counts only from that day.',
+            ['d' => \Illuminate\Support\Carbon::parse($since)->format('d M Y')]);
+    }
+
     /** Orders on one page of a popup list. */
     public const PER_PAGE = 25;
 

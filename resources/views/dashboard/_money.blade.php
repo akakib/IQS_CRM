@@ -63,6 +63,9 @@
             <x-stat-tile soft :label="__('Handed over')" :value="number_format($money['handed']->n)" :hint="$tk($money['handed']->money)" />
             <x-stat-tile soft :label="__('Cancelled')" :value="number_format($money['cancelled']->n)" :hint="$tk($money['cancelled']->money)" :trend="$money['cancelled']->n ? 'down' : null" />
         </div>
+        @if ($packingNote = \App\Services\Reports\SalesReport::packingNote($money['from']))
+            <p class="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{{ $packingNote }}</p>
+        @endif
     </section>
 
     {{-- Needs action now: the same live counts as before, each opening its list. --}}

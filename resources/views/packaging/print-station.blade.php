@@ -39,7 +39,7 @@
     </button>
     @endif
     {{-- PDF mode: the batch just made (or picked below), its two files. A tap saves (the phone allows a file only from a tap). --}}
-    <div x-show="pdfMode && ready" x-cloak class="rounded-2xl border border-blue-200 bg-white p-4">
+    <div x-show="pdfMode && ready && !ready.id" x-cloak class="rounded-2xl border border-blue-200 bg-white p-4">
         <p class="text-sm font-semibold text-gray-900" x-text="ready ? ready.batch + ' · ' + ready.labels.length + ' ' + @js(__('orders')) : ''"></p>
         <div class="mt-3 grid grid-cols-2 gap-2">
             <button type="button" @click="savePdf('labels')" class="h-12 rounded-xl bg-blue-600 text-sm font-semibold text-white">{{ __('Labels PDF') }}</button>
@@ -91,6 +91,11 @@
                     <button type="button" x-show="!pdfMode" @click="again(b.id, 'stickers')" :disabled="busy" class="h-8 rounded-lg border border-gray-300 px-2.5 text-xs font-medium text-gray-700">{{ __('Labels') }}</button>
                     <button type="button" x-show="!pdfMode" @click="again(b.id, 'list')" :disabled="busy" class="h-8 rounded-lg border border-gray-300 px-2.5 text-xs font-medium text-gray-700">{{ __('List') }}</button>
                 </span>
+            </div>
+            {{-- PDF tapped on this batch: its two files right here, not at the top of the page where nobody looks (owner 2026-12-01). --}}
+            <div x-show="pdfMode && ready && ready.id === b.id" x-cloak class="grid grid-cols-2 gap-2 border-t border-blue-100 bg-blue-50 px-4 py-3">
+                <button type="button" @click="savePdf('labels')" class="h-11 rounded-xl bg-blue-600 text-sm font-semibold text-white">{{ __('Labels PDF') }}</button>
+                <button type="button" @click="savePdf('list')" class="h-11 rounded-xl border border-blue-600 bg-white text-sm font-semibold text-blue-700">{{ __('List PDF') }}</button>
             </div>
             <div x-show="open === b.id" x-cloak class="border-t border-gray-100 bg-gray-50 px-4 py-2">
                 <template x-for="s in (orders[b.id] || [])" :key="s.order_no">
@@ -155,7 +160,7 @@ function station() {
             this.st = IqsPrint.status(); this.busy = false;
         },
         // PDF mode: hold the batch, then each tap saves one file. Saving does not mark the labels printed (only a real print does).
-        keep(b) { this.ready = { batch: b.batch, labels: b.stickers, list: b.receipt, printed: b.printed }; this.say(b.batch + ': ' + @js(__('ready. Tap Labels PDF and List PDF to save them.'))); },
+        keep(b, id = null) { this.ready = { id, batch: b.batch, labels: b.stickers, list: b.receipt, printed: b.printed }; this.say(b.batch + ': ' + @js(__('ready. Tap Labels PDF and List PDF to save them.'))); },
         savePdf(what) {
             const r = this.ready; if (!r) return;
             if (what === 'labels') IqsPrint.labelsPdf(r.labels, store, r.batch + '-labels.pdf'); // a saved PDF is not a printed label: no mark
@@ -189,7 +194,7 @@ function station() {
             this.busy = true;
             try {
                 const b = await this.load(id);
-                if (this.pdfMode) { this.keep(b); this.busy = false; return; }
+                if (this.pdfMode) { this.keep(b, id); this.busy = false; return; }
                 if (what === 'stickers') { await IqsPrint.printStickers(b.stickers, store, false, t => this.say(b.batch + ': ' + t)); await IqsPrint.marked(b.printed, csrf); }
                 else await IqsPrint.printReceipt(b.receipt, false, t => {});
                 this.say(b.batch + ': ' + @js(__('printed again.')));

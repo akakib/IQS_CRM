@@ -16,6 +16,10 @@ class TrackingService
     /** @param string $stage order_created | record_verified | confirmed | delivered */
     public function handle(Order $order, string $stage): void
     {
+        // An order brought in from before T5 CRM: the website told the ad platforms about it then. Never again from here.
+        if ($order->imported_at) {
+            return;
+        }
         $settings = DB::table('tracking_event_settings')->where('is_active', true)->where('fire_on', $stage)->get();
 
         foreach ($settings as $s) {

@@ -11,8 +11,9 @@ use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
 /**
- * Orders from before T5 CRM (owner 2026-12-01): a website order that matches a Steadfast parcel, delivered, partly
- * delivered or returned, becomes an order here with its real times, so Order management, search and the reports
+ * Orders from before T5 CRM (owner 2026-12-01): a website order that matches a Steadfast parcel becomes an order here
+ * with its real times: delivered, partly delivered or returned as it ended, and one still on the way as With the
+ * courier with its parcel left open, so Steadfast's next word moves it the way it moves any parcel, so Order management, search and the reports
  * know the past. Nothing else moves: no person gets it, nobody is told, no stock changes, nothing is sent to the
  * website or the courier. Each one is marked Imported from previous data and its history says System.
  *
@@ -56,8 +57,8 @@ class HistoryOrderImport
         $boughtBefore = DB::table('customers')->where('delivered_count', '>', 0)->pluck('id')->flip()->all();
         $variants = DB::table('product_variants')->whereNull('deleted_at')->get(['id', 'sku', 'unit', 'weight_g'])->keyBy('sku');
         $payoutId = null;
-        $out = ['read' => 0, 'already_here' => 0, 'no_parcel' => 0, 'parcel_not_finished' => 0, 'imported' => 0, 'delivered' => 0, 'partial_delivered' => 0, 'returned' => 0, 'new_customers' => 0, 'items_not_in_catalog' => 0,
-            'parcel_of_an_order_here' => 0, 'chat_orders' => 0, 'chat_delivered' => 0, 'chat_partial_delivered' => 0, 'chat_returned' => 0];
+        $out = ['read' => 0, 'already_here' => 0, 'no_parcel' => 0, 'imported' => 0, 'delivered' => 0, 'partial_delivered' => 0, 'returned' => 0, 'in_transit' => 0, 'new_customers' => 0, 'items_not_in_catalog' => 0,
+            'parcel_of_an_order_here' => 0, 'chat_orders' => 0, 'chat_delivered' => 0, 'chat_partial_delivered' => 0, 'chat_returned' => 0, 'chat_in_transit' => 0];
         $touched = [];
         $cns = [];
         $now = now();
@@ -90,12 +91,8 @@ class HistoryOrderImport
                     continue;
                 }
                 $p = $parcels[$pick[0]];
-                $end = self::FINAL[$p['paid']['s'] ?? $p['status']] ?? null;
-                if (! $end) {
-                    $out['parcel_not_finished']++;
-
-                    continue;
-                }
+                // Not finished yet: it comes in as With the courier, and Steadfast's later word moves it like any parcel.
+                $end = self::FINAL[$p['paid']['s'] ?? $p['status']] ?? 'in_transit';
                 $parcels[$pick[0]]['used'] = true;
                 $out['imported']++;
                 $out[$end]++;
@@ -151,7 +148,7 @@ class HistoryOrderImport
                         'customer_id' => $customerId, 'status_id' => $status[$end],
                         'ship_name' => mb_substr($name, 0, 150), 'ship_phone' => $phone, 'ship_address' => mb_substr($address, 0, 500), 'ship_district' => mb_substr((string) ($w['billing']['state'] ?? ''), 0, 60) ?: null,
                         'subtotal' => $subtotal, 'discount_total' => (float) ($w['discount_total'] ?? 0), 'delivery_charge' => (float) ($w['shipping_total'] ?? 0), 'grand_total' => $total,
-                        'cod_amount' => $cod, 'payment_status' => $end === 'returned' ? 'unpaid' : 'cod_collected',
+                        'cod_amount' => $cod, 'payment_status' => in_array($end, ['returned', 'in_transit'], true) ? 'unpaid' : 'cod_collected',
                         'utm' => $utm ? json_encode($utm) : null, 'ad_source' => Order::sourceFromUtm($utm ?: null, isset($boughtBefore[$customerId])),
                         'source_campaign' => isset($utm['campaign']) ? mb_substr($utm['campaign'], 0, 150) : null, 'ad_code' => isset($utm['content']) ? mb_substr($utm['content'], 0, 100) : null,
                         'customer_note' => mb_substr((string) ($w['customer_note'] ?? ''), 0, 500) ?: null,
@@ -162,13 +159,13 @@ class HistoryOrderImport
                         $line['order_id'] = $orderId;
                     }
                     DB::table('order_items')->insert($lines);
-                    $payoutId ??= DB::table('courier_payouts')->where('reference', 'PRE-CRM')->value('id')
-                        ?? DB::table('courier_payouts')->insertGetId(['courier' => 'steadfast', 'paid_on' => $now->toDateString(), 'reference' => 'PRE-CRM', 'file_name' => self::NOTE, 'created_at' => $now, 'updated_at' => $now]);
-                    $collected = $end === 'returned' ? 0 : $cod;
+                    $open = $end === 'in_transit';
+                    $collected = $end === 'returned' || $open ? 0 : $cod;
+                    $payoutId = $open ? $payoutId : ($payoutId ?? $this->payout($now));
                     $shipmentId = DB::table('shipments')->insertGetId([
                         'order_id' => $orderId, 'courier' => 'steadfast', 'consignment_id' => $p['cn'], 'cod_amount' => $cod,
-                        'courier_status' => $end === 'returned' ? 'cancelled' : $end, 'collected_amount' => $collected, 'payout_id' => $payoutId, 'payout_collected' => $collected,
-                        'booked_at' => $booked, 'final_at' => $ended, 'is_active' => true,
+                        'courier_status' => $open ? 'pending' : ($end === 'returned' ? 'cancelled' : $end), 'collected_amount' => $collected, 'payout_id' => $open ? null : $payoutId, 'payout_collected' => $open ? null : $collected,
+                        'booked_at' => $booked, 'final_at' => $open ? null : $ended, 'is_active' => true,
                         'raw_booking' => json_encode(['source' => self::NOTE, 'invoice' => $p['paid']['inv'] ?? null, 'payment' => $p['paid']['pay'] ?? null]), 'created_at' => $booked, 'updated_at' => $ended,
                     ]);
                     DB::table('orders')->where('id', $orderId)->update(['active_shipment_id' => $shipmentId]);
@@ -176,7 +173,7 @@ class HistoryOrderImport
                     $steps = [[null, 'new', $made], ['new', 'confirmed', $made], ['confirmed', 'handed_over', $booked], ['handed_over', $end, $ended]];
                     DB::table('order_events')->insert(array_map(fn ($s) => ['order_id' => $orderId, 'from_status_id' => $s[0] ? $status[$s[0]] : null, 'to_status_id' => $status[$s[1]],
                         'source' => 'system', 'user_id' => null, 'created_at' => $s[2]], $steps));
-                    if ($end !== 'returned') {
+                    if (! in_array($end, ['returned', 'in_transit'], true)) {
                         $boughtBefore[$customerId] = true;
                     }
                     $touched[$customerId] = true;
@@ -194,9 +191,9 @@ class HistoryOrderImport
             $live[$o->ship_phone][] = strtotime($o->created_at);
         }
         foreach ($parcels as $p) {
-            $end = self::FINAL[$p['paid']['s'] ?? $p['status']] ?? null;
+            $end = self::FINAL[$p['paid']['s'] ?? $p['status']] ?? 'in_transit';
             $phone = Phone::normalize($p['phones'][0] ?? ($p['paid']['phone'] ?? ''));
-            if (! empty($p['used']) || isset($cnsHere[$p['cn']]) || ! $end || ! $phone) {
+            if (! empty($p['used']) || isset($cnsHere[$p['cn']]) || ! $phone) {
                 continue;
             }
             foreach ($p['phones'] as $ph) {
@@ -233,19 +230,19 @@ class HistoryOrderImport
                 $orderId = DB::table('orders')->insertGetId([
                     'order_no' => 'S'.$p['cn'], 'channel' => 'chat', 'customer_id' => $customerId, 'status_id' => $status[$end],
                     'ship_name' => mb_substr($name, 0, 150), 'ship_phone' => $phone, 'ship_address' => mb_substr((string) ($p['address'] ?: '-'), 0, 500),
-                    'subtotal' => $p['amount'], 'grand_total' => $p['amount'], 'cod_amount' => $cod, 'payment_status' => $end === 'returned' ? 'unpaid' : 'cod_collected',
+                    'subtotal' => $p['amount'], 'grand_total' => $p['amount'], 'cod_amount' => $cod, 'payment_status' => in_array($end, ['returned', 'in_transit'], true) ? 'unpaid' : 'cod_collected',
                     'verified_at' => $booked, 'confirmed_at' => $booked, 'return_received_at' => $end === 'returned' ? $ended : null,
                     'imported_at' => $now, 'created_at' => $booked, 'updated_at' => $ended,
                 ]);
                 DB::table('order_items')->insert(['order_id' => $orderId, 'variant_id' => $v->id, 'name_snapshot' => mb_substr(trim((string) ($p['paid']['items'] ?? '')) ?: 'Items not recorded', 0, 255),
                     'sku_snapshot' => $v->sku, 'unit' => 'pcs', 'qty' => 1, 'unit_price' => $p['amount'], 'line_discount' => 0, 'line_total' => $p['amount'], 'weight_g' => 0]);
-                $payoutId ??= DB::table('courier_payouts')->where('reference', 'PRE-CRM')->value('id')
-                    ?? DB::table('courier_payouts')->insertGetId(['courier' => 'steadfast', 'paid_on' => $now->toDateString(), 'reference' => 'PRE-CRM', 'file_name' => self::NOTE, 'created_at' => $now, 'updated_at' => $now]);
-                $collected = $end === 'returned' ? 0 : $cod;
+                $open = $end === 'in_transit';
+                $collected = $end === 'returned' || $open ? 0 : $cod;
+                $payoutId = $open ? $payoutId : ($payoutId ?? $this->payout($now));
                 $shipmentId = DB::table('shipments')->insertGetId([
                     'order_id' => $orderId, 'courier' => 'steadfast', 'consignment_id' => $p['cn'], 'cod_amount' => $cod,
-                    'courier_status' => $end === 'returned' ? 'cancelled' : $end, 'collected_amount' => $collected, 'payout_id' => $payoutId, 'payout_collected' => $collected,
-                    'booked_at' => $booked, 'final_at' => $ended, 'is_active' => true,
+                    'courier_status' => $open ? 'pending' : ($end === 'returned' ? 'cancelled' : $end), 'collected_amount' => $collected, 'payout_id' => $open ? null : $payoutId, 'payout_collected' => $open ? null : $collected,
+                    'booked_at' => $booked, 'final_at' => $open ? null : $ended, 'is_active' => true,
                     'raw_booking' => json_encode(['source' => self::NOTE, 'invoice' => $p['paid']['inv'] ?? null, 'payment' => $p['paid']['pay'] ?? null]), 'created_at' => $booked, 'updated_at' => $ended,
                 ]);
                 DB::table('orders')->where('id', $orderId)->update(['active_shipment_id' => $shipmentId]);
@@ -272,6 +269,13 @@ class HistoryOrderImport
         }
 
         return $out;
+    }
+
+    /** The one payout that says: paid before T5 CRM (so what the courier owes is not counted twice). */
+    private function payout(Carbon $now): int
+    {
+        return (int) (DB::table('courier_payouts')->where('reference', 'PRE-CRM')->value('id')
+            ?? DB::table('courier_payouts')->insertGetId(['courier' => 'steadfast', 'paid_on' => $now->toDateString(), 'reference' => 'PRE-CRM', 'file_name' => self::NOTE, 'created_at' => $now, 'updated_at' => $now]));
     }
 
     /** The one stand-in item for a product the catalog no longer has (the line keeps the product's own name). */

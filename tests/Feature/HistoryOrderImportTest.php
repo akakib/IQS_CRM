@@ -36,7 +36,7 @@ class HistoryOrderImportTest extends TestCase
             $woo(501, '01811000001', 1080, '2026-08-01T10:00:00', [['name' => 'Dates 500g', 'product_id' => 900, 'variation_id' => 0, 'quantity' => 2, 'sku' => '', 'total' => '1000']]),
             $woo(502, '01811000002', 700, '2026-08-02T10:00:00', [['name' => 'Gone product', 'product_id' => 77, 'variation_id' => 0, 'quantity' => 1, 'sku' => '', 'total' => '620']]),
             $woo(503, '01811000003', 500, '2026-08-03T10:00:00', []), // no parcel: stays out
-            $woo(504, '01811000004', 900, '2026-08-04T10:00:00', []), // its parcel is still on the way: stays out
+            $woo(504, '01811000004', 900, '2026-08-04T10:00:00', []), // its parcel is still on the way: comes in as With the courier
         ]));
         file_put_contents($dir.'/parcels.json', json_encode([
             ['cn' => '9001', 'phones' => ['01811000001'], 'booked_at' => '2026-08-01 13:00:00', 'amount' => 1080, 'status' => 'delivered', 'address' => 'x', 'paid' => ['s' => 'delivered', 'at' => '2026-08-03T06:00:00.000000Z', 'cod' => 1080, 'inv' => 'B1', 'pay' => 'SFC-1']],
@@ -51,10 +51,17 @@ class HistoryOrderImportTest extends TestCase
         $notes = DB::table('app_notifications')->count();
         $stock = DB::table('stock_movements')->count();
 
-        $this->assertSame(2, app(HistoryOrderImport::class)->run($dir, true)['imported']); // counting only: nothing written
+        $this->assertSame(3, app(HistoryOrderImport::class)->run($dir, true)['imported']); // counting only: nothing written
         $this->assertSame(1, DB::table('orders')->count());
         $r = app(HistoryOrderImport::class)->run($dir);
-        $this->assertSame([4, 2, 1, 1, 1, 1, 1], [$r['read'], $r['imported'], $r['delivered'], $r['returned'], $r['no_parcel'], $r['parcel_not_finished'], $r['chat_orders']]);
+        $this->assertSame([4, 3, 1, 1, 1, 1, 1], [$r['read'], $r['imported'], $r['delivered'], $r['returned'], $r['no_parcel'], $r['in_transit'], $r['chat_orders']]);
+        // Still on the way: With the courier, its parcel open, in no payout, so the next word from Steadfast moves it like any parcel.
+        $d = DB::table('orders')->where('external_ref', '504')->first();
+        $open = DB::table('shipments')->where('order_id', $d->id)->first();
+        $this->assertSame([\App\Models\OrderStatus::idFor('in_transit'), 'pending', null, null, 1], [(int) $d->status_id, $open->courier_status, $open->final_at, $open->payout_id, (int) $open->is_active]);
+        $this->assertNotNull($d->imported_at);
+        app(\App\Services\Courier\CourierUpdateProcessor::class)->apply(new \App\Services\Courier\Data\CourierUpdate('delivery_status', '9004', $d->order_no, 'delivered', raw: ['cod_amount' => 900]), null);
+        $this->assertSame(\App\Models\OrderStatus::idFor('delivered'), (int) DB::table('orders')->where('id', $d->id)->value('status_id'));
         $this->assertSame(1, $r['parcel_of_an_order_here']);
         $c = DB::table('orders')->where('order_no', 'S9005')->first();
         $this->assertSame(['chat', 'Chat Buyer', '2026-08-05 13:00:00', \App\Models\OrderStatus::idFor('delivered'), null], [$c->channel, $c->ship_name, $c->created_at, (int) $c->status_id, $c->moderator_id]);
@@ -86,7 +93,7 @@ class HistoryOrderImportTest extends TestCase
         // Again: nothing twice.
         $again = app(HistoryOrderImport::class)->run($dir);
         $this->assertSame([0, 0], [$again['imported'], $again['chat_orders']]);
-        $this->assertSame(4, DB::table('orders')->count());
+        $this->assertSame(5, DB::table('orders')->count());
         // The next live order takes the next IQ number, as if the old ones had no number.
         $next = app(OrderService::class)->create(['channel' => 'messenger', 'phone' => '01712000002', 'name' => 'Live 2', 'address_line' => 'R', 'items' => [['variant_id' => $dates->id, 'qty' => 1]]], null);
         $this->assertSame((int) substr($live->order_no, 2) + 1, (int) substr($next->order_no, 2));

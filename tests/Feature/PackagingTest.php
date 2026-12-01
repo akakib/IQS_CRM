@@ -293,6 +293,52 @@ class PackagingTest extends TestCase
         $this->get(route('packaging.print-station'))->assertSee('Reprint one label');
     }
 
+    /** Corner cases (owner 2026-12-01): one parcel's label out of a batch, never the whole batch by mistake. */
+    public function test_corner_cases_of_reprinting_one_label_of_a_batch(): void
+    {
+        $a = $this->booked('01811111111', [['variant_id' => $this->dates->id, 'qty' => 1]]);
+        $b = $this->booked('01822222222', [['variant_id' => $this->nuts->id, 'qty' => 1]]);
+        $c = $this->booked('01833333333', [['variant_id' => $this->dates->id, 'qty' => 1]]);
+        $this->actingAs($this->packer);
+        $r = $this->postJson(route('packaging.station-batch'))->assertOk()->assertJsonPath('ok', true)->json();
+        $this->assertCount(3, $r['stickers']);
+
+        // The batch opened again lists each parcel with what tells it apart: label no, name, order no. Never the phone.
+        $again = $this->postJson(route('packaging.station-batch'), ['batch' => $r['id']])->assertOk()->json();
+        $this->assertSame([$a->order_no, $b->order_no, $c->order_no], collect($again['stickers'])->pluck('order_no')->sort()->values()->all());
+        foreach ($again['stickers'] as $s) {
+            $this->assertNotSame('', $s['barcode']);
+            $this->assertSame('Karim', $s['name']);
+            $this->assertArrayHasKey('cn', $s);
+            $this->assertNotSame('', $s['bars']);
+        }
+        $this->assertStringNotContainsString('018', json_encode($again['stickers']));
+        // Opening a batch to look does not print or mark anything.
+        $this->assertSame(0, DB::table('shipment_labels')->whereNotNull('printed_at')->count());
+
+        // One label by its order no, its label no, small letters, spaces: that parcel only, with the same label no as before.
+        foreach ([$b->order_no, strtolower($b->order_no), ' '.substr($b->order_no, 0, 3).' '.substr($b->order_no, 3).' ', $this->label($b)] as $code) {
+            $one = $this->postJson(route('packaging.station-label'), ['code' => $code])->assertJsonPath('ok', true)->json('sticker');
+            $this->assertSame([$b->order_no, $this->label($b)], [$one['order_no'], $one['barcode']]);
+        }
+        // Last digits: the one order that ends so. Digits that are the end of two orders: the page offers both to pick from, and gives no label by itself.
+        $this->postJson(route('packaging.station-label'), ['code' => substr($c->order_no, -2)])->assertJsonPath('sticker.order_no', $c->order_no);
+        DB::table('orders')->where('id', $c->id)->update(['order_no' => 'IQ2'.substr($b->order_no, -4)]); // now two orders end with the same four digits
+        $shared = $this->postJson(route('packaging.station-label'), ['code' => substr($b->order_no, -4)])->assertJsonPath('ok', false)->assertJsonMissingPath('sticker')->json();
+        $this->assertEqualsCanonicalizing([$b->order_no, 'IQ2'.substr($b->order_no, -4)], $shared['choices']);
+        // Digits that end no order.
+        $this->postJson(route('packaging.station-label'), ['code' => '7777'])->assertJsonPath('ok', false)->assertJsonMissingPath('choices');
+        // Nothing typed, rubbish, an order that was never in a batch: a clear no.
+        $never = app(OrderService::class)->create(['channel' => 'messenger', 'phone' => '01899999999', 'name' => 'New', 'address_line' => 'R', 'items' => [['variant_id' => $this->dates->id, 'qty' => 1]]], $this->desk);
+        foreach (['', '   ', '!!!', 'IQ99999', $never->order_no] as $code) {
+            $this->postJson(route('packaging.station-label'), ['code' => $code])->assertJsonPath('ok', false)->assertJsonMissingPath('sticker');
+        }
+        // The page itself: the button that opens a batch's parcels, and a label button for each.
+        $this->get(route('packaging.print-station'))->assertOk()->assertSee('One label')->assertSee('Each button prints that one parcel only.');
+        // Someone with no packaging work cannot ask for labels.
+        $this->actingAs(User::factory()->create())->postJson(route('packaging.station-label'), ['code' => $b->order_no])->assertForbidden();
+    }
+
     public function test_a_packers_bottom_bar_is_packaging_and_handover_only(): void
     {
         $bar = fn ($html) => \Illuminate\Support\Str::between($html, 'app-bottom-nav', '</nav>');
@@ -1040,6 +1086,123 @@ class PackagingTest extends TestCase
         $this->assertDatabaseHas('return_items', ['order_id' => $b->id, 'condition' => 'good']);
         $this->post('/returns/receive-many', ['ids' => [$a->id]])->assertSessionHas('error'); // not twice
         $this->assertSame($before + 3, $this->dates->fresh()->stock_qty);
+    }
+
+    /** Corner cases (owner 2026-12-01): every way a returned parcel may be asked for, and what must be refused. */
+    public function test_corner_cases_of_finding_a_returned_parcel(): void
+    {
+        $a = $this->booked('01811111111', [['variant_id' => $this->dates->id, 'qty' => 2]]);
+        $d = $this->booked('01844444444', [['variant_id' => $this->dates->id, 'qty' => 1]]); // on its way: not a return
+        $this->actingAs($this->packer);
+        $this->packIt($a);
+        $this->returned($a);
+        DB::table('shipments')->where('id', $a->fresh()->active_shipment_id)->update(['consignment_id' => '322867116']);
+        // The parcel was booked once before under another CN (a replaced booking): the old number still leads to it.
+        DB::table('shipments')->insert(['order_id' => $a->id, 'courier' => 'steadfast', 'consignment_id' => '300000001', 'cod_amount' => 0, 'is_active' => false, 'created_at' => now(), 'updated_at' => now()]);
+        $find = fn (string $code) => $this->postJson('/returns/find', ['code' => $code]);
+
+        foreach (['322867116', ' 322 867 116 ', 'CN322867116', 'cn: 322867116', 'CN#322867116', '001-0148-001-00322867116', '003-0210-001-00322867116', '300000001',
+            $a->order_no, strtolower($a->order_no), $this->label($a), $a->order_no.'-9'] as $code) {
+            $this->assertTrue($find($code)->json('ok'), 'not found by: ['.$code.']');
+            $find($code)->assertJson(['ok' => true, 'order' => ['order_no' => $a->order_no]]);
+        }
+        // Nothing, rubbish, a number too short to be a CN in sticker shape, a sticker of a parcel that is not ours.
+        foreach (['', '   ', 'CN', '12-34-56-789', '001-0148-001-00999999999', 'https://steadfast.com.bd/t/'] as $code) {
+            $find($code)->assertJson(['ok' => false, 'level' => 'red']);
+        }
+        // A parcel that is not a return is never taken in; one taken in already says so.
+        $find($d->order_no)->assertJson(['ok' => false, 'level' => 'red'])->assertJsonMissingPath('order');
+        $items = DB::table('order_items')->where('order_id', $a->id)->pluck('id');
+        $this->postJson("/returns/{$a->id}", ['items' => [$items[0] => 'good']])->assertOk();
+        $find('001-0148-001-00322867116')->assertJson(['ok' => false, 'level' => 'orange']);
+        // Someone who only looks (no packaging work) cannot find or take in.
+        $viewer = User::factory()->create(['name' => 'Viewer']);
+        $this->actingAs($viewer)->postJson('/returns/find', ['code' => '322867116'])->assertForbidden();
+        $this->post('/returns/receive-many', ['ids' => [$a->id]])->assertForbidden();
+    }
+
+    public function test_corner_cases_of_a_partly_delivered_return_kept_is_sold_good_goes_back_damaged_is_a_loss(): void
+    {
+        $this->actingAs($this->desk)->postJson('/products/stock/'.$this->dates->id, ['qty' => 10]); // dates are counted; nuts are not
+        $c = $this->booked('01833333333', [['variant_id' => $this->dates->id, 'qty' => 3], ['variant_id' => $this->nuts->id, 'qty' => 2]]);
+        $this->actingAs($this->packer);
+        $this->packIt($c);
+        $this->assertSame(7.0, $this->dates->fresh()->stock_qty);
+        DB::table('orders')->where('id', $c->id)->update(['status_id' => OrderStatus::idFor('partial_delivered')]);
+        $i = DB::table('order_items')->where('order_id', $c->id)->pluck('id', 'variant_id');
+        $send = fn (array $items) => $this->postJson("/returns/{$c->id}", ['items' => $items]);
+
+        // Refused: a line left out, numbers that do not add up (too few, too many), a minus, a word that is no state.
+        $send([$i[$this->dates->id] => ['kept' => 1, 'good' => 2]])->assertStatus(422);
+        $send([$i[$this->dates->id] => ['kept' => 1, 'good' => 1], $i[$this->nuts->id] => 'kept'])->assertStatus(422);
+        $send([$i[$this->dates->id] => ['kept' => 2, 'good' => 2], $i[$this->nuts->id] => 'kept'])->assertStatus(422);
+        $send([$i[$this->dates->id] => ['kept' => 4, 'good' => -1], $i[$this->nuts->id] => 'kept'])->assertStatus(422);
+        $send([$i[$this->dates->id] => 'lost', $i[$this->nuts->id] => 'kept'])->assertStatus(422);
+        $this->assertNull($c->fresh()->return_received_at);
+        $this->assertSame(7.0, $this->dates->fresh()->stock_qty);
+
+        // 3 dates: the customer kept 1, 1 came back good, 1 came back damaged (a part of a pack counts: 0.5 + 0.5). Both nuts kept.
+        $notes = DB::table('app_notifications')->where('title', 'like', 'Return %')->count();
+        $send([$i[$this->dates->id] => ['kept' => 1, 'good' => 1, 'damaged' => 0.5, 'missing' => 0.5], $i[$this->nuts->id] => 'kept'])
+            ->assertOk()->assertJson(['ok' => true, 'message' => $c->order_no.' received: 1 good, 0.5 damaged, 0.5 not in the parcel. 3 kept by the customer.']);
+        $this->assertSame(8.0, $this->dates->fresh()->stock_qty);                 // only the good one is back on the shelf
+        $this->assertNull($this->nuts->fresh()->stock_qty);                       // not counted: nothing moves
+        $this->assertSame(1, DB::table('stock_movements')->where('order_id', $c->id)->where('reason', 'return_good')->count());
+        $this->assertSame(3.0, (float) DB::table('return_items')->where('order_id', $c->id)->where('condition', 'kept')->sum('qty'));
+        $this->assertSame(1.0, (float) DB::table('return_items')->where('order_id', $c->id)->whereIn('condition', ['damaged', 'missing'])->sum('qty'));
+        $this->assertGreaterThan($notes, DB::table('app_notifications')->where('title', 'like', 'Return %')->count()); // the managers hear of the damage
+        // Once only.
+        $send([$i[$this->dates->id] => 'good', $i[$this->nuts->id] => 'good'])->assertStatus(422);
+        $this->assertSame(8.0, $this->dates->fresh()->stock_qty);
+        $this->get('/returns?tab=received')->assertSee($c->order_no)->assertSee('3 kept by the customer');
+
+        // A fully returned parcel: nothing can be "kept" (the customer took nothing).
+        $e = $this->booked('01855555555', [['variant_id' => $this->dates->id, 'qty' => 1]]);
+        $this->packIt($e);
+        $this->returned($e);
+        $this->postJson("/returns/{$e->id}", ['items' => [DB::table('order_items')->where('order_id', $e->id)->value('id') => 'kept']])->assertStatus(422);
+    }
+
+    public function test_corner_cases_of_receiving_many_returns_at_once(): void
+    {
+        $this->actingAs($this->desk)->postJson('/products/stock/'.$this->dates->id, ['qty' => 20]);
+        $make = fn (string $phone, array $items) => $this->booked($phone, $items);
+        $a = $make('01811111111', [['variant_id' => $this->dates->id, 'qty' => 2], ['variant_id' => $this->nuts->id, 'qty' => 1]]);
+        $b = $make('01822222222', [['variant_id' => $this->dates->id, 'qty' => 1.5]]);
+        $c = $make('01833333333', [['variant_id' => $this->dates->id, 'qty' => 1]]); // will be partly delivered
+        $d = $make('01844444444', [['variant_id' => $this->dates->id, 'qty' => 1]]); // delivered, not a return
+        $e = $make('01855555555', [['variant_id' => $this->dates->id, 'qty' => 1]]); // taken in before
+        $this->actingAs($this->packer);
+        foreach ([$a, $b, $c, $d, $e] as $o) {
+            $this->packIt($o);
+        }
+        $this->returned($a);
+        $this->returned($b);
+        $this->returned($e);
+        DB::table('orders')->where('id', $c->id)->update(['status_id' => OrderStatus::idFor('partial_delivered')]);
+        DB::table('orders')->where('id', $d->id)->update(['status_id' => OrderStatus::idFor('delivered')]);
+        $this->postJson("/returns/{$e->id}", ['items' => [DB::table('order_items')->where('order_id', $e->id)->value('id') => 'damaged']])->assertOk();
+        $before = $this->dates->fresh()->stock_qty;
+
+        // Nothing picked, too many picked, a word in place of a number: refused, nothing moves.
+        $this->post('/returns/receive-many', [])->assertSessionHasErrors('ids');
+        $this->post('/returns/receive-many', ['ids' => range(1, 101)])->assertSessionHasErrors('ids');
+        $this->post('/returns/receive-many', ['ids' => ['abc']])->assertSessionHasErrors('ids.0');
+        $this->assertSame($before, $this->dates->fresh()->stock_qty);
+
+        // Everything at once, with the same one twice and a number that is no order: only the two whole returns are taken in.
+        $this->post('/returns/receive-many', ['ids' => [$a->id, $a->id, $b->id, $c->id, $d->id, $e->id, 999999]])
+            ->assertSessionHas('success', '2 parcels received, every item good. 5 were left as they are.');
+        $this->assertSame($before + 3.5, $this->dates->fresh()->stock_qty);     // 2 + 1.5, a part of a pack too
+        $this->assertNull($this->nuts->fresh()->stock_qty);                      // not counted: nothing moves, and no error
+        $this->assertSame(2, DB::table('return_items')->where('order_id', $a->id)->where('condition', 'good')->count());
+        $this->assertNull($c->fresh()->return_received_at);                      // partly delivered: one by one
+        $this->assertNull($d->fresh()->return_received_at);                      // not a return
+        $this->assertSame(1, DB::table('return_items')->where('order_id', $e->id)->count()); // the damaged mark from before stays
+        $this->assertDatabaseHas('order_notes', ['order_id' => $b->id, 'body' => 'Return received at the shop by Packer: 1.5 good, 0 damaged, 0 not in the parcel.']);
+        // The list: the two are under Received, and only the partly delivered one is left to receive, with no tick box (nothing to pick).
+        $this->get('/returns')->assertSee($c->order_no)->assertDontSee($a->order_no)->assertDontSee('Receive picked, all good');
+        $this->get('/returns?tab=received')->assertSee($a->order_no)->assertSee($b->order_no);
     }
 
     public function test_a_returned_parcel_is_received_item_by_item_and_good_items_go_back_on_the_shelf(): void

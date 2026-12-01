@@ -104,22 +104,110 @@ class CourierWebhookTest extends TestCase
         $this->assertSame('ready_for_packaging', $this->key());
     }
 
-    public function test_a_parcel_steadfast_cannot_find_tells_the_managers_in_plain_words(): void
+    public function test_a_parcel_steadfast_cannot_find_is_asked_three_times_then_the_managers_are_told_in_plain_words(): void
     {
-        $this->hook(['notification_type' => 'delivery_status', 'consignment_id' => $this->cn, 'status' => 'unknown']);
         $text = 'The parcel was not found at Steadfast. Check whether it was a test order or a wrong entry.';
+        $unknown = fn (int $minute) => $this->courierSays('unknown');
+        $n = DB::table('app_notifications')->count();
+        // The first and second "unknown": nobody is told yet, the parcel is asked about again.
+        $unknown(1);
+        $unknown(2);
+        $this->assertSame(0, DB::table('delivery_issues')->where('order_id', $this->order->id)->count());
+        $this->assertSame($n, DB::table('app_notifications')->count());
+        $this->assertSame([2, 'unknown'], [(int) DB::table('shipments')->where('consignment_id', $this->cn)->value('unknown_checks'), DB::table('shipments')->where('consignment_id', $this->cn)->value('courier_status')]);
+        // The third in a row: the issue, the managers' notice and the order's history, all in plain words.
+        $unknown(3);
         $issue = DB::table('delivery_issues')->where('order_id', $this->order->id)->first();
         $this->assertSame($text, $issue->note);
         $this->assertDatabaseHas('app_notifications', ['title' => $this->order->order_no.': '.$text]);
         $this->assertDatabaseHas('order_notes', ['order_id' => $this->order->id, 'body' => $text]);
-        // Said again by the courier: no second issue, no second alarm.
+        // A fourth: no second issue, no second alarm.
         $n = DB::table('app_notifications')->count();
-        $this->hook(['notification_type' => 'delivery_status', 'consignment_id' => $this->cn, 'status' => 'unknown', 'updated_at' => now()->addMinute()->toDateTimeString()]);
+        $unknown(4);
         $this->assertSame(1, DB::table('delivery_issues')->where('order_id', $this->order->id)->count());
         $this->assertSame($n, DB::table('app_notifications')->count());
+    }
+
+    public function test_unknown_twice_then_a_real_answer_starts_the_count_again(): void
+    {
+        $say = fn (string $st, int $m) => $this->courierSays($st);
+        $say('unknown', 1);
+        $say('unknown', 2);
+        $say('in_review', 3); // found after all
+        $this->assertSame(0, (int) DB::table('shipments')->where('consignment_id', $this->cn)->value('unknown_checks'));
+        $say('unknown', 4);
+        $say('unknown', 5);
+        $this->assertSame(0, DB::table('delivery_issues')->where('order_id', $this->order->id)->count()); // two in a row only
+        $say('unknown', 6);
+        $this->assertSame(1, DB::table('delivery_issues')->where('order_id', $this->order->id)->count());
         // Another status keeps its own words.
-        $this->hook(['notification_type' => 'delivery_status', 'consignment_id' => $this->cn, 'status' => 'hold']);
+        $say('hold', 7);
         $this->assertDatabaseHas('delivery_issues', ['order_id' => $this->order->id, 'issue_type' => 'hold']);
+    }
+
+    /** One answer from the courier, saved and applied as the half-hourly check does (one message, applied once). */
+    private function courierSays(string $status): string
+    {
+        $id = DB::table('courier_events')->insertGetId(['courier' => 'fake', 'consignment_id' => $this->cn, 'notification_type' => 'resync', 'payload' => json_encode(['delivery_status' => $status]), 'created_at' => now()]);
+
+        return app(\App\Services\Courier\CourierUpdateProcessor::class)->apply(new \App\Services\Courier\Data\CourierUpdate('delivery_status', $this->cn, $this->order->order_no, $status), $id);
+    }
+
+    /** A courier that never answers (down, or this server blocked). */
+    private function silentCourier(int $answerFor = 0): void
+    {
+        $silent = new class($answerFor) extends \App\Services\Courier\FakeCourierDriver {
+            public function __construct(private int $answerFor) {}
+
+            public function statusByInvoice(string $invoice): ?\App\Services\Courier\Data\CourierUpdate
+            {
+                if ($this->answerFor-- > 0) {
+                    return parent::statusByInvoice($invoice);
+                }
+                throw new \RuntimeException('Steadfast status_by_cid failed: HTTP 500');
+            }
+        };
+        $manager = \Mockery::mock(\App\Services\Courier\CourierManager::class)->makePartial();
+        $manager->shouldReceive('driver')->andReturn($silent);
+        $manager->shouldReceive('resolvedName')->andReturn('fake');
+        $this->app->instance(\App\Services\Courier\CourierManager::class, $manager);
+    }
+
+    public function test_no_answer_three_checks_in_a_row_tells_the_managers_and_a_whole_outage_is_told_once(): void
+    {
+        $text = 'Steadfast did not answer about this parcel three times. Check it on the Steadfast panel.';
+        $this->silentCourier();
+        $this->artisan('courier:resync');
+        $this->artisan('courier:resync');
+        $this->assertSame(2, (int) DB::table('shipments')->where('consignment_id', $this->cn)->value('failed_checks'));
+        $this->assertSame(0, DB::table('delivery_issues')->where('order_id', $this->order->id)->count());
+        $this->artisan('courier:resync');
+        $this->assertDatabaseHas('delivery_issues', ['order_id' => $this->order->id, 'note' => $text]);
+        $this->assertDatabaseHas('app_notifications', ['title' => $this->order->order_no.': '.$text]);
+        // A fourth miss: not told again. Then it answers: the count starts again.
+        $n = DB::table('app_notifications')->count();
+        $this->artisan('courier:resync');
+        $this->assertSame($n, DB::table('app_notifications')->count());
+        $this->silentCourier(1);
+        $this->artisan('courier:resync');
+        $this->assertSame(0, (int) DB::table('shipments')->where('consignment_id', $this->cn)->value('failed_checks'));
+
+        // Many parcels and Steadfast answers for none: one "not answering" notice, not one per parcel, and once in six hours.
+        DB::table('delivery_issues')->delete();
+        DB::table('app_notifications')->delete();
+        $first = DB::table('shipments')->where('consignment_id', $this->cn)->first();
+        foreach (range(1, 6) as $k) {
+            $row = (array) $first;
+            unset($row['id']);
+            DB::table('shipments')->insert(['consignment_id' => 'X'.$k, 'failed_checks' => 0] + $row);
+        }
+        $this->silentCourier();
+        foreach (range(1, 4) as $run) {
+            $this->artisan('courier:resync');
+        }
+        $this->assertSame(1, DB::table('app_notifications')->where('title', 'Steadfast is not answering')->count() / max(1, DB::table('app_notifications')->where('title', 'Steadfast is not answering')->distinct()->count('user_id')));
+        $this->assertSame(0, DB::table('delivery_issues')->count()); // the parcels are not blamed for Steadfast being down
+        $this->assertSame(0, (int) DB::table('shipments')->max('failed_checks'));
     }
 
     public function test_cancelled_is_a_return_with_a_reason_to_set(): void

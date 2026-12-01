@@ -40,6 +40,9 @@ class CourierUpdateProcessor
         private NotificationService $notifications,
     ) {}
 
+    /** Answers in a row before the admins are told (owner 2026-12-01: ask three times). */
+    public const TIMES_BEFORE_TELLING = 3;
+
     /** @return string what happened (for logs and tests) */
     public function apply(CourierUpdate $u, ?int $eventId = null): string
     {
@@ -81,6 +84,9 @@ class CourierUpdateProcessor
             'courier_status' => $status,
             'delivery_charge' => $u->deliveryCharge,
             'updated_at' => now(),
+            // It answered, so the "no answer" count starts again; "unknown" in a row is counted, anything else resets it.
+            'failed_checks' => 0,
+            'unknown_checks' => $status === 'unknown' ? DB::raw('CASE WHEN unknown_checks < 255 THEN unknown_checks + 1 ELSE 255 END') : 0,
         ], fn ($v) => $v !== null));
 
         $target = self::MAP[$status] ?? null;
@@ -113,6 +119,12 @@ class CourierUpdateProcessor
             $this->mark($eventId, null);
 
             return 'no_change';
+        }
+        if ($target === null && $status === 'unknown' && (int) DB::table('shipments')->where('id', $shipment->id)->value('unknown_checks') < self::TIMES_BEFORE_TELLING) {
+            // Not yet: asked again at the next check; the admins hear of it after the third "unknown" in a row.
+            $this->mark($eventId, null);
+
+            return 'unknown_waiting';
         }
         if ($target === null) {
             // "unknown": the courier has no such parcel. Said plainly, with what to check (owner 2026-12-01).
@@ -218,6 +230,16 @@ class CourierUpdateProcessor
             $this->machine->transition($order, 'in_transit', null, 'webhook', null, __('The courier took back its last word (now :s).', ['s' => str_replace('_', ' ', $courierStatus)]));
             DB::table('shipments')->where('id', $shipment->id)->update(['final_at' => null, 'collected_amount' => null, 'updated_at' => now()]);
         });
+    }
+
+    /** The courier did not answer about this parcel three checks in a row: the admins are told (once, while open). */
+    public function courierSilent(int $shipmentId): void
+    {
+        $shipment = DB::table('shipments')->where('id', $shipmentId)->first();
+        $order = $shipment ? Order::find($shipment->order_id) : null;
+        if ($order) {
+            $this->openIssue($order, $shipment, 'other', __('Steadfast did not answer about this parcel three times. Check it on the Steadfast panel.'));
+        }
     }
 
     private function openIssue(Order $order, object $shipment, string $type, string $note): void

@@ -83,6 +83,8 @@ class HistoryOrderImportTest extends TestCase
         $b = DB::table('orders')->where('external_ref', '502')->first();
         $this->assertSame(\App\Models\OrderStatus::idFor('returned'), (int) $b->status_id);
         $this->assertNotNull($b->return_received_at); // not in Returns to receive
+        // Returns to receive counts what is still to be taken in (returned and partly delivered): none of the old ones.
+        $this->assertSame(0, DB::table('orders')->whereNotNull('imported_at')->whereIn('status_id', \App\Models\OrderStatus::idsFor(\App\Services\Packaging\ReturnService::STATES))->whereNull('return_received_at')->count());
         $this->assertSame('Gone product', DB::table('order_items')->where('order_id', $b->id)->value('name_snapshot'));
 
         // Nobody was told, no stock moved, and the old customer now counts as one who bought before.

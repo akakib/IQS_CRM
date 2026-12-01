@@ -152,7 +152,7 @@ class HistoryOrderImport
                         'utm' => $utm ? json_encode($utm) : null, 'ad_source' => Order::sourceFromUtm($utm ?: null, isset($boughtBefore[$customerId])),
                         'source_campaign' => isset($utm['campaign']) ? mb_substr($utm['campaign'], 0, 150) : null, 'ad_code' => isset($utm['content']) ? mb_substr($utm['content'], 0, 100) : null,
                         'customer_note' => mb_substr((string) ($w['customer_note'] ?? ''), 0, 500) ?: null,
-                        'verified_at' => $made, 'confirmed_at' => $made, 'return_received_at' => $end === 'returned' ? $ended : null,
+                        'verified_at' => $made, 'confirmed_at' => $made, 'return_received_at' => in_array($end, ['returned', 'partial_delivered'], true) ? $ended : null,
                         'imported_at' => $now, 'created_at' => $made, 'updated_at' => $ended,
                     ]);
                     foreach ($lines as &$line) {
@@ -231,7 +231,7 @@ class HistoryOrderImport
                     'order_no' => 'S'.$p['cn'], 'channel' => 'chat', 'customer_id' => $customerId, 'status_id' => $status[$end],
                     'ship_name' => mb_substr($name, 0, 150), 'ship_phone' => $phone, 'ship_address' => mb_substr((string) ($p['address'] ?: '-'), 0, 500),
                     'subtotal' => $p['amount'], 'grand_total' => $p['amount'], 'cod_amount' => $cod, 'payment_status' => in_array($end, ['returned', 'in_transit'], true) ? 'unpaid' : 'cod_collected',
-                    'verified_at' => $booked, 'confirmed_at' => $booked, 'return_received_at' => $end === 'returned' ? $ended : null,
+                    'verified_at' => $booked, 'confirmed_at' => $booked, 'return_received_at' => in_array($end, ['returned', 'partial_delivered'], true) ? $ended : null,
                     'imported_at' => $now, 'created_at' => $booked, 'updated_at' => $ended,
                 ]);
                 DB::table('order_items')->insert(['order_id' => $orderId, 'variant_id' => $v->id, 'name_snapshot' => mb_substr(trim((string) ($p['paid']['items'] ?? '')) ?: 'Items not recorded', 0, 255),

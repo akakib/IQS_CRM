@@ -24,6 +24,10 @@ class ProductRequest extends FormRequest
             'category_id' => ['nullable', Rule::exists('categories', 'id')->whereNull('deleted_at')],
             'status' => ['required', Rule::in(['active', 'draft', 'archived'])],
             'base_unit' => ['required', Rule::in(['pcs', 'g'])],
+            // What one box, bag, carton... of this product holds (for a custom size on an order). Empty rows are dropped.
+            'packs' => ['nullable', 'array'],
+            'packs.*.qty' => ['nullable', 'numeric', 'gt:0', 'max:1000000'],
+            'packs.*.of' => ['nullable', Rule::in(\App\Support\Units::PACK_OF)],
             'short_description' => ['nullable', 'string', 'max:5000'],
             'description' => ['nullable', 'string', 'max:100000'],
             'seo_title' => ['nullable', 'string', 'max:255'],

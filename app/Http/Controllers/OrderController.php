@@ -143,6 +143,13 @@ class OrderController extends Controller
             'items.*.variant_id' => ['required', 'integer'],
             'items.*.qty' => ['required', 'numeric', 'gt:0', 'max:100000'],
             'items.*.line_discount' => ['nullable', 'numeric', 'min:0'],
+            // A custom size on a line: another amount than the listed one, with its price typed (OrderService::customItem).
+            'items.*.custom' => ['nullable', 'boolean'],
+            'items.*.custom_qty' => ['nullable', 'numeric', 'gt:0', 'max:100000'],
+            'items.*.custom_unit' => ['nullable', Rule::in(array_keys(\App\Support\Units::CUSTOM))],
+            'items.*.custom_price' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
+            'items.*.pack_qty' => ['nullable', 'numeric', 'gt:0', 'max:1000000'],
+            'items.*.pack_of' => ['nullable', Rule::in(\App\Support\Units::PACK_OF)],
             'order_discount' => ['nullable', 'numeric', 'min:0'],
             'customer_note' => ['nullable', 'string', 'max:500'],
             'advance.method_id' => ['nullable', 'integer'],
@@ -478,10 +485,23 @@ class OrderController extends Controller
         $images = DB::table('product_variants as v')->join('products as p', 'p.id', '=', 'v.product_id')
             ->whereIn('v.id', $sold->keys()->merge(collect($typed ?? [])->pluck('variant_id'))->map(fn ($id) => (int) $id)->filter()->unique()->all())
             ->pluck('p.image_url', 'v.id');
+        // What a custom size needs to know about each item: its size, its product's packs and today's listed price.
+        $ids = $sold->keys()->merge(collect($typed ?? [])->pluck('variant_id'))->map(fn ($id) => (int) $id)->filter()->unique()->all();
+        $listId = DB::table('price_lists')->where('system_key', 'online')->value('id');
+        $about = DB::table('product_variants as v')->join('products as p', 'p.id', '=', 'v.product_id')
+            ->leftJoin('variant_prices as vp', fn ($j) => $j->on('vp.variant_id', '=', 'v.id')->where('vp.price_list_id', $listId))
+            ->whereIn('v.id', $ids)->get(['v.id', 'v.size_qty', 'v.size_unit', 'p.packs', 'vp.regular_price', 'vp.sale_price', 'vp.sale_starts_at', 'vp.sale_ends_at'])->keyBy('id');
+        $custom = function (int $id) use ($about) {
+            $a = $about[$id] ?? null;
+
+            return ['size_qty' => $a?->size_qty !== null ? (float) $a->size_qty : null, 'size_unit' => $a?->size_unit, 'packs' => (object) (json_decode((string) ($a?->packs ?? ''), true) ?: []),
+                'list' => $a && $a->regular_price !== null ? (float) (new \App\Models\VariantPrice((array) $a))->effective() : null];
+        };
         $line = fn ($i) => [
             'variant_id' => $i->variant_id, 'label' => $i->name_snapshot, 'image' => $images[$i->variant_id] ?? null, 'sub' => $i->sku_snapshot, 'price' => (float) $i->unit_price,
-            'unit' => $i->unit, 'weight_g' => (int) ($i->variant?->weight_g ?? 0), 'qty' => (float) $i->qty, 'line_discount' => (float) $i->line_discount,
-        ];
+            'unit' => $i->unit, 'weight_g' => (int) ($i->variant?->weight_g ?? 0), 'qty' => (float) $i->qty, 'line_discount' => $i->custom_unit ? 0.0 : (float) $i->line_discount,
+            'custom' => (bool) $i->custom_unit, 'custom_qty' => $i->custom_unit ? (float) $i->custom_qty : '', 'custom_unit' => $i->custom_unit, 'custom_price' => $i->custom_unit ? (float) $i->line_total : '',
+        ] + $custom((int) $i->variant_id);
         if (! is_array($typed) || $typed === []) {
             return $order->items->map($line)->values();
         }
@@ -494,7 +514,7 @@ class OrderController extends Controller
             ->get(['v.id', 'v.sku', 'v.name as variant', 'v.unit', 'v.weight_g', 'p.name as product', 'vp.regular_price', 'vp.sale_price', 'vp.sale_starts_at', 'vp.sale_ends_at'])
             ->keyBy('id');
 
-        return collect($typed)->map(function ($t) use ($sold, $variants, $line, $images) {
+        return collect($typed)->map(function ($t) use ($sold, $variants, $line, $images, $custom) {
             $id = (int) ($t['variant_id'] ?? 0);
             if (isset($sold[$id])) {
                 $row = $line($sold[$id]);
@@ -503,12 +523,16 @@ class OrderController extends Controller
                     'variant_id' => $id, 'label' => $v->product.' · '.$v->variant, 'image' => $images[$id] ?? null, 'sub' => $v->sku,
                     'price' => $v->regular_price === null ? 0.0 : (float) (new \App\Models\VariantPrice((array) $v))->effective(),
                     'unit' => $v->unit, 'weight_g' => (int) $v->weight_g, 'qty' => 1.0, 'line_discount' => 0.0,
-                ];
+                ] + $custom($id);
             } else {
                 return null;
             }
 
-            return ['qty' => (float) ($t['qty'] ?? $row['qty']), 'line_discount' => (float) ($t['line_discount'] ?? 0)] + $row;
+            // The custom size as the person left it (ticked or not, amount, unit, price, what a pack holds).
+            $typedCustom = ['custom' => ! empty($t['custom']), 'custom_qty' => $t['custom_qty'] ?? '', 'custom_unit' => $t['custom_unit'] ?? null, 'custom_price' => $t['custom_price'] ?? '',
+                'pack_qty' => $t['pack_qty'] ?? '', 'pack_of' => $t['pack_of'] ?? null];
+
+            return ['qty' => (float) ($t['qty'] ?? $row['qty']), 'line_discount' => (float) ($t['line_discount'] ?? 0)] + $typedCustom + $row;
         })->filter()->values();
     }
 
@@ -525,6 +549,13 @@ class OrderController extends Controller
             'items.*.variant_id' => ['required', 'integer'],
             'items.*.qty' => ['required', 'numeric', 'gt:0'],
             'items.*.line_discount' => ['nullable', 'numeric', 'min:0'],
+            // A custom size on a line: another amount than the listed one, with its price typed (OrderService::customItem).
+            'items.*.custom' => ['nullable', 'boolean'],
+            'items.*.custom_qty' => ['nullable', 'numeric', 'gt:0', 'max:100000'],
+            'items.*.custom_unit' => ['nullable', Rule::in(array_keys(\App\Support\Units::CUSTOM))],
+            'items.*.custom_price' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
+            'items.*.pack_qty' => ['nullable', 'numeric', 'gt:0', 'max:1000000'],
+            'items.*.pack_of' => ['nullable', Rule::in(\App\Support\Units::PACK_OF)],
             'order_discount' => ['nullable', 'numeric', 'min:0'],
             'ship_name' => ['required', 'string', 'max:150'],
             'ship_phone' => ['required', 'string', 'max:20'],

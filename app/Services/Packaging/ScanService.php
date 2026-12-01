@@ -111,8 +111,9 @@ class ScanService
             'moderator' => $order->moderator_id ? DB::table('users')->where('id', $order->moderator_id)->value('name') : null,
             'items' => DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')->leftJoin('products as p', 'p.id', '=', 'v.product_id')
                 ->where('i.order_id', $order->id)->orderBy('v.shelf_code')->orderBy('i.id')
-                ->get(['i.id', 'i.name_snapshot as name', 'i.qty', 'i.unit', 'v.shelf_code as shelf', 'p.image_url'])
-                ->map(fn ($i) => ['id' => $i->id, 'name' => $i->name, 'qty' => \App\Support\Units::qty($i->qty, $i->unit), 'shelf' => $i->shelf, 'image' => $i->image_url])->all(),
+                ->get(['i.id', 'i.name_snapshot as name', 'i.qty', 'i.unit', 'i.custom_qty', 'i.custom_unit', 'v.shelf_code as shelf', 'p.image_url'])
+                // A custom size: the amount to measure out, not the count in the item's own unit.
+                ->map(fn ($i) => ['id' => $i->id, 'name' => $i->name, 'qty' => $i->custom_unit ? \App\Support\Units::customLabel($i->custom_qty, $i->custom_unit) : \App\Support\Units::qty($i->qty, $i->unit), 'shelf' => $i->shelf, 'image' => $i->image_url])->all(),
         ];
     }
 

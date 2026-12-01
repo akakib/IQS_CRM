@@ -143,13 +143,14 @@
                 if (!p || !p.sellable) return;
                 const existing = this.items.find(i => i.variant_id === p.value);
                 if (existing) existing.qty = Number(existing.qty) + 1;
-                else this.items.push({ variant_id: p.value, label: p.label, image: p.image || null, sub: p.sub, price: p.price || 0, unit: p.unit, weight_g: p.weight_g, qty: ({ g: 500, ml: 250 })[p.unit] || 1, line_discount: 0, preorder: p.availability === 'backorder' });
+                else this.items.push({ variant_id: p.value, label: p.label, image: p.image || null, sub: p.sub, price: p.price || 0, list: p.price || 0, unit: p.unit, weight_g: p.weight_g, size_qty: p.size_qty, size_unit: p.size_unit, packs: p.packs || {}, custom: false, qty: ({ g: 500, ml: 250 })[p.unit] || 1, line_discount: 0, preorder: p.availability === 'backorder' });
                 this.q = ''; this.results = []; this.$refs.search.focus(); this.recharge();
             },
-            lineTotal(i) { return Math.max(0, i.qty * i.price - (Number(i.line_discount) || 0)); },
-            weight() { const per = { g: 1, kg: 1000, ml: 1, l: 1000 }; return this.items.reduce((s, i) => s + (per[i.unit] ? Number(i.qty) * per[i.unit] : i.weight_g * i.qty), 0); },
-            subtotal() { return this.items.reduce((s, i) => s + i.qty * i.price, 0); },
-            discount() { return this.items.reduce((s, i) => s + (Number(i.line_discount) || 0), 0) + (Number(this.orderDiscount) || 0); },
+            {{-- A custom line: its typed price is the line, its weight comes from the custom amount, it has no line discount. --}}
+            lineTotal(i) { return i.custom ? IqsCustom.price(i) : Math.max(0, i.qty * i.price - (Number(i.line_discount) || 0)); },
+            weight() { const per = { g: 1, kg: 1000, ml: 1, l: 1000 }; return this.items.reduce((s, i) => s + (i.custom ? IqsCustom.weight(i) : (per[i.unit] ? Number(i.qty) * per[i.unit] : i.weight_g * i.qty)), 0); },
+            subtotal() { return this.items.reduce((s, i) => s + (i.custom ? IqsCustom.price(i) : i.qty * i.price), 0); },
+            discount() { return this.items.reduce((s, i) => s + (i.custom ? 0 : (Number(i.line_discount) || 0)), 0) + (Number(this.orderDiscount) || 0); },
             total() { return Math.max(0, this.subtotal() - this.discount()) + this.delivery; },
             recharge() {
                 clearTimeout(this.chargeTimer);
@@ -293,14 +294,15 @@
                                     <p class="text-xs" :class="it.preorder ? 'text-amber-700' : 'text-gray-400'" x-text="it.preorder ? @js(__('Pre-order: order will wait on Hold')) : it.sub"></p>
                                     </div>
                                 </div>
-                                <label class="col-span-4 text-xs text-gray-500 md:col-span-2"><span x-text="({ g: @js(__('Grams')), kg: @js(__('KG')), ml: @js(__('ML')), l: @js(__('Litres')), packet: @js(__('Packets')), box: @js(__('Boxes')) })[it.unit] || @js(__('Qty'))"></span>
+                                <label x-show="!it.custom" class="col-span-4 text-xs text-gray-500 md:col-span-2"><span x-text="({ g: @js(__('Grams')), kg: @js(__('KG')), ml: @js(__('ML')), l: @js(__('Litres')), packet: @js(__('Packets')), box: @js(__('Boxes')) })[it.unit] || @js(__('Qty'))"></span>
                                     <input type="number" step="any" min="0.001" :name="`items[${i}][qty]`" x-model.number="it.qty" @input="recharge()" class="{{ $input }} mt-0.5 px-2 py-1">
                                 </label>
-                                <label class="col-span-4 text-xs text-gray-500 md:col-span-2">{{ __('Discount') }}
+                                <label x-show="!it.custom" class="col-span-4 text-xs text-gray-500 md:col-span-2">{{ __('Discount') }}
                                     <input type="number" step="0.01" min="0" :name="`items[${i}][line_discount]`" x-model.number="it.line_discount" @input="recharge()" class="{{ $input }} mt-0.5 px-2 py-1">
                                 </label>
                                 <p class="col-span-3 border border-transparent py-2 text-right leading-5 tabular-nums md:col-span-2" x-text="money(lineTotal(it))"></p>
                                 <button type="button" @click="items.splice(i, 1); recharge()" class="col-span-1 border border-transparent py-2 leading-5 text-gray-400 hover:text-red-600" aria-label="{{ __('Remove') }}">&times;</button>
+                                @include('orders._custom-row')
                             </div>
                         </template>
                     </div>
@@ -348,4 +350,5 @@
         </div>
     </form>
     <x-confirm-modal id="order-draft-clear-confirm" :verb="__('Clear')" :message="__('Everything typed in this order is removed.')" />
+    @include('orders._custom-size')
 </x-dynamic-component>

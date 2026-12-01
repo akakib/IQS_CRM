@@ -4,6 +4,10 @@
 @php
     // Under each name (owner 2026-11-30): the weight and how many, always, also when the name says the weight (a long name is cut).
     $pack = function ($i) {
+        // A custom size: the amount that was asked for, to be measured out (the name says it too).
+        if ($i->custom_unit ?? null) {
+            return \App\Support\Units::customLabel($i->custom_qty, $i->custom_unit).' ('.__('custom').')';
+        }
         $s = \App\Support\Units::itemSize((object) ['unit' => $i->unit, 'variant' => (object) ['size_qty' => $i->size_qty, 'size_unit' => $i->size_unit]]);
 
         // No weight set on the product: its size name as typed ("1 pis", "Large"), if it has one.

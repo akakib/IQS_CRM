@@ -106,6 +106,10 @@ class OrderService
             $order->forceFill(['order_no' => 'IQ'.(10000 + $order->id - DB::table('orders')->whereNotNull('imported_at')->where('id', '<', $order->id)->count())])->save();
             $order->items()->createMany($items);
             $this->snapshot($order, 1, $by?->id);
+            // A custom size and its price are someone's own call: the order's history says who.
+            foreach (array_filter($items, fn ($i) => ! empty($i['custom_unit'])) as $c) {
+                $this->note($order, 'system', __('Custom size by :n: :i, price :p.', ['n' => $by?->name ?? __('System'), 'i' => $c['name_snapshot'], 'p' => '৳'.number_format((float) $c['line_total'], 2)]), $by);
+            }
 
             DB::table('order_events')->insert([
                 'order_id' => $order->id, 'from_status_id' => null, 'to_status_id' => $order->status_id,
@@ -576,11 +580,11 @@ class OrderService
         }
 
         $onlineId = DB::table('price_lists')->where('system_key', 'online')->value('id');
-        $variants = ProductVariant::with(['product:id,name', 'prices' => fn ($q) => $q->where('price_list_id', $onlineId)])
+        $variants = ProductVariant::with(['product:id,name,packs', 'prices' => fn ($q) => $q->where('price_list_id', $onlineId)])
             ->whereIn('id', array_column($rows, 'variant_id'))->get()->keyBy('id');
         $mayOverride = $trustGivenPrice || $by?->can('orders.approve');
 
-        return array_map(function ($r) use ($variants, $mayOverride, $trustGivenPrice, $alreadyOnOrder) {
+        return array_map(function ($r) use ($variants, $mayOverride, $trustGivenPrice, $alreadyOnOrder, $by) {
             $v = $variants[$r['variant_id']] ?? throw ValidationException::withMessages(['items' => __('A product in this order no longer exists.')]);
             // A line already on the order may stay even if the item has since gone out of stock.
             if (! $trustGivenPrice && $v->availability_status === 'out_of_stock' && ! in_array($v->id, $alreadyOnOrder, true)) {
@@ -590,6 +594,9 @@ class OrderService
             $price = $mayOverride && isset($r['unit_price']) && $r['unit_price'] !== '' ? (float) $r['unit_price'] : $listPrice;
             $qty = round((float) $r['qty'], 3);
             $discount = round((float) ($r['line_discount'] ?? 0), 2);
+            if (! $trustGivenPrice && ! empty($r['custom'])) {
+                return $this->customItem($v, $r, $by);
+            }
 
             return [
                 'variant_id' => $v->id,
@@ -603,6 +610,55 @@ class OrderService
                 'weight_g' => \App\Support\Units::weight((float) $qty, $v->unit, $v->weight_g),
             ];
         }, $rows);
+    }
+
+    /**
+     * A line in another amount than the item's listed size (owner 2026-12-01), for any order and any product, by
+     * whoever makes or edits the order: they type the amount, its unit and the price of the line, and their name
+     * stays on it. The line's qty is kept in the item's own unit (3 kg of a 250 g item = 12), so stock, cost and
+     * the reports count it as they count any line; the name says what was asked for. A pack (box, bag...) whose
+     * content the product does not know yet is told here once and remembered on the product.
+     */
+    private function customItem(ProductVariant $v, array $r, ?User $by): array
+    {
+        $unit = (string) ($r['custom_unit'] ?? '');
+        $amount = (float) ($r['custom_qty'] ?? 0);
+        $total = round((float) ($r['custom_price'] ?? -1), 2);
+        if ($amount <= 0 || ! isset(\App\Support\Units::CUSTOM[$unit])) {
+            throw ValidationException::withMessages(['items' => __(':p: type the custom amount and pick its unit.', ['p' => $v->product->name])]);
+        }
+        if (! isset($r['custom_price']) || $r['custom_price'] === '' || $total < 0) {
+            throw ValidationException::withMessages(['items' => __(':p: type the price of the custom size.', ['p' => $v->product->name])]);
+        }
+        $packs = (array) ($v->product->packs ?? []);
+        if (in_array($unit, \App\Support\Units::PACKS, true) && (float) ($r['pack_qty'] ?? 0) > 0 && in_array($r['pack_of'] ?? null, \App\Support\Units::PACK_OF, true)) {
+            $packs[$unit] = ['qty' => round((float) $r['pack_qty'], 3), 'of' => $r['pack_of']];
+            if ($packs != (array) ($v->product->packs ?? [])) {
+                DB::table('products')->where('id', $v->product_id)->update(['packs' => json_encode($packs)]);
+                $v->product->packs = $packs;
+            }
+        }
+        try {
+            $qty = \App\Support\Units::customQty($amount, $unit, $v, $packs);
+        } catch (\InvalidArgumentException $e) {
+            throw ValidationException::withMessages(['items' => $v->product->name.': '.$e->getMessage()]);
+        }
+        // The price is of the whole line. A price per item cannot always say it to the paisa (1000 / 3), so it is
+        // rounded up and the few paisa over are taken off as the line's discount: the line total is what was typed.
+        $price = ceil(round($total / $qty, 6) * 100) / 100;
+
+        return [
+            'variant_id' => $v->id,
+            'name_snapshot' => mb_substr($v->product->name.($v->name !== 'Default' ? ' · '.$v->name : ''), 0, 200).' · '.\App\Support\Units::customLabel($amount, $unit).' ('.__('custom').')',
+            'sku_snapshot' => $v->sku,
+            'unit' => $v->unit,
+            'qty' => $qty,
+            'unit_price' => $price,
+            'line_discount' => round(max(0, $qty * $price - $total), 2),
+            'line_total' => $total,
+            'weight_g' => \App\Support\Units::weight($qty, $v->unit, $v->weight_g),
+            'custom_qty' => round($amount, 3), 'custom_unit' => $unit, 'custom_by' => $by?->id, 'custom_at' => now()->toDateTimeString(),
+        ];
     }
 
     /** Append-only full snapshot of the order as it is now. */

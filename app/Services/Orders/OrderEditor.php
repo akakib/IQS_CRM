@@ -218,7 +218,17 @@ class OrderEditor
         // Existing lines keep their sold price; new ones use the list price.
         $built = $this->orders->buildItems($rows, $by, false, $old->keys()->map(fn ($id) => (int) $id)->all());
         foreach ($built as &$item) {
-            if (isset($old[$item['variant_id']]) && ! $by->can('orders.approve')) {
+            $was = $old[$item['variant_id']] ?? null;
+            if (! empty($item['custom_unit'])) {
+                // A custom line carries the price its person typed. Left as it was: it stays the first person's.
+                if ($was && $was->custom_unit === $item['custom_unit'] && (float) $was->custom_qty === (float) $item['custom_qty'] && (float) $was->line_total === (float) $item['line_total']) {
+                    $item['custom_by'] = $was->custom_by;
+                    $item['custom_at'] = $was->custom_at?->toDateTimeString();
+                }
+
+                continue;
+            }
+            if ($was && ! $was->custom_unit && ! $by->can('orders.approve')) {
                 $item['unit_price'] = (float) $old[$item['variant_id']]->unit_price;
                 $item['line_total'] = round(max(0, $item['qty'] * $item['unit_price'] - $item['line_discount']), 2);
             }

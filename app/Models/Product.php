@@ -16,12 +16,12 @@ class Product extends Model
     protected $fillable = [
         'category_id', 'name', 'slug', 'short_description', 'description', 'seo_title', 'seo_description',
         'focus_keyword', 'base_unit', 'tracking_level', 'status', 'image_url', 'gallery', 'tags',
-        'created_by', 'updated_by',
+        'created_by', 'updated_by', 'packs',
     ];
 
     protected function casts(): array
     {
-        return ['gallery' => 'array', 'tracking_level' => 'integer'];
+        return ['gallery' => 'array', 'tracking_level' => 'integer', 'packs' => 'array'];
     }
 
     public function category(): BelongsTo

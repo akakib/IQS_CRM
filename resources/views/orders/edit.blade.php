@@ -29,11 +29,12 @@
             district: @js((string) old('ship_district', $order->ship_district ?? '')), soldDistrict: @js((string) ($order->ship_district ?? '')),
             get zoneChanged() { return this.zone !== this.soldZone },
             get placeChanged() { return this.zoneChanged || this.district !== this.soldDistrict },
-            subtotal() { return this.items.reduce((s, i) => s + Number(i.qty) * i.price, 0); },
-            lineDiscounts() { return this.items.reduce((s, i) => s + (Number(i.line_discount) || 0), 0); },
+            {{-- A custom line: its typed price is the line, its weight comes from the custom amount, it has no line discount. --}}
+            subtotal() { return this.items.reduce((s, i) => s + (i.custom ? IqsCustom.price(i) : Number(i.qty) * i.price), 0); },
+            lineDiscounts() { return this.items.reduce((s, i) => s + (i.custom ? 0 : (Number(i.line_discount) || 0)), 0); },
             discount() { return this.lineDiscounts() + (Number(this.orderDiscount) || 0); },
             total() { return Math.max(0, this.subtotal() - this.discount()) + this.delivery; },
-            weight() { const per = { g: 1, kg: 1000, ml: 1, l: 1000 }; return this.items.reduce((s, i) => s + (per[i.unit] ? Number(i.qty) * per[i.unit] : i.weight_g * i.qty), 0); },
+            weight() { const per = { g: 1, kg: 1000, ml: 1, l: 1000 }; return this.items.reduce((s, i) => s + (i.custom ? IqsCustom.weight(i) : (per[i.unit] ? Number(i.qty) * per[i.unit] : i.weight_g * i.qty)), 0); },
             {{-- A website order keeps the delivery charge it was sold with while its delivery area stays the same; otherwise (and for other channels) the delivery rules decide. --}}
             recharge() {
                 if (@js($order->channel === 'web') && !this.zoneChanged) { this.delivery = this.soldCharge; return }
@@ -56,7 +57,7 @@
                 if (!p || !p.sellable) return;
                 const e = this.items.find(i => i.variant_id === p.value);
                 if (e) e.qty = Number(e.qty) + 1;
-                else this.items.push({ variant_id: p.value, label: p.label, image: p.image || null, sub: String(p.sub || '').split(' · ')[0], price: p.price || 0, unit: p.unit, weight_g: p.weight_g, qty: ({ g: 500, ml: 250 })[p.unit] || 1, line_discount: 0 });
+                else this.items.push({ variant_id: p.value, label: p.label, image: p.image || null, sub: String(p.sub || '').split(' · ')[0], price: p.price || 0, list: p.price || 0, unit: p.unit, weight_g: p.weight_g, size_qty: p.size_qty, size_unit: p.size_unit, packs: p.packs || {}, custom: false, qty: ({ g: 500, ml: 250 })[p.unit] || 1, line_discount: 0 });
                 this.q = ''; this.results = []; this.searched = false;
             },
             money(n) { return '৳' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 }); },
@@ -89,13 +90,14 @@
                             <div class="grid grid-cols-12 items-end gap-2 rounded-lg border border-gray-100 p-2 text-sm">
                                 <input type="hidden" :name="`items[${i}][variant_id]`" :value="it.variant_id">
                                 <div class="col-span-12 flex items-center gap-2 self-center md:col-span-5"><x-product-thumb x-src="it.image" /><div class="min-w-0"><p class="font-medium text-gray-800" x-text="it.label"></p><p class="text-xs text-gray-400" x-text="it.sub + ' · ' + money(it.price)"></p></div></div>
-                                <label class="col-span-4 text-xs text-gray-500 md:col-span-2"><span x-text="({ g: @js(__('Grams')), kg: @js(__('KG')), ml: @js(__('ML')), l: @js(__('Litres')), packet: @js(__('Packets')), box: @js(__('Boxes')) })[it.unit] || @js(__('Qty'))"></span>
+                                <label x-show="!it.custom" class="col-span-4 text-xs text-gray-500 md:col-span-2"><span x-text="({ g: @js(__('Grams')), kg: @js(__('KG')), ml: @js(__('ML')), l: @js(__('Litres')), packet: @js(__('Packets')), box: @js(__('Boxes')) })[it.unit] || @js(__('Qty'))"></span>
                                     <input type="number" step="any" min="0.001" :name="`items[${i}][qty]`" x-model.number="it.qty" @input="recharge()" class="{{ $input }} mt-0.5 px-2 py-1"></label>
-                                <label class="col-span-4 text-xs text-gray-500 md:col-span-2">{{ __('Discount') }}
+                                <label x-show="!it.custom" class="col-span-4 text-xs text-gray-500 md:col-span-2">{{ __('Discount') }}
                                     <input type="number" step="0.01" min="0" :name="`items[${i}][line_discount]`" x-model.number="it.line_discount" class="{{ $input }} mt-0.5 px-2 py-1"></label>
-                                <p class="col-span-1 hidden border border-transparent py-2 text-right leading-5 tabular-nums md:block" x-text="money(Math.max(0, it.qty * it.price - (it.line_discount || 0)))"></p>
+                                <p class="col-span-1 hidden border border-transparent py-2 text-right leading-5 tabular-nums md:block" x-text="money(it.custom ? IqsCustom.price(it) : Math.max(0, it.qty * it.price - (it.line_discount || 0)))"></p>
                                 <button type="button" :disabled="items.length < 2" @click="items.splice(i, 1)"
                                     class="col-span-4 rounded-lg border border-red-200 px-2 py-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:text-gray-300 md:col-span-2">{{ __('Remove') }}</button>
+                                @include('orders._custom-row')
                             </div>
                         </template>
                     </div>
@@ -174,4 +176,5 @@
             </div>
         </div>
     </form>
+    @include('orders._custom-size')
 </x-dynamic-component>

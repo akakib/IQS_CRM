@@ -47,7 +47,14 @@ class ProductService
     /** Product fields only. @return bool whether website-visible content changed */
     public function saveProduct(Product $product, array $data, ?int $userId): bool
     {
+        $given = array_key_exists('packs', $data);
         $data = Arr::only($data, (new Product)->getFillable());
+        if ($given) {
+            // Only the packs the app knows, with an amount and what it is of; a row left empty is no pack.
+            $data['packs'] = collect((array) $data['packs'])->only(\App\Support\Units::PACKS)
+                ->filter(fn ($p) => is_array($p) && (float) ($p['qty'] ?? 0) > 0 && in_array($p['of'] ?? null, \App\Support\Units::PACK_OF, true))
+                ->map(fn ($p) => ['qty' => round((float) $p['qty'], 3), 'of' => $p['of']])->all() ?: null;
+        }
         $data['slug'] = $this->uniqueSlug($data['slug'] ?? null ?: ($data['name'] ?? $product->name), $product->id);
         $data['updated_by'] = $userId;
         if (! $product->exists) {

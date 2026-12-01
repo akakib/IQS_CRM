@@ -40,6 +40,26 @@
             </div>
         </x-card>
 
+        {{-- What one box, bag, carton... of this product holds. Used when an order sells it in a custom size ("1 box"):
+             stock and cost then follow. Never sent to the website. Leave a row empty when the product has no such pack. --}}
+        @php
+            $packs = old('packs', $product->packs ?? []);
+            $ofOptions = collect(\App\Support\Units::PACK_OF)->mapWithKeys(fn ($k) => [$k => __(\App\Support\Units::CUSTOM[$k])])->all();
+        @endphp
+        <x-card :title="__('Packs of this product')" class="mt-6">
+            <p class="mb-3 text-sm text-gray-500">{{ __('How much one pack holds, in pieces or by weight or volume. Fill only the packs you sell this product in. It is used when an order asks for a custom size, and stays in the CRM.') }}</p>
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                @foreach (\App\Support\Units::PACKS as $unit)
+                    <div class="flex items-center gap-2">
+                        <span class="w-24 shrink-0 text-sm text-gray-700">1 {{ __(\App\Support\Units::CUSTOM[$unit]) }} =</span>
+                        <input type="number" step="any" min="0" inputmode="decimal" name="packs[{{ $unit }}][qty]" value="{{ $packs[$unit]['qty'] ?? '' }}" aria-label="{{ __('One :u holds', ['u' => $unit]) }}"
+                            class="h-10 w-24 rounded-lg border border-gray-300 px-3 text-sm focus:border-primary focus:outline-none">
+                        <x-simple-select name="packs[{{ $unit }}][of]" :options="$ofOptions" :value="$packs[$unit]['of'] ?? 'pcs'" class="w-28" full-width />
+                    </div>
+                @endforeach
+            </div>
+        </x-card>
+
         {{-- Variants: one card per sellable size/pack, its stock, its details and a small price table. --}}
         <section class="rounded-xl border border-gray-200 bg-white p-5"
             x-data="{

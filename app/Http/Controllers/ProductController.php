@@ -125,7 +125,7 @@ class ProductController extends Controller
             ->when($q !== '', fn ($query) => $query->orderByRaw(...\App\Support\ProductSearch::rank($q, 'p.name')))
             ->orderBy('p.name')
             ->limit(20)
-            ->get(['v.id', 'v.sku', 'v.name as variant', 'v.unit', 'v.weight_g', 'v.availability_status', 'p.name as product', 'p.image_url', 'vp.regular_price', 'vp.sale_price', 'vp.sale_starts_at', 'vp.sale_ends_at']);
+            ->get(['v.id', 'v.sku', 'v.name as variant', 'v.unit', 'v.weight_g', 'v.size_qty', 'v.size_unit', 'p.packs', 'v.availability_status', 'p.name as product', 'p.image_url', 'vp.regular_price', 'vp.sale_price', 'vp.sale_starts_at', 'vp.sale_ends_at']);
 
         return response()->json($rows->map(fn ($r) => [
             'value' => $r->id,
@@ -141,6 +141,10 @@ class ProductController extends Controller
             'price' => $r->regular_price === null ? null : (float) (new \App\Models\VariantPrice((array) $r))->effective(),
             'unit' => $r->unit,
             'weight_g' => (int) $r->weight_g,
+            // For a custom size on the order form: the item's size and what a box, bag... of the product holds.
+            'size_qty' => $r->size_qty !== null ? (float) $r->size_qty : null,
+            'size_unit' => $r->size_unit,
+            'packs' => (object) (json_decode((string) $r->packs, true) ?: []),
         ]));
     }
 

@@ -18,6 +18,81 @@ class Units
     /** Measured units and how many grams one of them weighs for delivery (liquids counted as water). */
     public const GRAMS_PER = ['g' => 1, 'kg' => 1000, 'ml' => 1, 'l' => 1000];
 
+    /**
+     * What a custom line may be asked in (owner 2026-12-01): a weight or a volume, pieces, a dozen, or a pack of the
+     * product (box, bag, carton...) whose content is set on the product. key => word shown to staff.
+     */
+    public const CUSTOM = [
+        'g' => 'g', 'kg' => 'kg', 'ml' => 'ml', 'l' => 'litre', 'pcs' => 'pcs', 'dozen' => 'dozen',
+        'packet' => 'packet', 'box' => 'box', 'carton' => 'carton', 'bottle' => 'bottle', 'jar' => 'jar', 'can' => 'can', 'bag' => 'bag', 'bundle' => 'bundle',
+    ];
+
+    /** The packs: how much one holds differs by product (products.packs: unit => [qty, of]). */
+    public const PACKS = ['packet', 'box', 'carton', 'bottle', 'jar', 'can', 'bag', 'bundle'];
+
+    /** What a pack may be said to hold. */
+    public const PACK_OF = ['pcs', 'g', 'kg', 'ml', 'l'];
+
+    /** "3 kg", "250 g", "1 box", "2 dozen". */
+    public static function customLabel(float|string|null $qty, ?string $unit): string
+    {
+        return rtrim(rtrim(number_format((float) $qty, 3, '.', ''), '0'), '.').' '.(self::CUSTOM[$unit] ?? (string) $unit);
+    }
+
+    /**
+     * An amount in grams, ml or pieces: [amount, 'g' | 'ml' | 'pc']. Always the small unit, so a kilo and a gram of the
+     * same thing add up with no fractions lost. A pack is opened into what the product says it holds.
+     *
+     * @param  array<string, array{qty: float|int|string, of: string}>  $packs
+     * @return array{0: float, 1: string}
+     */
+    public static function inSmallUnit(float $amount, string $unit, array $packs = []): array
+    {
+        return match (true) {
+            $unit === 'g', $unit === 'kg' => [$amount * self::GRAMS_PER[$unit], 'g'],
+            $unit === 'ml', $unit === 'l' => [$amount * self::GRAMS_PER[$unit], 'ml'],
+            $unit === 'pcs' => [$amount, 'pc'],
+            $unit === 'dozen' => [$amount * 12, 'pc'],
+            in_array($unit, self::PACKS, true) && isset($packs[$unit]['qty'], $packs[$unit]['of']) && (float) $packs[$unit]['qty'] > 0 && in_array($packs[$unit]['of'], self::PACK_OF, true)
+                => self::inSmallUnit($amount * (float) $packs[$unit]['qty'], $packs[$unit]['of']),
+            in_array($unit, self::PACKS, true) => throw new \InvalidArgumentException(__('Say how much one :u of this product holds.', ['u' => self::CUSTOM[$unit]])),
+            default => throw new \InvalidArgumentException(__('Pick a unit for the custom size.')),
+        };
+    }
+
+    /**
+     * How many of the item's own unit a custom amount is: 3 kg of an item listed as 250 g = 12; 100 g of it = 0.4;
+     * a box of 24 of an item listed by the piece = 24. The line keeps this number, so stock, cost and weight follow.
+     *
+     * @param  object  $variant  unit, size_qty, size_unit
+     */
+    public static function customQty(float $amount, string $unit, object $variant, array $packs = []): float
+    {
+        [$base, $measure] = self::inSmallUnit($amount, $unit, $packs);
+        if (self::measured($variant->unit)) {
+            // Sold by weight or volume: one of its unit is so many grams or ml.
+            $own = in_array($variant->unit, ['g', 'kg'], true) ? 'g' : 'ml';
+            $per = self::GRAMS_PER[$variant->unit];
+        } elseif ($measure === 'pc') {
+            [$own, $per] = ['pc', 1];
+        } else {
+            $own = in_array($variant->size_unit ?? null, ['g', 'ml'], true) && (float) ($variant->size_qty ?? 0) > 0 ? $variant->size_unit : null;
+            $per = (float) ($variant->size_qty ?? 0);
+            if (! $own) {
+                throw new \InvalidArgumentException(__('This item has no size in grams or ml. Set its size on the product first, or sell it by the piece.'));
+            }
+        }
+        if ($own !== $measure) {
+            throw new \InvalidArgumentException($measure === 'pc' ? __('This item is sold by weight or volume: type the amount in that.') : __('A weight cannot be taken from a liquid, nor a volume from a weight.'));
+        }
+        $qty = round($base / $per, 3);
+        if ($qty <= 0) {
+            throw new \InvalidArgumentException(__('The custom amount is too small.'));
+        }
+
+        return $qty;
+    }
+
     /** @return list<string> */
     public static function keys(): array
     {

@@ -13,7 +13,7 @@ class OrderItem extends Model
 
     protected function casts(): array
     {
-        return ['qty' => 'decimal:3', 'unit_price' => 'decimal:2', 'line_discount' => 'decimal:2', 'line_total' => 'decimal:2', 'cost_price_snapshot' => 'decimal:2'];
+        return ['qty' => 'decimal:3', 'unit_price' => 'decimal:2', 'line_discount' => 'decimal:2', 'line_total' => 'decimal:2', 'cost_price_snapshot' => 'decimal:2', 'custom_qty' => 'decimal:3', 'custom_at' => 'datetime'];
     }
 
     public function variant(): BelongsTo

@@ -170,7 +170,13 @@ class ReportsTest extends TestCase
     {
         $this->deliveredOrder();
         $owner = $this->owner();
+        // Profit is off for now (config app.dashboard_profit): Analysis shows the money but no profit, even to the owner.
         foreach (['day', 'channel', 'moderator', 'product', 'category'] as $g) {
+            $this->actingAs($owner)->get(route('analysis.index', ['group' => $g]))->assertOk()->assertSee('Revenue')->assertDontSee('Profit before ads')->assertDontSee('Profit after ads')->assertDontSee('Gross profit');
+        }
+        // Turned on, it is back, for those who may see profit.
+        config(['app.dashboard_profit' => true]);
+        foreach (['day', 'product'] as $g) {
             $this->actingAs($owner)->get(route('analysis.index', ['group' => $g]))->assertOk()->assertSee('Profit before ads');
         }
         $this->get(route('kpi.index'))->assertOk()->assertSee('Mahim');
@@ -182,6 +188,7 @@ class ReportsTest extends TestCase
         $viewer->roles()->attach($this->role(['analysis.view'], ['profit'], 'Viewer')->id);
         app(\App\Services\PermissionService::class)->bump();
         $this->actingAs($viewer)->get(route('analysis.index'))->assertOk()->assertDontSee('Profit before ads');
+        config(['app.dashboard_profit' => false]);
         // KPI: without kpi.view a person sees only their own row, never the team.
         $this->get(route('kpi.index'))->assertOk()->assertDontSee('Mahim');
     }

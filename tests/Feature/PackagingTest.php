@@ -331,10 +331,10 @@ class PackagingTest extends TestCase
             $page(['day' => today()->subDays(30)->toDateString()])->assertSee('No batch on this day.');
             $page(['day' => today()->addDays(3)->toDateString()])->assertSee($no($today)); // a day to come: today
         }
-        // A manager who does not pack looks back and reprints, but makes no new batch and sees no button for it.
+        // A manager can do here all the owner can: make a new batch too, with the button for it.
         $this->actingAs($manager);
-        $page()->assertDontSee('Print next batch');
-        $this->postJson(route('packaging.station-batch'))->assertForbidden();
+        $page()->assertSee('Print next batch');
+        $this->postJson(route('packaging.station-batch'))->assertOk()->assertJsonPath('ok', false); // nothing waiting: a plain no, not a refusal
         $this->postJson(route('packaging.station-label'), ['code' => $orders[0]->order_no])->assertJsonPath('ok', true);
         // Someone with neither (a moderator) cannot open the page at all.
         $this->actingAs(User::factory()->create())->get(route('packaging.print-station'))->assertForbidden();

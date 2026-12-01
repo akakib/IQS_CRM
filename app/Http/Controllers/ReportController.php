@@ -149,11 +149,12 @@ class ReportController extends Controller
 
         return view('reports.analysis', [
             'totals' => $profit->totals($from, $to, $channel),
-            'missingCost' => $profit->missingCost($from, $to, $channel),
+            'missingCost' => config('app.dashboard_profit') ? $profit->missingCost($from, $to, $channel) : 0, // only the profit note reads it
             'rows' => $rows,
             'moderators' => $group === 'moderator' ? DB::table('users')->whereIn('id', collect($rows->items())->pluck('g')->filter())->pluck('name', 'id') : collect(),
             'group' => $group, 'channel' => $channel, 'from' => $from, 'to' => $to, 'perPage' => $perPage,
-            'seeProfit' => $request->user()->canSeeField('profit'),
+            // Off for everyone until the owner turns it on (config app.dashboard_profit).
+            'seeProfit' => config('app.dashboard_profit') && $request->user()->canSeeField('profit'),
             'seeCost' => $request->user()->canSeeField('cost_price'),
         ]);
     }

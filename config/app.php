@@ -135,8 +135,8 @@ return [
     // and makes a link to an order open its own page again, not Order management.
     'all_orders_page' => (bool) env('ALL_ORDERS_PAGE', false),
 
-    // The Profit card on the Dashboard: off (owner 2026-12-01) until product costs, stock and accounting are all in,
-    // because the number is wrong without them. true brings the card back as it was.
+    // Profit on the Dashboard and on Analysis: off (owner 2026-12-01) until product costs, stock and accounting are all
+    // in, because the number is wrong without them. true brings both back as they were.
     'dashboard_profit' => (bool) env('DASHBOARD_PROFIT', false),
 
 ];

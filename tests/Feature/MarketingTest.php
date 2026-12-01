@@ -107,6 +107,8 @@ class MarketingTest extends TestCase
 
         $this->get(route('marketing.index', ['from' => '2026-09-25', 'to' => today()->toDateString()]))->assertOk()->assertSee('Delivered ROAS');
         $this->get(route('usd-lots.index'))->assertOk()->assertSee('Dollar Bhai');
+        $this->get(route('analysis.index'))->assertOk()->assertDontSee('Profit after ads'); // profit is off for now
+        config(['app.dashboard_profit' => true]);
         $this->get(route('analysis.index'))->assertOk()->assertSee('Profit after ads');
     }
 

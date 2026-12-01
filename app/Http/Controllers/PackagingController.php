@@ -568,7 +568,8 @@ class PackagingController extends Controller
         $u = $request->user();
         abort_unless($u->isOwner() || $u->can('packaging.create') || $u->can('packaging.manage'), 403);
 
-        return $u->isOwner() || $u->can('packaging.create'); // may make a new batch
+        // May make a new batch: the packers, and the managers too, who can do on this page all the owner can (owner 2026-12-01).
+        return $u->isOwner() || $u->can('packaging.create') || $u->can('packaging.manage');
     }
 
     /** May this person reprint from this batch? Packers: today's and yesterday's; managers: any. */

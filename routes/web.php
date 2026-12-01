@@ -75,6 +75,7 @@ Route::middleware('auth')->group(function () {
         Route::delete('/sales-report/my-list/{item}', 'watchRemove')->whereNumber('item')->name('sales-report.watch.remove');
         Route::get('/sales-report/print', 'print')->name('sales-report.print');
         Route::get('/sales-report/excel', 'excel')->name('sales-report.excel');
+        Route::get('/sales-report/daily-sheet', 'dailySheet')->name('sales-report.daily-sheet');
     });
     Route::post('/logout', [LoginController::class, 'destroy'])->name('logout');
 

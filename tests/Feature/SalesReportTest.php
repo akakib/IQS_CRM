@@ -194,4 +194,54 @@ class SalesReportTest extends TestCase
         $this->delete(route('sales-report.watch.remove', DB::table('sales_watch_items')->value('id')));
         $this->assertSame(2, DB::table('sales_watch_items')->where('user_id', $owner->id)->count());
     }
+
+    public function test_the_daily_sheet_lists_the_days_booked_orders_with_advances_totals_and_the_orders_on_hold(): void
+    {
+        (new CatalogSeeder)->run();
+        (new CustomerSeeder)->run();
+        (new OrderConfigSeeder)->run();
+        \App\Models\OrderStatus::forget();
+        $this->travelTo(now()->setTime(12, 0));
+        Product::factory()->withVariant(500, ['sku' => 'DATE-500'])->create(['name' => 'Dates 500g']);
+        $v = ProductVariant::firstWhere('sku', 'DATE-500');
+        $owner = $this->owner(['name' => 'Rasel']);
+        $make = function (string $channel, string $phone, string $name) use ($v, $owner) {
+            $o = app(OrderService::class)->create(['channel' => $channel, 'phone' => $phone, 'name' => $name, 'address_line' => 'R', 'items' => [['variant_id' => $v->id, 'qty' => 2]]], $owner);
+            $s = DB::table('shipments')->insertGetId(['order_id' => $o->id, 'courier' => 'steadfast', 'consignment_id' => '33'.$o->id, 'cod_amount' => $o->grand_total, 'is_active' => 1, 'booked_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
+            DB::table('orders')->where('id', $o->id)->update(['active_shipment_id' => $s, 'confirmed_by' => $owner->id, 'delivery_charge' => 130, 'grand_total' => 1130]);
+
+            return $o->fresh();
+        };
+        $a = $make('web', '01711000001', 'মুসলিমা খাতুন');
+        $b = $make('messenger', '01711000002', 'Sadia');
+        $c = $make('whatsapp', '01711000003', 'Sanjida');
+        $d = $make('web', '01711000004', 'Gone');
+        DB::table('orders')->where('id', $a->id)->update(['advance_verified' => 1130]);   // all paid before
+        DB::table('orders')->where('id', $b->id)->update(['advance_verified' => 500]);    // part paid
+        DB::table('orders')->where('id', $c->id)->update(['advance_verified' => 130]);    // the delivery charge only
+        DB::table('orders')->where('id', $d->id)->update(['status_id' => \App\Models\OrderStatus::idFor('cancelled')]);
+        $old = $make('web', '01711000005', 'Booked yesterday');
+        DB::table('shipments')->where('order_id', $old->id)->update(['booked_at' => now()->subDay()]);
+        $held = $make('web', '01711000006', 'On hold');
+        DB::table('orders')->where('id', $held->id)->update(['status_id' => \App\Models\OrderStatus::idFor('hold'), 'active_shipment_id' => null, 'hold_note' => 'HOLD FOR DC']);
+
+        $r = $this->actingAs($owner)->get(route('sales-report.daily-sheet'))->assertOk();
+        $r->assertSee('Daily sales sheet')->assertSee('মুসলিমা খাতুন')->assertSee($a->order_no)->assertSee('33'.$a->id)
+            ->assertSee('Full amount paid in advance')->assertSee('৳500 paid in advance')->assertSee('Delivery charge paid in advance')
+            ->assertSee('Cancelled after booking')->assertDontSee('Booked yesterday')
+            ->assertSee('On hold now')->assertSee('HOLD FOR DC')->assertSee('Website')->assertSee('Messenger')->assertSee('WhatsApp')->assertSee('Rasel');
+        // Totals leave the cancelled one out: 3 orders of 1,130 each, 130 delivery each, 1,630 paid before.
+        $t = $r->viewData('totals');
+        $this->assertSame([3, 3390.0, 390.0, 3000.0, 1760.0, 1630.0], [$t['orders'], (float) $t['amount'], (float) $t['delivery'], (float) $t['after'], (float) $t['advance'], (float) $t['cod']]);
+        // Another day, one person, a day with nothing, rubbish for a date.
+        $this->get(route('sales-report.daily-sheet', ['day' => today()->subDay()->toDateString()]))->assertSee('Booked yesterday')->assertDontSee($a->order_no);
+        $this->get(route('sales-report.daily-sheet', ['person' => $owner->id]))->assertSee($a->order_no)->assertSee('Daily sales sheet · Rasel');
+        $this->get(route('sales-report.daily-sheet', ['day' => '2020-01-01']))->assertSee('No order was booked with the courier on this day.');
+        $this->get(route('sales-report.daily-sheet', ['day' => 'abc']))->assertOk()->assertSee($a->order_no);
+        // No business name on it; the Sales report has the button.
+        $r->assertDontSee('Iqbal')->assertDontSee('IQS');
+        $this->get(route('sales-report.index'))->assertSee('Daily sheet')->assertSee(route('sales-report.daily-sheet', ['day' => today()->toDateString()]), false);
+        // Someone without the reports cannot open it.
+        $this->actingAs(\App\Models\User::factory()->create())->get(route('sales-report.daily-sheet'))->assertForbidden();
+    }
 }

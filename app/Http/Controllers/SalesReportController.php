@@ -158,6 +158,56 @@ class SalesReportController extends Controller
     }
 
     /** @return array{0: string, 1: string, 2: string} from, to, step */
+    /**
+     * The daily sales sheet (owner 2026-12-01, from the sheet the moderators used to send): the orders booked with
+     * the courier that day, one line each with source, customer, CN, amount, delivery charge and what is left after
+     * it, a note for money paid in advance, the totals; then the orders on hold now. For one person or everyone.
+     * A page to print or save as PDF, the same way as every list here. No business name on it (owner's rule).
+     */
+    public function dailySheet(Request $request): View
+    {
+        $day = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $request->query('day')) ? Carbon::parse($request->query('day'))->startOfDay() : today();
+        $person = (int) $request->query('person') ?: null;
+        $cancelled = \App\Models\OrderStatus::idsFor(['cancelled']);
+        $who = 'COALESCE(o.confirmed_by, o.moderator_id)';
+        $rows = \Illuminate\Support\Facades\DB::table('orders as o')->join('shipments as s', 's.id', '=', 'o.active_shipment_id')
+            ->leftJoin('users as u', 'u.id', '=', \Illuminate\Support\Facades\DB::raw($who))
+            ->whereBetween('s.booked_at', [$day->copy()->startOfDay(), $day->copy()->endOfDay()])
+            ->when($person, fn ($q) => $q->whereRaw($who.' = ?', [$person]))
+            ->orderBy('s.booked_at')->orderBy('o.id')
+            ->get(['o.id', 'o.order_no', 'o.channel', 'o.ship_name', 's.consignment_id', 'o.grand_total', 'o.delivery_charge', 'o.advance_verified', 'o.status_id', 'u.name as person'])
+            ->map(function ($o) use ($cancelled) {
+                $total = (float) $o->grand_total;
+                $advance = (float) $o->advance_verified;
+                $o->cancelled = in_array((int) $o->status_id, $cancelled, true);
+                $o->after = $total - (float) $o->delivery_charge;
+                // What was paid before delivery, in plain words.
+                $o->note = match (true) {
+                    $o->cancelled => __('Cancelled after booking'),
+                    $advance <= 0 => '',
+                    $advance >= $total - 0.5 => __('Full amount paid in advance'),
+                    abs($advance - (float) $o->delivery_charge) < 1 => __('Delivery charge paid in advance'),
+                    default => __('৳:a paid in advance', ['a' => number_format($advance)]),
+                };
+
+                return $o;
+            });
+        $counted = $rows->where('cancelled', false);
+        $hold = \Illuminate\Support\Facades\DB::table('orders as o')->leftJoin('shipments as s', 's.id', '=', 'o.active_shipment_id')
+            ->leftJoin('status_reasons as r', 'r.id', '=', 'o.hold_reason_id')->leftJoin('users as u', 'u.id', '=', 'o.moderator_id')
+            ->where('o.status_id', \App\Models\OrderStatus::idFor('hold'))->when($person, fn ($q) => $q->where('o.moderator_id', $person))
+            ->orderBy('o.id')->get(['o.order_no', 'o.channel', 'o.ship_name', 's.consignment_id', 'o.grand_total', 'o.delivery_charge', 'r.label_en as reason', 'o.hold_note', 'u.name as person']);
+
+        return view('reports.daily-sheet', [
+            'day' => $day, 'rows' => $rows, 'hold' => $hold,
+            'person' => $person ? \Illuminate\Support\Facades\DB::table('users')->where('id', $person)->value('name') : null,
+            'totals' => ['orders' => $counted->count(), 'amount' => $counted->sum('grand_total'), 'delivery' => $counted->sum('delivery_charge'), 'after' => $counted->sum('after'),
+                'advance' => $counted->sum('advance_verified'), 'cod' => $counted->sum('grand_total') - $counted->sum('advance_verified')],
+            'bySource' => $counted->groupBy('channel')->map(fn ($g) => ['n' => $g->count(), 'amount' => $g->sum('grand_total')])->sortByDesc('n'),
+            'people' => \Illuminate\Support\Facades\DB::table('users')->where('is_active', true)->orderBy('name')->pluck('name', 'id'),
+        ]);
+    }
+
     private function filters(Request $request): array
     {
         $valid = fn ($d) => is_string($d) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $d);

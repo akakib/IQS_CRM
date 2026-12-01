@@ -68,7 +68,11 @@
                 <x-date-input name="to" :value="$to" :max="today()->toDateString()" :clearable="false" @date-change="$nextTick(() => $refs.range.requestSubmit())" />
             </form>
         </div>
-        <x-export-buttons :print="route('sales-report.print', $q())" :excel="route('sales-report.excel', $q())" size="md" />
+        <div class="flex flex-wrap items-center gap-1.5">
+            <x-export-buttons :print="route('sales-report.print', $q())" :excel="route('sales-report.excel', $q())" size="md" />
+            {{-- The day's booked orders, one line each, as the moderators' daily sheet was (for the last day picked). --}}
+            <a href="{{ route('sales-report.daily-sheet', ['day' => $to]) }}" target="_blank" rel="noopener" class="inline-flex min-h-10 items-center gap-1 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50" title="{{ __('The day\'s booked orders, for print or PDF') }}"><x-icon name="printer" class="h-4 w-4" /> {{ __('Daily sheet') }}</a>
+        </div>
     </div>
 
     {{-- The three steps side by side. Tap one: the rest of the page follows it, and its orders open in the popup (owner 2026-11-29). --}}

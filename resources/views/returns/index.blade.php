@@ -96,7 +96,7 @@
     @else
         {{-- Many at once (To receive): tick the fully returned ones that came back whole, then one button. --}}
         @php $bulk = $canReceive && $tab === 'waiting'; $returnedId = \App\Models\OrderStatus::idFor('returned'); $pickable = $bulk ? $rows->where('status_id', $returnedId)->pluck('id')->values()->all() : []; @endphp
-        <div x-data="{ picked: [], all: @js($pickable) }">
+        <div x-data="{ picked: [], all: @js($pickable), parcels: @js(__('parcels')) }">
         @if ($bulk && $pickable)
             <div class="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5">
                 <label class="flex items-center gap-2 text-sm text-gray-700">
@@ -107,7 +107,7 @@
                     @csrf
                     <template x-for="id in picked" :key="id"><input type="hidden" name="ids[]" :value="id"></template>
                     <x-button type="button" size="sm" x-bind:disabled="!picked.length"
-                        @click="$dispatch('open-confirm', { id: 'receive-many', form: 'receive-many', label: picked.length + ' ' + @js(__('parcels')) })">{{ __('Receive picked, all good') }}</x-button>
+                        @click="$dispatch('open-confirm', { id: 'receive-many', form: 'receive-many', label: picked.length + ' ' + parcels })">{{ __('Receive picked, all good') }}</x-button>
                 </form>
             </div>
             <p class="mb-2 text-xs text-gray-500">{{ __('For parcels that came back whole. One with something damaged or missing, or a partly delivered one, is scanned by itself.') }}</p>

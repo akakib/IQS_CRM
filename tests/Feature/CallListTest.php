@@ -440,6 +440,10 @@ class CallListTest extends TestCase
     public function test_work_time_reports_and_the_order_popup_see_list_calls(): void
     {
         \Illuminate\Support\Carbon::setTestNow('2026-10-18 13:00:00'); // a working day at midday (Friday is the day off)
+        // The people were made before the clock was set (on the real date): they joined before the day looked at, as in
+        // life. Left on the real date, the report rightly leaves out a day before someone joined, and the test broke
+        // as soon as the calendar passed 18 October.
+        DB::table('users')->update(['created_at' => '2026-09-01 09:00:00']);
         $list = $this->makeList([$this->rakin]);
         $this->actingAs($this->rakin)->get(route('calls.work', $list));
         $item = $this->item($this->rakin, $list);
@@ -451,6 +455,12 @@ class CallListTest extends TestCase
 
         // Someone who only makes list calls is in Team Activity.
         $this->assertNotNull(app(\App\Services\Reports\WorkTime::class)->day(today())['people']->firstWhere('id', $this->rakin->id));
+        // On their day off too, when they made list calls that day; with none, the day off leaves them out.
+        \Illuminate\Support\Carbon::setTestNow('2026-10-16 13:00:00'); // a Friday, the day off
+        $this->assertNull(app(\App\Services\Reports\WorkTime::class)->day(today())['people']->firstWhere('id', $this->rakin->id));
+        DB::table('customer_calls')->insert(['phone' => $item->phone, 'direction' => 'out', 'user_id' => $this->rakin->id, 'call_list_item_id' => $item->id, 'started_at' => now()->subMinutes(5), 'ended_at' => now(), 'outcome' => 'busy']);
+        $this->assertNotNull(app(\App\Services\Reports\WorkTime::class)->day(today())['people']->firstWhere('id', $this->rakin->id));
+        \Illuminate\Support\Carbon::setTestNow('2026-10-18 13:00:00');
 
         // The calls report counts the proof as a recording.
         $this->actingAs($this->owner)->get(route('calls-report.index'))->assertOk();

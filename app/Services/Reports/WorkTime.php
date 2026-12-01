@@ -81,7 +81,10 @@ class WorkTime
         $this->calendar->preload($staff->pluck('id')->all());
         // Days before someone joined are not their free time.
         $joined = fn ($u, $d) => ! $u->created_at || $d->gte($u->created_at->copy()->startOfDay());
-        $staff = $staff->filter(fn ($u) => $turns->has($u->id) || ($u->is_active && $days->contains(fn ($d) => $joined($u, $d) && $this->calendar->shift($u->id, $d))));
+        // Someone who made a call-list call in the dates is in too, also on their day off (the calls are their work then).
+        $called = DB::table('customer_calls')->whereIn('user_id', $staff->pluck('id'))->whereNotNull('call_list_item_id')
+            ->whereBetween('started_at', [$from, $to])->distinct()->pluck('user_id')->flip();
+        $staff = $staff->filter(fn ($u) => $turns->has($u->id) || $called->has($u->id) || ($u->is_active && $days->contains(fn ($d) => $joined($u, $d) && $this->calendar->shift($u->id, $d))));
 
         // A night shift (8 PM to 9 AM) runs into the next morning: free and worked time look that far ahead.
         $until = min($to->copy()->addDay(), now());

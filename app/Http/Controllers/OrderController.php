@@ -497,8 +497,11 @@ class OrderController extends Controller
             return ['size_qty' => $a?->size_qty !== null ? (float) $a->size_qty : null, 'size_unit' => $a?->size_unit, 'packs' => (object) (json_decode((string) ($a?->packs ?? ''), true) ?: []),
                 'list' => $a && $a->regular_price !== null ? (float) (new \App\Models\VariantPrice((array) $a))->effective() : null];
         };
+        // A custom line shows the item as listed (its name without the custom amount, today's listed price), so the
+        // amount and price boxes under it are the one place that says what was sold.
         $line = fn ($i) => [
-            'variant_id' => $i->variant_id, 'label' => $i->name_snapshot, 'image' => $images[$i->variant_id] ?? null, 'sub' => $i->sku_snapshot, 'price' => (float) $i->unit_price,
+            'variant_id' => $i->variant_id, 'label' => $i->custom_unit ? preg_replace('/ · [^·]+ \(custom\)$/u', '', $i->name_snapshot) : $i->name_snapshot,
+            'image' => $images[$i->variant_id] ?? null, 'sub' => $i->sku_snapshot, 'price' => $i->custom_unit ? (float) ($custom((int) $i->variant_id)['list'] ?? $i->unit_price) : (float) $i->unit_price,
             'unit' => $i->unit, 'weight_g' => (int) ($i->variant?->weight_g ?? 0), 'qty' => (float) $i->qty, 'line_discount' => $i->custom_unit ? 0.0 : (float) $i->line_discount,
             'custom' => (bool) $i->custom_unit, 'custom_qty' => $i->custom_unit ? (float) $i->custom_qty : '', 'custom_unit' => $i->custom_unit, 'custom_price' => $i->custom_unit ? (float) $i->line_total : '',
         ] + $custom((int) $i->variant_id);

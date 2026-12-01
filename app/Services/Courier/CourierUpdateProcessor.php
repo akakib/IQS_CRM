@@ -115,7 +115,10 @@ class CourierUpdateProcessor
             return 'no_change';
         }
         if ($target === null) {
-            $this->openIssue($order, $shipment, self::ISSUE_TYPE[$status] ?? 'other', __('Courier status: :s', ['s' => str_replace('_', ' ', $status)]));
+            // "unknown": the courier has no such parcel. Said plainly, with what to check (owner 2026-12-01).
+            $this->openIssue($order, $shipment, self::ISSUE_TYPE[$status] ?? 'other', $status === 'unknown'
+                ? __('The parcel was not found at Steadfast. Check whether it was a test order or a wrong entry.')
+                : __('Courier status: :s', ['s' => str_replace('_', ' ', $status)]));
             $this->mark($eventId, null);
 
             return 'issue_opened';

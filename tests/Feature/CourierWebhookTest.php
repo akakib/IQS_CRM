@@ -104,6 +104,24 @@ class CourierWebhookTest extends TestCase
         $this->assertSame('ready_for_packaging', $this->key());
     }
 
+    public function test_a_parcel_steadfast_cannot_find_tells_the_managers_in_plain_words(): void
+    {
+        $this->hook(['notification_type' => 'delivery_status', 'consignment_id' => $this->cn, 'status' => 'unknown']);
+        $text = 'The parcel was not found at Steadfast. Check whether it was a test order or a wrong entry.';
+        $issue = DB::table('delivery_issues')->where('order_id', $this->order->id)->first();
+        $this->assertSame($text, $issue->note);
+        $this->assertDatabaseHas('app_notifications', ['title' => $this->order->order_no.': '.$text]);
+        $this->assertDatabaseHas('order_notes', ['order_id' => $this->order->id, 'body' => $text]);
+        // Said again by the courier: no second issue, no second alarm.
+        $n = DB::table('app_notifications')->count();
+        $this->hook(['notification_type' => 'delivery_status', 'consignment_id' => $this->cn, 'status' => 'unknown', 'updated_at' => now()->addMinute()->toDateTimeString()]);
+        $this->assertSame(1, DB::table('delivery_issues')->where('order_id', $this->order->id)->count());
+        $this->assertSame($n, DB::table('app_notifications')->count());
+        // Another status keeps its own words.
+        $this->hook(['notification_type' => 'delivery_status', 'consignment_id' => $this->cn, 'status' => 'hold']);
+        $this->assertDatabaseHas('delivery_issues', ['order_id' => $this->order->id, 'issue_type' => 'hold']);
+    }
+
     public function test_cancelled_is_a_return_with_a_reason_to_set(): void
     {
         // Before pickup it is not a return: the parcel is on our shelf, someone books it again or cancels.

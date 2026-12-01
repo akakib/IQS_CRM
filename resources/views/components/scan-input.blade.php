@@ -5,10 +5,10 @@
      <x-scan-input @scan="handle($event.detail)" />        camera stays open (many parcels)
      <x-scan-input once @scan="handle($event.detail)" />   camera closes after one read
      quiet = the page shows the result itself, so no message under the box. --}}
-@props(['placeholder' => __('Scan a label or type the code + Enter'), 'once' => false, 'quiet' => false, 'remember' => null, 'left' => null, 'doneMessage' => null, 'results' => true])
+@props(['placeholder' => __('Scan a label or type the code + Enter'), 'once' => false, 'quiet' => false, 'remember' => null, 'left' => null, 'doneMessage' => null, 'results' => true, 'qr' => false])
 
 <div {{ $attributes->merge(['class' => 'w-full']) }}
-    x-data="scanInput({ once: {{ $once ? 'true' : 'false' }}, remember: {{ Illuminate\Support\Js::from($remember) }}, left: {{ Illuminate\Support\Js::from($left) }}, doneMessage: {{ Illuminate\Support\Js::from($doneMessage) }} })"
+    x-data="scanInput({ once: {{ $once ? 'true' : 'false' }}, remember: {{ Illuminate\Support\Js::from($remember) }}, left: {{ Illuminate\Support\Js::from($left) }}, doneMessage: {{ Illuminate\Support\Js::from($doneMessage) }}, qr: {{ $qr ? 'true' : 'false' }} })"
     {{-- results=false: a box that only finds (a search) does not answer another box's scans (no second beep). --}}
     @if ($results) @scan-result.window="result($event.detail)" @endif>
     <div class="flex items-stretch gap-2">

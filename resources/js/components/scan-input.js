@@ -14,7 +14,9 @@
  * With remember, a read closes the camera only when the page says so (the
  * result has no keep: true), so a refused label lets the next one be scanned.
  */
-export default function scanInput({ once = false, remember = null, left = null, doneMessage = '' } = {}) {
+// qr: the camera also reads QR codes (Returns: the courier's own sticker has only a QR). Off elsewhere, so a QR that
+// sits beside our barcode on a parcel is never read in its place.
+export default function scanInput({ once = false, remember = null, left = null, doneMessage = '', qr = false } = {}) {
     const key = remember ? 'scan-camera:' + remember : null;
     const store = {
         get: () => { try { return key && sessionStorage.getItem(key) === '1' } catch (e) { return false } },
@@ -155,8 +157,9 @@ export default function scanInput({ once = false, remember = null, left = null, 
             // Native reader where the browser has one for Code 128.
             if ('BarcodeDetector' in window) {
                 try {
-                    if ((await window.BarcodeDetector.getSupportedFormats()).includes('code_128')) {
-                        const detector = new window.BarcodeDetector({ formats: ['code_128'] });
+                    const can = await window.BarcodeDetector.getSupportedFormats();
+                    if (can.includes('code_128') && (!qr || can.includes('qr_code'))) {
+                        const detector = new window.BarcodeDetector({ formats: qr ? ['code_128', 'qr_code'] : ['code_128'] });
                         const loop = async () => {
                             if (!this.camera) return;
                             try {
@@ -185,7 +188,7 @@ export default function scanInput({ once = false, remember = null, left = null, 
         async zxing() {
             const [{ BrowserMultiFormatReader }, { DecodeHintType, BarcodeFormat }] = await Promise.all([import('@zxing/browser'), import('@zxing/library')]);
             const hints = new Map();
-            hints.set(DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.CODE_128]);
+            hints.set(DecodeHintType.POSSIBLE_FORMATS, qr ? [BarcodeFormat.CODE_128, BarcodeFormat.QR_CODE] : [BarcodeFormat.CODE_128]);
             hints.set(DecodeHintType.TRY_HARDER, true);
 
             return new BrowserMultiFormatReader(hints, { delayBetweenScanAttempts: 120 });

@@ -40,7 +40,7 @@
                     } finally { this.saving = false }
                 },
             }" @scan="find($event.detail)">
-            <x-scan-input :placeholder="__('Scan the returned parcel (label, CN or order no)')" />
+            <x-scan-input qr :placeholder="__('Scan the returned parcel: our label or the courier sticker')" />
             {{-- Our label torn off or unreadable: the courier's CN, typed by hand. Always here, no scan needed. --}}
             <form class="mt-3 flex items-center gap-2" x-data="{ cn: '' }" @submit.prevent="if (cn.trim()) { find(cn.trim()); cn = '' }">
                 <input type="text" x-model="cn" inputmode="numeric" autocomplete="off" placeholder="{{ __('No label? Type the courier CN') }}"

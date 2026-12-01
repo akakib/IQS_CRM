@@ -1023,6 +1023,10 @@ class PackagingTest extends TestCase
         // Our label is gone: the CN typed by hand (with spaces or CN before it), or the courier's own sticker, finds it and says what it is.
         $this->postJson('/returns/find', ['code' => ' CN 555 001 '])->assertJson(['ok' => true, 'order' => ['order_no' => $a->order_no, 'status' => 'Returned', 'cn' => '555001', 'partial' => false]]);
         $this->postJson('/returns/find', ['code' => 'https://steadfast.com.bd/t/SFR1TESTCODE'])->assertJson(['ok' => true, 'order' => ['order_no' => $a->order_no]]);
+        // Steadfast's return sticker, as its QR reads (hub-hub-lot-CN with zeros in front): the same parcel, the same answer.
+        $this->postJson('/returns/find', ['code' => '001-0148-001-00000555001'])->assertJson(['ok' => true, 'order' => ['order_no' => $a->order_no, 'cn' => '555001']]);
+        $this->postJson('/returns/find', ['code' => '001-0148-001-00999999999'])->assertJson(['ok' => false]);
+        $this->get('/returns')->assertSee('our label or the courier sticker')->assertSee('qr: true', false);
         $this->postJson('/returns/find', ['code' => $c->order_no])->assertJson(['ok' => true, 'order' => ['partial' => true]]);
         $this->get('/returns?q=555001')->assertOk()->assertSee($a->order_no)->assertDontSee($b->order_no);
 

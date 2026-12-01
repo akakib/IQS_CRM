@@ -27,8 +27,9 @@ class ReturnService
     public function __construct(private OrderService $orders, private StockService $stock) {}
 
     /**
-     * A scanned label, CN or order number: the returned order it belongs to. The courier's own sticker works too:
-     * its QR is the tracking code, often inside a link, and a CN typed by hand may carry spaces or a "CN" before it.
+     * A scanned label, CN or order number: the returned order it belongs to. The courier's own sticker works too.
+     * Steadfast's return sticker (read from three real ones, 2026-12-01) has a QR that says 001-0148-001-00322867116:
+     * hub, hub, lot, then the CN filled with zeros in front. A CN typed by hand may carry spaces or a "CN" before it.
      */
     public function find(string $code): ?Order
     {
@@ -37,6 +38,9 @@ class ReturnService
             $code = (string) last(array_filter(explode('/', (string) parse_url($code, PHP_URL_PATH))));
         }
         $code = preg_replace('/^(cn|id)[\s:#-]*/i', '', str_replace(' ', '', $code));
+        if (preg_match('/^\d{1,4}(?:-\d{1,4}){2}-0*(\d{6,})$/', $code, $m)) {
+            $code = $m[1];
+        }
         if ($code === '') {
             return null;
         }

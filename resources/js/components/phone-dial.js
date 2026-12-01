@@ -171,10 +171,12 @@ export default function phoneDial(phone, orderId = null, urls = {}) {
 }
 
 // A phone number as a QR picture (svg) to scan with a phone from a PC screen.
-window.iqsQr = async (phone) => {
+window.iqsQr = async (phone) => window.iqsQrSvg('tel:' + phone);
+// Any text as a QR picture (also the Google Authenticator setup).
+window.iqsQrSvg = async (text) => {
     const { default: qrcode } = await import('qrcode-generator');
     const code = qrcode(0, 'M');
-    code.addData('tel:' + phone);
+    code.addData(text);
     code.make();
     return code.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
 };

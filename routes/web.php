@@ -79,6 +79,13 @@ Route::middleware('auth')->group(function () {
     });
     Route::post('/logout', [LoginController::class, 'destroy'])->name('logout');
 
+    // Google Authenticator: set up once, then a code once per device every 7 days (EnsureTwoFactor, owner 2026-12-02).
+    Route::get('/two-factor/setup', [\App\Http\Controllers\Auth\TwoFactorController::class, 'setup'])->name('two-factor.setup');
+    Route::post('/two-factor/setup', [\App\Http\Controllers\Auth\TwoFactorController::class, 'confirm'])->middleware('throttle:10,1')->name('two-factor.confirm');
+    Route::get('/two-factor', [\App\Http\Controllers\Auth\TwoFactorController::class, 'challenge'])->name('two-factor.challenge');
+    Route::post('/two-factor', [\App\Http\Controllers\Auth\TwoFactorController::class, 'verify'])->middleware('throttle:10,1')->name('two-factor.verify');
+    Route::post('/users/{user}/reset-two-factor', [\App\Http\Controllers\Auth\TwoFactorController::class, 'reset'])->whereNumber('user')->middleware('can:staff.edit')->name('users.reset-two-factor');
+
     Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
     Route::patch('/profile', [ProfileController::class, 'update'])->name('profile.update');
     Route::put('/profile/password', [ProfileController::class, 'updatePassword'])->name('profile.password');

@@ -48,6 +48,8 @@ class User extends Authenticatable
     protected $hidden = [
         'password',
         'remember_token',
+        'two_factor_secret',
+        'two_factor_recovery_codes',
     ];
 
     /**
@@ -63,6 +65,7 @@ class User extends Authenticatable
             'is_active' => 'boolean',
             'desk_voice' => 'boolean',
             'last_seen_at' => 'datetime',
+            'two_factor_confirmed_at' => 'datetime',
             'employment_type' => EmploymentType::class,
         ];
     }

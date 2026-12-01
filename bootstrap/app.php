@@ -14,7 +14,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // Webhooks are called by other servers; they authenticate by signature/token instead.
         $middleware->validateCsrfTokens(except: ['webhooks/*', 'tg/app/*']);
         // Presence (who is at work) and the break lock.
-        $middleware->web(append: [\App\Http\Middleware\TrackPresence::class]);
+        $middleware->web(append: [\App\Http\Middleware\EnsureTwoFactor::class, \App\Http\Middleware\TrackPresence::class]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         //

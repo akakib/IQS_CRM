@@ -31,4 +31,15 @@
             <x-button size="sm" class="mt-2">{{ __('Save office days') }}</x-button>
         </form>
     </x-card>
+
+    {{-- Google Authenticator: a lost or changed phone. The person sets it up again at the next sign-in (owner 2026-12-02). --}}
+    <x-card :title="__('Google Authenticator')" :subtitle="$user->two_factor_confirmed_at ? __('Set up on :d.', ['d' => $user->two_factor_confirmed_at->format('d M Y')]) : __('Not set up yet: asked at the next sign-in.')" class="mt-6 max-w-2xl">
+        @if ($user->two_factor_confirmed_at)
+            <form method="POST" action="{{ route('users.reset-two-factor', $user) }}" id="reset-2fa">@csrf</form>
+            <button type="button" @click="$dispatch('open-confirm', { id: 'reset-2fa', form: 'reset-2fa', label: @js($user->name) })"
+                class="h-8 rounded-lg border border-red-300 px-3 text-sm font-medium text-red-700 hover:bg-red-50">{{ __('Reset authenticator') }}</button>
+            <p class="mt-2 text-xs text-gray-500">{{ __('For a lost or new phone. They are signed out everywhere and set it up again at the next sign-in.') }}</p>
+            <x-confirm-modal id="reset-2fa" :verb="__('Reset')" :message="__('They are signed out on every device and must set up Google Authenticator again.')" />
+        @endif
+    </x-card>
 </x-layouts.app>

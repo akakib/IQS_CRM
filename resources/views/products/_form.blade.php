@@ -48,10 +48,11 @@
         @endphp
         <x-card :title="__('Packs of this product')" class="mt-6">
             <p class="mb-3 text-sm text-gray-500">{{ __('How much one pack holds, in pieces or by weight or volume. Fill only the packs you sell this product in. It is used when an order asks for a custom size, and stays in the CRM.') }}</p>
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {{-- One pack a row at every width: on a computer this card sits in a narrow column, and two side by side squeezed the pack names away. --}}
+            <div class="space-y-2">
                 @foreach (\App\Support\Units::PACKS as $unit)
                     <div class="flex items-center gap-2">
-                        <span class="w-24 shrink-0 text-sm text-gray-700">1 {{ __(\App\Support\Units::CUSTOM[$unit]) }} =</span>
+                        <span class="w-20 shrink-0 whitespace-nowrap text-sm text-gray-700">1 {{ __(\App\Support\Units::CUSTOM[$unit]) }} =</span>
                         <input type="number" step="any" min="0" inputmode="decimal" name="packs[{{ $unit }}][qty]" value="{{ $packs[$unit]['qty'] ?? '' }}" aria-label="{{ __('One :u holds', ['u' => $unit]) }}"
                             class="h-10 w-24 rounded-lg border border-gray-300 px-3 text-sm focus:border-primary focus:outline-none">
                         <x-simple-select name="packs[{{ $unit }}][of]" :options="$ofOptions" :value="$packs[$unit]['of'] ?? 'pcs'" class="w-28" full-width />

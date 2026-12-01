@@ -267,6 +267,7 @@ Route::middleware('auth')->group(function () {
     Route::middleware('can:packaging.create')->group(function () {
         Route::post('/packaging/scan', [PackagingController::class, 'scan'])->name('packaging.scan.post');
         Route::post('/returns/find', [\App\Http\Controllers\ReturnController::class, 'find'])->name('returns.find');
+        Route::post('/returns/receive-many', [\App\Http\Controllers\ReturnController::class, 'receiveMany'])->name('returns.receive-many');
         Route::post('/returns/{order}', [\App\Http\Controllers\ReturnController::class, 'receive'])->name('returns.receive');
         Route::post('/packaging/orders/{order}/pack', [PackagingController::class, 'pack'])->name('packaging.pack');
         Route::post('/packaging/orders/{order}/hold', [PackagingController::class, 'hold'])->name('packaging.hold');

@@ -41,9 +41,17 @@
                 },
             }" @scan="find($event.detail)">
             <x-scan-input :placeholder="__('Scan the returned parcel (label, CN or order no)')" />
+            {{-- Our label torn off or unreadable: the courier's CN, typed by hand. Always here, no scan needed. --}}
+            <form class="mt-3 flex items-center gap-2" x-data="{ cn: '' }" @submit.prevent="if (cn.trim()) { find(cn.trim()); cn = '' }">
+                <input type="text" x-model="cn" inputmode="numeric" autocomplete="off" placeholder="{{ __('No label? Type the courier CN') }}"
+                    class="h-8 min-w-0 flex-1 rounded-lg border border-gray-300 px-3 text-sm focus:border-primary focus:outline-none" aria-label="{{ __('Courier CN') }}">
+                <x-button size="sm" variant="secondary">{{ __('Find by CN') }}</x-button>
+            </form>
             <template x-if="order">
                 <div class="mt-4 space-y-2">
-                    <p class="text-sm font-semibold text-gray-900"><span class="font-mono" x-text="order.order_no"></span> · <span x-text="order.customer"></span></p>
+                    <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-semibold text-gray-900"><span class="font-mono" x-text="order.order_no"></span> <span x-text="order.customer"></span>
+                        <span class="rounded-full px-2 py-0.5 text-xs font-semibold" :class="order.partial ? 'bg-amber-100 text-amber-800' : 'bg-red-50 text-red-700'" x-text="order.status"></span>
+                        <span x-show="order.cn" class="font-mono text-xs font-normal text-gray-500" x-text="'CN ' + order.cn"></span></p>
                     <p x-show="order.partial" class="text-xs text-amber-700">{{ __('Partly delivered: what came back is Good or Damaged, what the customer kept is Customer kept.') }}</p>
                     <p class="text-xs text-gray-500">{{ __('Count each item in the unit it was sold in: how many are good, how many damaged. A part is fine: 0.9 of a 1 kg pack. Tap a name to put the whole line there.') }}</p>
                     <template x-for="i in order.items" :key="i.id">
@@ -79,13 +87,32 @@
     @endif
 
     <x-tabs :tabs="$tabs" :active="$tab" />
-    <x-list.filter-bar :list="$list" :action="route('returns.index')" :placeholder="__('Order no or phone')" :results="$rows" :noun="[__('return'), __('returns')]">
+    <x-list.filter-bar :list="$list" :action="route('returns.index')" :placeholder="__('Order no, phone or CN')" :results="$rows" :noun="[__('return'), __('returns')]">
         <input type="hidden" name="tab" value="{{ $tab }}">
     </x-list.filter-bar>
 
     @if ($rows->isEmpty())
         <x-empty-state :message="$tab === 'waiting' ? __('No returned parcel is on its way back.') : __('No returns received yet.')" />
     @else
+        {{-- Many at once (To receive): tick the fully returned ones that came back whole, then one button. --}}
+        @php $bulk = $canReceive && $tab === 'waiting'; $returnedId = \App\Models\OrderStatus::idFor('returned'); $pickable = $bulk ? $rows->where('status_id', $returnedId)->pluck('id')->values()->all() : []; @endphp
+        <div x-data="{ picked: [], all: @js($pickable) }">
+        @if ($bulk && $pickable)
+            <div class="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5">
+                <label class="flex items-center gap-2 text-sm text-gray-700">
+                    <input type="checkbox" class="h-4 w-4 rounded border-gray-300 text-primary" :checked="picked.length === all.length" @change="picked = $event.target.checked ? [...all] : []">
+                    <span x-text="picked.length ? picked.length + ' ' + @js(__('picked')) : @js(__('Pick all on this page'))"></span>
+                </label>
+                <form id="receive-many" method="POST" action="{{ route('returns.receive-many') }}">
+                    @csrf
+                    <template x-for="id in picked" :key="id"><input type="hidden" name="ids[]" :value="id"></template>
+                    <x-button type="button" size="sm" x-bind:disabled="!picked.length"
+                        @click="$dispatch('open-confirm', { id: 'receive-many', form: 'receive-many', label: picked.length + ' ' + @js(__('parcels')) })">{{ __('Receive picked, all good') }}</x-button>
+                </form>
+            </div>
+            <p class="mb-2 text-xs text-gray-500">{{ __('For parcels that came back whole. One with something damaged or missing, or a partly delivered one, is scanned by itself.') }}</p>
+            <x-confirm-modal id="receive-many" :verb="__('Receive')" :danger="false" :message="__('Every item of these parcels goes back on the shelf as Good.')" />
+        @endif
         <div class="space-y-2">
             @foreach ($rows as $o)
                 @php
@@ -94,6 +121,9 @@
                     $c = ($received[$o->id] ?? collect())->pluck('n', 'c');
                 @endphp
                 <div @class(['flex flex-col gap-1 rounded-xl border bg-white p-4 sm:flex-row sm:items-center sm:gap-3', 'border-red-300 bg-red-50' => $late, 'border-gray-200' => ! $late])>
+                    @if ($bulk && in_array($o->id, $pickable, true))
+                        <input type="checkbox" class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary" value="{{ $o->id }}" x-model.number="picked" aria-label="{{ __('Pick :no', ['no' => $o->order_no]) }}">
+                    @endif
                     <div class="min-w-0 flex-1">
                         <p class="text-sm font-medium text-gray-900"><a href="{{ route('orders.show', $o->id) }}" class="font-mono hover:underline">{{ $o->order_no }}</a> · {{ $o->ship_name }}
                             <span class="text-xs text-gray-500">· {{ __($statuses[$o->status_id]['name'] ?? '') }}</span></p>
@@ -121,6 +151,7 @@
                     @endif
                 </div>
             @endforeach
+        </div>
         </div>
         <div class="mt-4">{{ $rows->links() }}</div>
     @endif

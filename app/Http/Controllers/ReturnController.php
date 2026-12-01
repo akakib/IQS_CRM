@@ -31,7 +31,9 @@ class ReturnController extends Controller
         $states = OrderStatus::idsFor(ReturnService::STATES);
 
         $base = DB::table('orders as o')->whereIn('o.status_id', $states)
-            ->when($q !== '', fn ($w) => $w->where(fn ($s) => \App\Support\Phone::orWhereOrder($s->where('o.order_no', strtoupper($q)), $digits)));
+            // Order no, phone, or the courier's CN (the list finds a parcel whose own label is gone).
+            ->when($q !== '', fn ($w) => $w->where(fn ($s) => \App\Support\Phone::orWhereOrder($s->where('o.order_no', strtoupper($q)), $digits)
+                ->orWhereExists(fn ($e) => $e->selectRaw('1')->from('shipments as sc')->whereColumn('sc.order_id', 'o.id')->where('sc.consignment_id', preg_replace('/\D+/', '', $q) ?: '-'))));
         $rows = (clone $base)->when($tab === 'waiting', fn ($w) => $w->whereNull('o.return_received_at'), fn ($w) => $w->whereNotNull('o.return_received_at'))
             ->leftJoin('users as u', 'u.id', '=', 'o.return_received_by')->leftJoin('shipments as s', 's.id', '=', 'o.active_shipment_id')
             ->orderByDesc($tab === 'waiting' ? 'o.id' : 'o.return_received_at')
@@ -72,12 +74,38 @@ class ReturnController extends Controller
 
         return response()->json(['ok' => true, 'level' => 'ok', 'message' => __(':no: mark each item.', ['no' => $order->order_no]), 'order' => [
             'id' => $order->id, 'order_no' => $order->order_no, 'customer' => $order->ship_name, 'partial' => $key === 'partial_delivered',
+            'status' => __(OrderStatus::map()[$order->status_id]['name']), 'cn' => DB::table('shipments')->where('id', $order->active_shipment_id)->value('consignment_id'),
             // The pack each one was sold in ("1 kg"): the amounts are typed in that unit.
             'items' => DB::table('order_items as i')->leftJoin('product_variants as v', 'v.id', '=', 'i.variant_id')->leftJoin('products as p', 'p.id', '=', 'v.product_id')->where('i.order_id', $order->id)
                 ->get(['i.id', 'i.name_snapshot', 'i.qty', 'i.unit', 'v.name as pack', 'p.image_url'])
                 ->map(fn ($i) => ['id' => $i->id, 'name' => $i->name_snapshot, 'qty' => (float) $i->qty, 'unit' => $i->unit, 'image' => $i->image_url,
                     'pack' => $i->pack && ! in_array(strtolower($i->pack), ['default', ''], true) && ! str_contains($i->name_snapshot, $i->pack) ? $i->pack : null])->values(),
         ]]);
+    }
+
+    /**
+     * Many parcels taken in at once, every item Good (back on the shelf). Only fully returned ones: a partly
+     * delivered parcel needs each item marked (what the customer kept), so it stays one by one. One that has
+     * something damaged or missing is scanned by itself too.
+     */
+    public function receiveMany(Request $request): \Illuminate\Http\RedirectResponse
+    {
+        $data = $request->validate(['ids' => ['required', 'array', 'min:1', 'max:100'], 'ids.*' => ['integer']]);
+        $returned = OrderStatus::idsFor(['returned']);
+        $done = 0;
+        foreach (Order::whereIn('id', $data['ids'])->whereIn('status_id', $returned)->whereNull('return_received_at')->orderBy('id')->get() as $order) {
+            $lines = DB::table('order_items')->where('order_id', $order->id)->pluck('id')->mapWithKeys(fn ($id) => [$id => 'good'])->all();
+            try {
+                $this->returns->receive($order, $lines, $request->user());
+                $done++;
+            } catch (\Illuminate\Validation\ValidationException) {
+                // Received by someone else in the meantime: skipped, the count says so.
+            }
+        }
+        $skipped = count($data['ids']) - $done;
+
+        return back()->with($done ? 'success' : 'error', trans_choice(':n parcel received, every item good.|:n parcels received, every item good.', $done, ['n' => $done])
+            .($skipped ? ' '.trans_choice(':n was left as it is.|:n were left as they are.', $skipped, ['n' => $skipped]) : ''));
     }
 
     public function receive(Request $request, Order $order): JsonResponse

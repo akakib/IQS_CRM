@@ -1004,6 +1004,40 @@ class PackagingTest extends TestCase
         DB::table('order_events')->insert(['order_id' => $o->id, 'to_status_id' => OrderStatus::idFor('returned'), 'source' => 'webhook', 'created_at' => \Illuminate\Support\Carbon::parse($when)]);
     }
 
+    public function test_returns_are_found_by_the_courier_cn_and_many_whole_parcels_are_received_at_once(): void
+    {
+        $this->actingAs($this->desk)->postJson('/products/stock/'.$this->dates->id, ['qty' => 10]);
+        $a = $this->booked('01811111111', [['variant_id' => $this->dates->id, 'qty' => 2]]);
+        $b = $this->booked('01822222222', [['variant_id' => $this->dates->id, 'qty' => 1]]);
+        $c = $this->booked('01833333333', [['variant_id' => $this->dates->id, 'qty' => 1]]);
+        $this->actingAs($this->packer);
+        foreach ([$a, $b, $c] as $o) {
+            $this->packIt($o);
+        }
+        $this->returned($a);
+        $this->returned($b);
+        DB::table('orders')->where('id', $c->id)->update(['status_id' => OrderStatus::idFor('partial_delivered')]);
+        $ship = DB::table('shipments')->where('id', $a->fresh()->active_shipment_id);
+        $ship->update(['consignment_id' => '555001', 'tracking_code' => 'SFR1TESTCODE']);
+
+        // Our label is gone: the CN typed by hand (with spaces or CN before it), or the courier's own sticker, finds it and says what it is.
+        $this->postJson('/returns/find', ['code' => ' CN 555 001 '])->assertJson(['ok' => true, 'order' => ['order_no' => $a->order_no, 'status' => 'Returned', 'cn' => '555001', 'partial' => false]]);
+        $this->postJson('/returns/find', ['code' => 'https://steadfast.com.bd/t/SFR1TESTCODE'])->assertJson(['ok' => true, 'order' => ['order_no' => $a->order_no]]);
+        $this->postJson('/returns/find', ['code' => $c->order_no])->assertJson(['ok' => true, 'order' => ['partial' => true]]);
+        $this->get('/returns?q=555001')->assertOk()->assertSee($a->order_no)->assertDontSee($b->order_no);
+
+        // Many at once: the fully returned ones go back on the shelf as Good; the partly delivered one is left for a scan.
+        $this->get('/returns')->assertOk()->assertSee('Receive picked, all good');
+        $before = $this->dates->fresh()->stock_qty;
+        $this->post('/returns/receive-many', ['ids' => [$a->id, $b->id, $c->id]])->assertSessionHas('success', '2 parcels received, every item good. 1 was left as it is.');
+        $this->assertSame($before + 3, $this->dates->fresh()->stock_qty);
+        $this->assertNotNull($a->fresh()->return_received_at);
+        $this->assertNull($c->fresh()->return_received_at);
+        $this->assertDatabaseHas('return_items', ['order_id' => $b->id, 'condition' => 'good']);
+        $this->post('/returns/receive-many', ['ids' => [$a->id]])->assertSessionHas('error'); // not twice
+        $this->assertSame($before + 3, $this->dates->fresh()->stock_qty);
+    }
+
     public function test_a_returned_parcel_is_received_item_by_item_and_good_items_go_back_on_the_shelf(): void
     {
         $this->actingAs($this->desk)->postJson('/products/stock/'.$this->dates->id, ['qty' => 3]);

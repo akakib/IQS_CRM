@@ -26,12 +26,23 @@ class ReturnService
 
     public function __construct(private OrderService $orders, private StockService $stock) {}
 
-    /** A scanned label, CN or order number: the returned order it belongs to. */
+    /**
+     * A scanned label, CN or order number: the returned order it belongs to. The courier's own sticker works too:
+     * its QR is the tracking code, often inside a link, and a CN typed by hand may carry spaces or a "CN" before it.
+     */
     public function find(string $code): ?Order
     {
         $code = trim($code);
+        if (str_contains($code, '/')) {
+            $code = (string) last(array_filter(explode('/', (string) parse_url($code, PHP_URL_PATH))));
+        }
+        $code = preg_replace('/^(cn|id)[\s:#-]*/i', '', str_replace(' ', '', $code));
+        if ($code === '') {
+            return null;
+        }
         $orderId = DB::table('shipment_labels')->where('barcode', $code)->value('order_id')
-            ?? DB::table('shipments')->where('consignment_id', $code)->value('order_id')
+            ?? DB::table('shipments')->where('consignment_id', $code)->orderByDesc('id')->value('order_id')
+            ?? DB::table('shipments')->where('tracking_code', $code)->orderByDesc('id')->value('order_id')
             ?? DB::table('orders')->where('order_no', strtoupper(preg_replace('/-\d+$/', '', $code)))->value('id');
 
         return $orderId ? Order::find($orderId) : null;

@@ -43,6 +43,54 @@ class MarketingTest extends TestCase
             'paid_bdt' => $paid, 'due_date' => $due, 'payment_method_id' => DB::table('payment_methods')->value('id')], $this->owner);
     }
 
+    /** Owner 2026-12-02: a vendor's accounts (several, mobile or bank) and which of them a payment went to. */
+    public function test_vendor_accounts_are_kept_and_a_payment_names_one_of_them(): void
+    {
+        $this->actingAs($this->owner);
+        $method = DB::table('payment_methods')->value('id');
+        $this->post(route('usd-lots.vendors.store'), ['name' => 'Sayem-Fund-127', 'accounts' => [
+            ['kind' => 'bkash', 'account_no' => '017 1234-5678'],
+            ['kind' => 'bank', 'account_no' => '1234567890', 'bank_name' => 'City Bank, Gulshan', 'holder_name' => 'Sayem'],
+            ['kind' => 'nagad', 'account_no' => ''], // an empty row: skipped
+        ]])->assertSessionHasNoErrors();
+        $v = DB::table('ad_vendors')->where('name', 'Sayem-Fund-127')->value('id');
+        $acc = DB::table('ad_vendor_accounts')->where('vendor_id', $v)->orderBy('id')->get();
+        $this->assertSame([['bkash', '01712345678'], ['bank', '1234567890']], $acc->map(fn ($a) => [$a->kind, $a->account_no])->all());
+        $this->get(route('usd-lots.index'))->assertOk()->assertSee('bKash · 01712345678')->assertSee('Bank · City Bank, Gulshan · 1234567890 · Sayem');
+
+        // Wrong numbers are refused, nothing saved.
+        $this->post(route('usd-lots.vendors.store'), ['name' => 'X1', 'accounts' => [['kind' => 'bkash', 'account_no' => '12345']]])->assertSessionHasErrors('accounts.0.account_no');
+        $this->post(route('usd-lots.vendors.store'), ['name' => 'X2', 'accounts' => [['kind' => 'bank', 'account_no' => '999']]])->assertSessionHasErrors('accounts.0.bank_name');
+        $this->post(route('usd-lots.vendors.store'), ['name' => 'X3', 'accounts' => [['kind' => 'paypal', 'account_no' => '999']]])->assertSessionHasErrors('accounts.0.kind');
+        $this->assertSame(0, DB::table('ad_vendors')->whereIn('name', ['X1', 'X2', 'X3'])->count());
+
+        // A payment to one of their accounts; never to another vendor's, nor to one taken off.
+        $this->post(route('usd-lots.payments.store'), ['vendor_id' => $v, 'amount_bdt' => 5000, 'paid_on' => today()->toDateString(), 'payment_method_id' => $method, 'vendor_account_id' => $acc[0]->id])->assertSessionHasNoErrors();
+        $this->assertSame($acc[0]->id, (int) DB::table('vendor_payments')->where('vendor_id', $v)->value('vendor_account_id'));
+        $other = DB::table('ad_vendor_accounts')->insertGetId(['vendor_id' => $this->vendor, 'kind' => 'rocket', 'account_no' => '01811111111', 'is_active' => true]);
+        $this->post(route('usd-lots.payments.store'), ['vendor_id' => $v, 'amount_bdt' => 100, 'paid_on' => today()->toDateString(), 'payment_method_id' => $method, 'vendor_account_id' => $other])->assertSessionHasErrors('vendor_account_id');
+        // Without an account: still allowed (an old vendor with none saved).
+        $this->post(route('usd-lots.payments.store'), ['vendor_id' => $this->vendor, 'amount_bdt' => 100, 'paid_on' => today()->toDateString(), 'payment_method_id' => $method])->assertSessionHasNoErrors();
+        // The ledger and the latest payments say where it went.
+        $this->get(route('usd-lots.vendor', $v))->assertSee('to bKash · 01712345678');
+        $this->get(route('usd-lots.index'))->assertSee('01712345678');
+
+        // Edit: the bank changed, the bKash removed, a Rocket added. The removed one stays for the old payment, off the list.
+        $this->put(route('usd-lots.vendors.update', $v), ['name' => 'Sayem-Fund-127', 'accounts' => [
+            ['id' => $acc[1]->id, 'kind' => 'bank', 'account_no' => '1234567890', 'bank_name' => 'City Bank, Banani'],
+            ['kind' => 'rocket', 'account_no' => '01911111111'],
+        ]])->assertSessionHasNoErrors();
+        $live = DB::table('ad_vendor_accounts')->where('vendor_id', $v)->where('is_active', true)->orderBy('id')->get();
+        $this->assertSame(['City Bank, Banani', null], $live->pluck('bank_name')->all());
+        $this->assertSame(0, (int) DB::table('ad_vendor_accounts')->where('id', $acc[0]->id)->value('is_active'));
+        $this->get(route('usd-lots.vendor', $v))->assertSee('to bKash · 01712345678'); // the old payment still names it
+        $this->post(route('usd-lots.payments.store'), ['vendor_id' => $v, 'amount_bdt' => 100, 'paid_on' => today()->toDateString(), 'payment_method_id' => $method, 'vendor_account_id' => $acc[0]->id])->assertSessionHasErrors('vendor_account_id');
+        // Another vendor's account id sent on this vendor's form is not taken over.
+        $this->put(route('usd-lots.vendors.update', $v), ['name' => 'Sayem-Fund-127', 'accounts' => [['id' => $other, 'kind' => 'bkash', 'account_no' => '01722222222']]])->assertSessionHasNoErrors();
+        $this->assertSame('01811111111', DB::table('ad_vendor_accounts')->where('id', $other)->value('account_no'));
+        $this->assertSame($this->vendor, (int) DB::table('ad_vendor_accounts')->where('id', $other)->value('vendor_id'));
+    }
+
     public function test_spend_uses_oldest_lot_first_and_rebuilds_when_a_day_changes(): void
     {
         $this->lot(100, 120, '2026-09-01');

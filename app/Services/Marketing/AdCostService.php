@@ -46,7 +46,7 @@ class AdCostService
     {
         DB::table('vendor_payments')->insert([
             'vendor_id' => $vendorId, 'lot_id' => $d['lot_id'] ?? null, 'amount_bdt' => $d['amount_bdt'], 'paid_on' => $d['paid_on'],
-            'payment_method_id' => $d['payment_method_id'] ?? null, 'transaction_ref' => $d['transaction_ref'] ?? null,
+            'payment_method_id' => $d['payment_method_id'] ?? null, 'vendor_account_id' => $d['vendor_account_id'] ?? null, 'transaction_ref' => $d['transaction_ref'] ?? null,
             'note' => $d['note'] ?? null, 'created_by' => $by->id, 'created_at' => now(),
         ]);
         $this->logger->log('vendor_payment.created', ['ad_vendor', $vendorId], null, $d);
@@ -106,9 +106,12 @@ class AdCostService
             $rows->push(['date' => $l->purchased_on, 'order' => 1, 'kind' => 'lot', 'usd' => (float) $l->usd, 'rate' => (float) $l->rate,
                 'amount' => (float) $l->bdt_total, 'ref' => null, 'note' => $l->note, 'id' => $l->id]);
         }
-        foreach (DB::table('vendor_payments as p')->leftJoin('payment_methods as m', 'm.id', '=', 'p.payment_method_id')->where('p.vendor_id', $vendorId)->get(['p.*', 'm.name as method']) as $p) {
+        foreach (DB::table('vendor_payments as p')->leftJoin('payment_methods as m', 'm.id', '=', 'p.payment_method_id')->leftJoin('ad_vendor_accounts as a', 'a.id', '=', 'p.vendor_account_id')
+            ->where('p.vendor_id', $vendorId)->get(['p.*', 'm.name as method', 'a.kind', 'a.account_no', 'a.bank_name', 'a.holder_name']) as $p) {
+            // Paid to which of their accounts (owner 2026-12-02), in the ledger's ref.
+            $to = $p->account_no ? __('to :a', ['a' => \App\Http\Controllers\UsdLotController::accountLabel($p)]) : '';
             $rows->push(['date' => $p->paid_on, 'order' => 2, 'kind' => 'payment', 'usd' => null, 'rate' => null,
-                'amount' => -(float) $p->amount_bdt, 'ref' => trim(($p->method ?? '').' '.($p->transaction_ref ?? '')) ?: null, 'note' => $p->note, 'id' => $p->id]);
+                'amount' => -(float) $p->amount_bdt, 'ref' => trim(collect([trim(($p->method ?? '').' '.($p->transaction_ref ?? '')), $to])->filter()->join(' · ')) ?: null, 'note' => $p->note, 'id' => $p->id]);
         }
         $balance = 0.0;
 

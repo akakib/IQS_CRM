@@ -71,9 +71,22 @@
             @can('marketing.create')
             <section x-show="tab === 'pay'" x-cloak class="max-w-md">
                 <x-card :title="__('Pay a vendor')">
-                    <form method="POST" action="{{ route('usd-lots.payments.store') }}" class="space-y-2">
+                    @php
+                        // Paid to: the picked vendor's own accounts only (owner 2026-12-02). One list per vendor, only the picked one in the page.
+                        $byVendor = $accounts->groupBy('vendor_id')->map(fn ($g) => $g->mapWithKeys(fn ($a) => [$a->id => \App\Http\Controllers\UsdLotController::accountLabel($a)])->all());
+                    @endphp
+                    <form method="POST" action="{{ route('usd-lots.payments.store') }}" class="space-y-2" x-data="{ vendorId: @js((string) old('vendor_id', '')), has: {{ \Illuminate\Support\Js::from($byVendor->keys()->map(fn ($k) => (string) $k)->values()) }} }">
                         @csrf
-                        <x-simple-select name="vendor_id" :options="$vendorOptions" :value="old('vendor_id')" :placeholder="__('Choose the vendor')" full-width class="w-full" />
+                        <div @select-change.stop="vendorId = String($event.detail ?? '')">
+                            <x-simple-select name="vendor_id" :options="$vendorOptions" :value="old('vendor_id')" :placeholder="__('Choose the vendor')" full-width class="w-full" />
+                        </div>
+                        @foreach ($byVendor as $vid => $opts)
+                            <template x-if="vendorId === @js((string) $vid)">
+                                <div><x-simple-select name="vendor_account_id" :options="$opts" :value="(string) old('vendor_id') === (string) $vid ? old('vendor_account_id') : null" :placeholder="__('Paid to which of their accounts')" full-width class="w-full" /></div>
+                            </template>
+                        @endforeach
+                        <p x-show="vendorId && ! has.includes(vendorId)" x-cloak class="text-xs text-gray-500">{{ __('This vendor has no account saved. Add one on the Vendors tab (Edit).') }}</p>
+                        @error('vendor_account_id')<p class="text-xs text-red-600">{{ $message }}</p>@enderror
                         <input type="number" name="amount_bdt" step="0.01" min="1" required placeholder="{{ __('Amount (৳)') }}" class="{{ $input }}">
                         <x-date-input name="paid_on" :value="today()->toDateString()" :max="today()->toDateString()" :clearable="false" full-width />
                         <x-simple-select name="payment_method_id" :options="$methods" :value="old('payment_method_id')" :placeholder="__('How it was paid')" full-width class="w-full" />
@@ -107,6 +120,7 @@
                             <x-date-input name="opening_on" :value="$v->opening_on" :max="today()->toDateString()" :placeholder="__('As of')" full-width />
                         </div>
                     </div></div>
+                    <div class="w-full">@include('marketing._vendor-accounts', ['list' => $v->accounts])</div>
                     <button class="text-xs font-medium text-primary hover:underline">{{ __('Save') }}</button><button type="button" @click="edit = false" class="text-xs text-gray-500">{{ __('Cancel') }}</button></form>@endcan
                 <div class="flex items-center justify-between" x-show="! edit">
                     <p class="font-medium text-gray-800"><a href="{{ route('usd-lots.vendor', $v->id) }}" class="hover:text-primary hover:underline">{{ $v->name }}</a> @can('marketing.create')<button type="button" @click="edit = true" class="ml-1 text-xs font-normal text-primary hover:underline">{{ __('Edit') }}</button>@endcan</p>
@@ -119,6 +133,11 @@
                     @endif
                 </div>
                 <p class="mt-1 text-xs text-gray-500">@if ($v->opening){{ __('Opening :o', ['o' => ($v->opening < 0 ? '-' : '').$tk(abs($v->opening))]) }} · @endif{{ __('Bought :b · paid :p', ['b' => $tk($v->bought), 'p' => $tk($v->paid)]) }}@if ($v->next_due) · {{ __('due by :d', ['d' => date('d M', strtotime($v->next_due))]) }}@endif</p>
+                @if ($v->accounts->isNotEmpty())
+                    <ul class="mt-2 space-y-0.5 text-xs text-gray-700">
+                        @foreach ($v->accounts as $a)<li class="select-all">{{ \App\Http\Controllers\UsdLotController::accountLabel($a) }}</li>@endforeach
+                    </ul>
+                @endif
                 <a href="{{ route('usd-lots.vendor', $v->id) }}" class="mt-2 inline-block text-xs font-medium text-primary hover:underline">{{ __('Full ledger') }}</a>
             </div>
         @empty
@@ -189,6 +208,7 @@
                             <x-date-input name="opening_on" :value="null" :max="today()->toDateString()" :placeholder="__('As of')" full-width />
                         </div>
                     </div>
+                        @include('marketing._vendor-accounts', ['list' => []])
                         <x-button class="w-full">{{ __('Add vendor') }}</x-button>
                     </form>
                 </x-modal>

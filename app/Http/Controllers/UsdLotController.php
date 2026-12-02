@@ -12,7 +12,18 @@ use Illuminate\View\View;
 /** Marketing > USD lots: dollars bought from vendors, what is left (FIFO) and what we still owe. */
 class UsdLotController extends Controller
 {
+    /** The kinds of account a vendor is paid to (owner 2026-12-02); the mobile ones are an 11-digit number. */
+    public const ACCOUNT_KINDS = ['bkash' => 'bKash', 'nagad' => 'Nagad', 'rocket' => 'Rocket', 'upay' => 'Upay', 'bank' => 'Bank', 'other' => 'Other'];
+
+    private const MOBILE_KINDS = ['bkash', 'nagad', 'rocket', 'upay'];
+
     public function __construct(private AdCostService $costs, private ActivityLogger $logger) {}
+
+    /** "bKash · 01712345678", "Bank · City Bank · 1234567890 · Karim". */
+    public static function accountLabel(object $a): string
+    {
+        return collect([self::ACCOUNT_KINDS[$a->kind] ?? $a->kind, $a->bank_name, $a->account_no, $a->holder_name])->filter()->join(' · ');
+    }
 
     public function index(Request $request): View
     {
@@ -25,17 +36,20 @@ class UsdLotController extends Controller
             ->orderByDesc('l.purchased_on')->orderByDesc('l.id')
             ->select('l.*', 'v.name as vendor')->paginate($perPage)->withQueryString();
 
+        $accounts = DB::table('ad_vendor_accounts')->where('is_active', true)->orderBy('id')->get()->groupBy('vendor_id');
+
         return view('marketing.lots', [
             'lots' => $lots,
-            'vendors' => $vendors = $this->costs->vendorBalances(),
+            'vendors' => $vendors = $this->costs->vendorBalances()->each(fn ($v) => $v->accounts = $accounts->get($v->id, collect())->values()),
+            'accounts' => $accounts->flatten(1),
             'totals' => ['due' => $vendors->sum('due'), 'advance' => $vendors->sum('advance'),
                 'usd_left' => (float) DB::table('usd_lots')->sum('usd_remaining'),
                 'usd_month' => (float) DB::table('usd_lots')->where('purchased_on', '>=', today()->startOfMonth()->toDateString())->sum('usd'),
                 'bdt_month' => (float) DB::table('usd_lots')->where('purchased_on', '>=', today()->startOfMonth()->toDateString())->sum('bdt_total')],
             'methods' => DB::table('payment_methods')->where('is_active', true)->orderBy('name')->pluck('name', 'id')->all(),
             'payments' => DB::table('vendor_payments as p')->join('ad_vendors as v', 'v.id', '=', 'p.vendor_id')
-                ->leftJoin('payment_methods as m', 'm.id', '=', 'p.payment_method_id')
-                ->orderByDesc('p.id')->limit(10)->get(['p.*', 'v.name as vendor', 'm.name as method']),
+                ->leftJoin('payment_methods as m', 'm.id', '=', 'p.payment_method_id')->leftJoin('ad_vendor_accounts as a', 'a.id', '=', 'p.vendor_account_id')
+                ->orderByDesc('p.id')->limit(10)->get(['p.*', 'v.name as vendor', 'm.name as method', 'a.kind as to_kind', 'a.account_no as to_no', 'a.bank_name as to_bank', 'a.holder_name as to_holder']),
             'filters' => ['vendor' => $vendor, 'open' => $request->query('open') === '1'],
             'perPage' => $perPage,
         ]);
@@ -47,6 +61,61 @@ class UsdLotController extends Controller
         $v = $this->costs->vendorBalances()->firstWhere('id', $vendor) ?? abort(404);
 
         return view('marketing.vendor', ['vendor' => $v, 'rows' => $this->costs->ledger($vendor)->reverse()->values()]);
+    }
+
+    /**
+     * The accounts typed on the vendor form: accounts[i][id|kind|account_no|bank_name|holder_name]. A mobile account is
+     * an 11-digit number; a bank account needs the bank. Empty rows are skipped.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function accountRows(Request $request): array
+    {
+        $request->validate([
+            'accounts' => ['nullable', 'array', 'max:10'],
+            'accounts.*.id' => ['nullable', 'integer'],
+            'accounts.*.kind' => ['nullable', 'in:'.implode(',', array_keys(self::ACCOUNT_KINDS))],
+            'accounts.*.account_no' => ['nullable', 'string', 'max:40'],
+            'accounts.*.bank_name' => ['nullable', 'string', 'max:80'],
+            'accounts.*.holder_name' => ['nullable', 'string', 'max:120'],
+        ]);
+        $rows = [];
+        foreach ((array) $request->input('accounts', []) as $i => $a) {
+            $no = trim((string) ($a['account_no'] ?? ''));
+            if ($no === '') {
+                continue;
+            }
+            $kind = $a['kind'] ?? 'bkash';
+            if (in_array($kind, self::MOBILE_KINDS, true)) {
+                $no = preg_replace('/\D/', '', $no);
+                if (! preg_match('/^01[3-9]\d{8}$/', $no)) {
+                    throw \Illuminate\Validation\ValidationException::withMessages(["accounts.$i.account_no" => __(':k number must be 11 digits, like 01712345678.', ['k' => self::ACCOUNT_KINDS[$kind]])]);
+                }
+            }
+            if ($kind === 'bank' && trim((string) ($a['bank_name'] ?? '')) === '') {
+                throw \Illuminate\Validation\ValidationException::withMessages(["accounts.$i.bank_name" => __('Write the bank name for the bank account.')]);
+            }
+            $rows[] = ['id' => isset($a['id']) ? (int) $a['id'] : null, 'kind' => $kind, 'account_no' => $no,
+                'bank_name' => trim((string) ($a['bank_name'] ?? '')) ?: null, 'holder_name' => trim((string) ($a['holder_name'] ?? '')) ?: null];
+        }
+
+        return $rows;
+    }
+
+    /** Saves the vendor's accounts as typed: changed ones updated, new ones added, removed ones kept off (old payments still name them). */
+    private function syncAccounts(int $vendor, array $rows): void
+    {
+        $keep = [];
+        foreach ($rows as $r) {
+            $fields = ['kind' => $r['kind'], 'account_no' => $r['account_no'], 'bank_name' => $r['bank_name'], 'holder_name' => $r['holder_name'], 'is_active' => true, 'updated_at' => now()];
+            if ($r['id'] && DB::table('ad_vendor_accounts')->where('id', $r['id'])->where('vendor_id', $vendor)->update($fields) !== false
+                && DB::table('ad_vendor_accounts')->where('id', $r['id'])->where('vendor_id', $vendor)->exists()) {
+                $keep[] = $r['id'];
+            } else {
+                $keep[] = DB::table('ad_vendor_accounts')->insertGetId($fields + ['vendor_id' => $vendor, 'created_at' => now()]);
+            }
+        }
+        DB::table('ad_vendor_accounts')->where('vendor_id', $vendor)->whereNotIn('id', $keep ?: [0])->update(['is_active' => false, 'updated_at' => now()]);
     }
 
     /** Opening balance as typed: an amount and which way it goes (we owe them, or they hold our advance). */
@@ -62,7 +131,13 @@ class UsdLotController extends Controller
     {
         $data = $request->validate(['name' => ['required', 'string', 'max:120', 'unique:ad_vendors,name'], 'phone' => ['nullable', 'regex:/^01[3-9]\d{8}$/'], 'note' => ['nullable', 'string', 'max:255']]);
         $data += $this->opening($request);
-        $id = DB::table('ad_vendors')->insertGetId($data + ['is_active' => true, 'created_at' => now(), 'updated_at' => now()]);
+        $accounts = $this->accountRows($request);
+        $id = DB::transaction(function () use ($data, $accounts) {
+            $id = DB::table('ad_vendors')->insertGetId($data + ['is_active' => true, 'created_at' => now(), 'updated_at' => now()]);
+            $this->syncAccounts($id, $accounts);
+
+            return $id;
+        });
         $this->logger->log('ad_vendor.created', ['ad_vendor', $id], null, $data);
 
         return back()->with('success', __('Vendor added.'));
@@ -96,9 +171,14 @@ class UsdLotController extends Controller
             'amount_bdt' => ['required', 'numeric', 'min:1'],
             'paid_on' => ['required', 'date', 'before_or_equal:today'],
             'payment_method_id' => ['required', 'integer', 'exists:payment_methods,id'],
+            'vendor_account_id' => ['nullable', 'integer'],
             'transaction_ref' => ['nullable', 'string', 'max:100'],
             'note' => ['nullable', 'string', 'max:255'],
         ]);
+        // Paid to: one of this vendor's own accounts, never another vendor's.
+        if (! empty($data['vendor_account_id']) && ! DB::table('ad_vendor_accounts')->where('id', $data['vendor_account_id'])->where('vendor_id', $data['vendor_id'])->where('is_active', true)->exists()) {
+            return back()->withInput()->withErrors(['vendor_account_id' => __('Choose one of this vendor\'s accounts.')]);
+        }
         $this->costs->pay((int) $data['vendor_id'], $data, $request->user());
 
         return back()->with('success', __('Payment recorded.'));
@@ -110,7 +190,11 @@ class UsdLotController extends Controller
         $data = $request->validate(['name' => ['required', 'string', 'max:120', \Illuminate\Validation\Rule::unique('ad_vendors', 'name')->ignore($vendor)], 'phone' => ['nullable', 'regex:/^01[3-9]\d{8}$/']]);
         $data += $this->opening($request);
         abort_unless(DB::table('ad_vendors')->where('id', $vendor)->exists(), 404);
-        DB::table('ad_vendors')->where('id', $vendor)->update($data + ['updated_at' => now()]);
+        $accounts = $this->accountRows($request);
+        DB::transaction(function () use ($vendor, $data, $accounts) {
+            DB::table('ad_vendors')->where('id', $vendor)->update($data + ['updated_at' => now()]);
+            $this->syncAccounts($vendor, $accounts);
+        });
         $this->logger->log('ad_vendor.updated', ['ad_vendor', $vendor], null, $data);
 
         return back()->with('success', __('Vendor saved.'));

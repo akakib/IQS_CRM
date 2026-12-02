@@ -355,7 +355,7 @@ class PackagingTest extends TestCase
         // the packer's card is red and says why, with Print label instead of Done.
         DB::table('shipment_labels')->where('barcode', $old)->update(['printed_at' => now()]);
         DB::table('orders')->where('id', $a->id)->update(['current_version' => 2]);
-        $this->get(route('packaging.index', ['filter' => 'ongoing']))->assertOk()->assertSee('Changed after the label was printed')->assertSee('Print label');
+        $this->get(route('packaging.index', ['filter' => 'ongoing']))->assertOk()->assertSee('Order changed: print the new label')->assertSee('Print label');
 
         // One label: the new label, never the old one; the old one is voided.
         $one = $this->postJson(route('packaging.station-label'), ['code' => $a->order_no])->assertJsonPath('ok', true)->json('sticker');
@@ -1040,13 +1040,13 @@ class PackagingTest extends TestCase
 
         // The packer's page: the order is red, says why and what changed; the pack scan of the new label says it too.
         $this->actingAs($this->packer)->get('/packaging?show=ongoing')->assertOk()->assertSee($a->order_no)
-            ->assertSee('Changed after the label was printed: check the box, use the new label');
+            ->assertSee('Order changed: print the new label');
         $this->postJson('/packaging/scan', ['code' => $this->label($a)])->assertJson(['ok' => true, 'level' => 'edited', 'message' => 'This order was edited after its label was printed: check every item, then press Packed.']);
         $this->postJson('/packaging/scan', ['code' => $old])->assertJson(['ok' => false]); // the old label never scans
 
         // Packed: no longer red.
         $this->packIt($a);
-        $this->get('/packaging?show=ongoing')->assertDontSee('Changed after the label was printed');
+        $this->get('/packaging?show=ongoing')->assertDontSee('Order changed: print the new label');
     }
 
     public function test_a_full_box_size_takes_its_stock_from_the_piece_size(): void

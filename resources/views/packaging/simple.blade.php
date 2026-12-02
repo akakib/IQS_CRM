@@ -172,7 +172,7 @@
                             <p class="text-sm text-gray-500">{{ collect([$o->ship_thana, \App\Support\BdDistricts::name($o->ship_district)])->filter()->unique()->join(', ') ?: '-' }} · {{ trans_choice(':count item|:count items', $its->count(), ['count' => $its->count()]) }}</p>
                             @if ($repack)<p class="mt-1 text-sm font-semibold text-red-700">{{ __('Changed after packing: open the box and pack it again') }}</p>@endif
                             @if ($stale)
-                                <p class="mt-1 text-sm font-semibold text-red-700">{{ __('Changed after the label was printed: check the box, use the new label') }}</p>
+                                <p class="mt-1 text-sm font-semibold text-red-700">{{ __('Order changed: print the new label') }}</p>
                                 @if ($what = $changed[$o->id] ?? null)<p class="mt-0.5 text-sm text-red-800">{{ \Illuminate\Support\Str::before($what, ' · reason:') }}</p>@endif
                             @endif
                         </div>

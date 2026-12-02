@@ -85,6 +85,9 @@
             @endcan
 
             <section x-show="tab === 'vendors'" x-cloak class="space-y-4">
+                @can('marketing.create')
+                <div class="flex justify-end"><x-button type="button" size="sm" @click="$dispatch('open-modal', 'add-vendor')">+ {{ __('Add vendor') }}</x-button></div>
+                @endcan
                 <div>
     <div class="grid gap-3 md:grid-cols-2">
         @forelse ($vendors as $v)
@@ -123,30 +126,6 @@
         @endforelse
     </div>
                 </div>
-                @can('marketing.create')
-                <div class="max-w-md">
-                <x-card :title="__('Add a vendor')">
-                    <form method="POST" action="{{ route('usd-lots.vendors.store') }}" class="space-y-2">
-                        @csrf
-                        <input name="name" required maxlength="120" placeholder="{{ __('Vendor name') }}" class="{{ $input }}">
-                        <input name="phone" inputmode="tel" placeholder="{{ __('Phone (optional)') }}" class="{{ $input }}">
-                        <div x-data="{ side: @js('due') }" class="space-y-1.5">
-                        <p class="text-xs font-medium text-gray-600">{{ __('Balance before using the app (optional)') }}</p>
-                        <input type="hidden" name="opening_side" :value="side">
-                        <div class="flex gap-1.5">
-                            <button type="button" @click="side = 'due'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'due' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('We owe them') }}</button>
-                            <button type="button" @click="side = 'advance'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'advance' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('They hold our advance') }}</button>
-                        </div>
-                        <div class="grid grid-cols-2 gap-1.5">
-                            <input type="number" name="opening_amount" min="0" step="0.01" value="" placeholder="{{ __('Amount (৳)') }}" class="w-full {{ $input }}">
-                            <x-date-input name="opening_on" :value="null" :max="today()->toDateString()" :placeholder="__('As of')" full-width />
-                        </div>
-                    </div>
-                        <x-button size="sm" variant="secondary" class="w-full">{{ __('Add vendor') }}</x-button>
-                    </form>
-                </x-card>
-                </div>
-                @endcan
             </section>
 
             <section x-show="tab === 'payments'" x-cloak>
@@ -191,6 +170,29 @@
             </div>
         @endcan
     </div>
+                {{-- Add vendor in a popup (owner 2026-12-02): the tab keeps only the list. Reopens with its errors after a refused save. --}}
+                @can('marketing.create')
+                <x-modal id="add-vendor" :title="__('Add a vendor')" width="max-w-md" :show="$errors->hasAny(['name', 'phone', 'opening_amount', 'opening_on'])">
+                    <form method="POST" action="{{ route('usd-lots.vendors.store') }}" class="space-y-2">
+                        @csrf
+                        <input name="name" required maxlength="120" placeholder="{{ __('Vendor name') }}" class="{{ $input }}">
+                        <input name="phone" inputmode="tel" placeholder="{{ __('Phone (optional)') }}" class="{{ $input }}">
+                        <div x-data="{ side: @js('due') }" class="space-y-1.5">
+                        <p class="text-xs font-medium text-gray-600">{{ __('Balance before using the app (optional)') }}</p>
+                        <input type="hidden" name="opening_side" :value="side">
+                        <div class="flex gap-1.5">
+                            <button type="button" @click="side = 'due'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'due' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('We owe them') }}</button>
+                            <button type="button" @click="side = 'advance'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'advance' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('They hold our advance') }}</button>
+                        </div>
+                        <div class="grid grid-cols-2 gap-1.5">
+                            <input type="number" name="opening_amount" min="0" step="0.01" value="" placeholder="{{ __('Amount (৳)') }}" class="w-full {{ $input }}">
+                            <x-date-input name="opening_on" :value="null" :max="today()->toDateString()" :placeholder="__('As of')" full-width />
+                        </div>
+                    </div>
+                        <x-button class="w-full">{{ __('Add vendor') }}</x-button>
+                    </form>
+                </x-modal>
+                @endcan
     <x-confirm-modal id="lot-delete" :verb="__('Delete the lot')" :message="__('Only a lot with no dollar used yet can be deleted.')" />
     <x-confirm-modal id="payment-delete" :verb="__('Delete the payment')" :message="__('The vendor due goes back up by this amount.')" />
 </x-layouts.app>

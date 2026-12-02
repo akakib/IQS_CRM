@@ -16,47 +16,13 @@
         <div class="rounded-xl border border-gray-200 bg-white p-3"><p class="text-xs text-gray-500">{{ __('Bought this month') }}</p><p class="text-lg font-semibold tabular-nums">{{ $usd($totals['usd_month']) }}</p><p class="text-xs text-gray-500">{{ $tk($totals['bdt_month']) }}</p></div>
     </div>
 
-    <div class="mb-6 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-        @forelse ($vendors as $v)
-            <div class="rounded-xl border border-gray-200 bg-white p-4" x-data="{ edit: false }">
-                @can('marketing.create')<form x-show="edit" x-cloak method="POST" action="{{ route('usd-lots.vendors.update', $v->id) }}" class="mb-2 flex flex-wrap items-center gap-1.5">@csrf @method('PUT')
-                    <input name="name" value="{{ $v->name }}" maxlength="120" required class="min-w-0 flex-1 rounded-lg border border-gray-300 px-2 py-1 text-sm focus:border-primary focus:outline-none">
-                    <input name="phone" value="{{ $v->phone }}" inputmode="tel" placeholder="{{ __('Phone (optional)') }}" class="w-32 rounded-lg border border-gray-300 px-2 py-1 text-sm focus:border-primary focus:outline-none">
-                    <div class="w-full"><div x-data="{ side: @js($v->opening < 0 ? 'advance' : 'due') }" class="space-y-1.5">
-                        <p class="text-xs font-medium text-gray-600">{{ __('Balance before using the app (optional)') }}</p>
-                        <input type="hidden" name="opening_side" :value="side">
-                        <div class="flex gap-1.5">
-                            <button type="button" @click="side = 'due'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'due' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('We owe them') }}</button>
-                            <button type="button" @click="side = 'advance'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'advance' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('They hold our advance') }}</button>
-                        </div>
-                        <div class="grid grid-cols-2 gap-1.5">
-                            <input type="number" name="opening_amount" min="0" step="0.01" value="{{ abs($v->opening) ?: '' }}" placeholder="{{ __('Amount (৳)') }}" class="w-full rounded-lg border border-gray-300 px-2 py-1 text-sm focus:border-primary focus:outline-none">
-                            <x-date-input name="opening_on" :value="$v->opening_on" :max="today()->toDateString()" :placeholder="__('As of')" full-width />
-                        </div>
-                    </div></div>
-                    <button class="text-xs font-medium text-primary hover:underline">{{ __('Save') }}</button><button type="button" @click="edit = false" class="text-xs text-gray-500">{{ __('Cancel') }}</button></form>@endcan
-                <div class="flex items-center justify-between" x-show="! edit">
-                    <p class="font-medium text-gray-800"><a href="{{ route('usd-lots.vendor', $v->id) }}" class="hover:text-primary hover:underline">{{ $v->name }}</a> @can('marketing.create')<button type="button" @click="edit = true" class="ml-1 text-xs font-normal text-primary hover:underline">{{ __('Edit') }}</button>@endcan</p>
-                    @if ($v->due > 0)
-                        <x-badge :color="$v->next_due && $v->next_due <= today()->toDateString() ? 'red' : 'amber'">{{ __('Due :a', ['a' => $tk($v->due)]) }}</x-badge>
-                    @elseif ($v->advance > 0)
-                        <x-badge color="blue">{{ __('Advance :a', ['a' => $tk($v->advance)]) }}</x-badge>
-                    @else
-                        <x-badge color="green">{{ __('Paid up') }}</x-badge>
-                    @endif
-                </div>
-                <p class="mt-1 text-xs text-gray-500">@if ($v->opening){{ __('Opening :o', ['o' => ($v->opening < 0 ? '-' : '').$tk(abs($v->opening))]) }} · @endif{{ __('Bought :b · paid :p', ['b' => $tk($v->bought), 'p' => $tk($v->paid)]) }}@if ($v->next_due) · {{ __('due by :d', ['d' => date('d M', strtotime($v->next_due))]) }}@endif</p>
-                <a href="{{ route('usd-lots.vendor', $v->id) }}" class="mt-2 inline-block text-xs font-medium text-primary hover:underline">{{ __('Full ledger') }}</a>
-            </div>
-        @empty
-            <div class="rounded-xl border border-dashed border-gray-300 bg-white p-6 text-sm text-gray-500 md:col-span-2 xl:col-span-3">{{ __('Add a dollar vendor to start.') }}</div>
-        @endforelse
-    </div>
-
     <div class="grid gap-6 xl:grid-cols-3">
         <div class="xl:col-span-2" x-data="tabs('lots')">
             {{-- Lots and payments, one at a time. --}}
-            <x-tabs :tabs="['lots' => [__('Lots'), '#lots'], 'payments' => [__('Latest payments'), '#payments', $payments->count() ?: null]]" active="lots" />
+            {{-- Tabs (owner 2026-12-02): Lots, Pay vendor, Vendors (the list and Add vendor), Latest payments. --}}
+            <x-tabs :tabs="['lots' => [__('Lots'), '#lots']]
+                + (auth()->user()->can('marketing.create') ? ['pay' => [__('Pay vendor'), '#pay']] : [])
+                + ['vendors' => [__('Vendors'), '#vendors', $vendors->count() ?: null], 'payments' => [__('Latest payments'), '#payments', $payments->count() ?: null]]" active="lots" />
             <section x-show="tab === 'lots'">
             <form method="GET" action="{{ route('usd-lots.index') }}" x-ref="f" @select-change="setTimeout(() => $refs.f.requestSubmit(), 0)" class="mb-3 flex flex-wrap items-center gap-2">
                 <x-simple-select name="vendor" :options="['' => __('All vendors')] + $vendors->pluck('name', 'id')->all()" :value="(string) ($filters['vendor'] ?? '')" />
@@ -102,6 +68,87 @@
             @endif
             </section>
 
+            @can('marketing.create')
+            <section x-show="tab === 'pay'" x-cloak class="max-w-md">
+                <x-card :title="__('Pay a vendor')">
+                    <form method="POST" action="{{ route('usd-lots.payments.store') }}" class="space-y-2">
+                        @csrf
+                        <x-simple-select name="vendor_id" :options="$vendorOptions" :value="old('vendor_id')" :placeholder="__('Choose the vendor')" full-width class="w-full" />
+                        <input type="number" name="amount_bdt" step="0.01" min="1" required placeholder="{{ __('Amount (৳)') }}" class="{{ $input }}">
+                        <x-date-input name="paid_on" :value="today()->toDateString()" :max="today()->toDateString()" :clearable="false" full-width />
+                        <x-simple-select name="payment_method_id" :options="$methods" :value="old('payment_method_id')" :placeholder="__('How it was paid')" full-width class="w-full" />
+                        <input name="transaction_ref" maxlength="100" placeholder="{{ __('Transaction ID') }}" class="{{ $input }}">
+                        <x-button size="sm" class="w-full">{{ __('Record payment') }}</x-button>
+                    </form>
+                </x-card>
+            </section>
+            @endcan
+
+            <section x-show="tab === 'vendors'" x-cloak class="space-y-4">
+                <div>
+    <div class="grid gap-3 md:grid-cols-2">
+        @forelse ($vendors as $v)
+            <div class="rounded-xl border border-gray-200 bg-white p-4" x-data="{ edit: false }">
+                @can('marketing.create')<form x-show="edit" x-cloak method="POST" action="{{ route('usd-lots.vendors.update', $v->id) }}" class="mb-2 flex flex-wrap items-center gap-1.5">@csrf @method('PUT')
+                    <input name="name" value="{{ $v->name }}" maxlength="120" required class="min-w-0 flex-1 rounded-lg border border-gray-300 px-2 py-1 text-sm focus:border-primary focus:outline-none">
+                    <input name="phone" value="{{ $v->phone }}" inputmode="tel" placeholder="{{ __('Phone (optional)') }}" class="w-32 rounded-lg border border-gray-300 px-2 py-1 text-sm focus:border-primary focus:outline-none">
+                    <div class="w-full"><div x-data="{ side: @js($v->opening < 0 ? 'advance' : 'due') }" class="space-y-1.5">
+                        <p class="text-xs font-medium text-gray-600">{{ __('Balance before using the app (optional)') }}</p>
+                        <input type="hidden" name="opening_side" :value="side">
+                        <div class="flex gap-1.5">
+                            <button type="button" @click="side = 'due'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'due' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('We owe them') }}</button>
+                            <button type="button" @click="side = 'advance'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'advance' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('They hold our advance') }}</button>
+                        </div>
+                        <div class="grid grid-cols-2 gap-1.5">
+                            <input type="number" name="opening_amount" min="0" step="0.01" value="{{ abs($v->opening) ?: '' }}" placeholder="{{ __('Amount (৳)') }}" class="w-full rounded-lg border border-gray-300 px-2 py-1 text-sm focus:border-primary focus:outline-none">
+                            <x-date-input name="opening_on" :value="$v->opening_on" :max="today()->toDateString()" :placeholder="__('As of')" full-width />
+                        </div>
+                    </div></div>
+                    <button class="text-xs font-medium text-primary hover:underline">{{ __('Save') }}</button><button type="button" @click="edit = false" class="text-xs text-gray-500">{{ __('Cancel') }}</button></form>@endcan
+                <div class="flex items-center justify-between" x-show="! edit">
+                    <p class="font-medium text-gray-800"><a href="{{ route('usd-lots.vendor', $v->id) }}" class="hover:text-primary hover:underline">{{ $v->name }}</a> @can('marketing.create')<button type="button" @click="edit = true" class="ml-1 text-xs font-normal text-primary hover:underline">{{ __('Edit') }}</button>@endcan</p>
+                    @if ($v->due > 0)
+                        <x-badge :color="$v->next_due && $v->next_due <= today()->toDateString() ? 'red' : 'amber'">{{ __('Due :a', ['a' => $tk($v->due)]) }}</x-badge>
+                    @elseif ($v->advance > 0)
+                        <x-badge color="blue">{{ __('Advance :a', ['a' => $tk($v->advance)]) }}</x-badge>
+                    @else
+                        <x-badge color="green">{{ __('Paid up') }}</x-badge>
+                    @endif
+                </div>
+                <p class="mt-1 text-xs text-gray-500">@if ($v->opening){{ __('Opening :o', ['o' => ($v->opening < 0 ? '-' : '').$tk(abs($v->opening))]) }} · @endif{{ __('Bought :b · paid :p', ['b' => $tk($v->bought), 'p' => $tk($v->paid)]) }}@if ($v->next_due) · {{ __('due by :d', ['d' => date('d M', strtotime($v->next_due))]) }}@endif</p>
+                <a href="{{ route('usd-lots.vendor', $v->id) }}" class="mt-2 inline-block text-xs font-medium text-primary hover:underline">{{ __('Full ledger') }}</a>
+            </div>
+        @empty
+            <div class="rounded-xl border border-dashed border-gray-300 bg-white p-6 text-sm text-gray-500 md:col-span-2">{{ __('Add a dollar vendor to start.') }}</div>
+        @endforelse
+    </div>
+                </div>
+                @can('marketing.create')
+                <div class="max-w-md">
+                <x-card :title="__('Add a vendor')">
+                    <form method="POST" action="{{ route('usd-lots.vendors.store') }}" class="space-y-2">
+                        @csrf
+                        <input name="name" required maxlength="120" placeholder="{{ __('Vendor name') }}" class="{{ $input }}">
+                        <input name="phone" inputmode="tel" placeholder="{{ __('Phone (optional)') }}" class="{{ $input }}">
+                        <div x-data="{ side: @js('due') }" class="space-y-1.5">
+                        <p class="text-xs font-medium text-gray-600">{{ __('Balance before using the app (optional)') }}</p>
+                        <input type="hidden" name="opening_side" :value="side">
+                        <div class="flex gap-1.5">
+                            <button type="button" @click="side = 'due'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'due' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('We owe them') }}</button>
+                            <button type="button" @click="side = 'advance'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'advance' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('They hold our advance') }}</button>
+                        </div>
+                        <div class="grid grid-cols-2 gap-1.5">
+                            <input type="number" name="opening_amount" min="0" step="0.01" value="" placeholder="{{ __('Amount (৳)') }}" class="w-full {{ $input }}">
+                            <x-date-input name="opening_on" :value="null" :max="today()->toDateString()" :placeholder="__('As of')" full-width />
+                        </div>
+                    </div>
+                        <x-button size="sm" variant="secondary" class="w-full">{{ __('Add vendor') }}</x-button>
+                    </form>
+                </x-card>
+                </div>
+                @endcan
+            </section>
+
             <section x-show="tab === 'payments'" x-cloak>
             @if ($payments->isEmpty())
                 <div class="rounded-xl border border-dashed border-gray-300 bg-white p-10 text-center text-sm text-gray-500">{{ __('No payments yet.') }}</div>
@@ -141,38 +188,6 @@
                     </form>
                 </x-card>
 
-                <x-card :title="__('Pay a vendor')">
-                    <form method="POST" action="{{ route('usd-lots.payments.store') }}" class="space-y-2">
-                        @csrf
-                        <x-simple-select name="vendor_id" :options="$vendorOptions" :value="old('vendor_id')" :placeholder="__('Choose the vendor')" full-width class="w-full" />
-                        <input type="number" name="amount_bdt" step="0.01" min="1" required placeholder="{{ __('Amount (৳)') }}" class="{{ $input }}">
-                        <x-date-input name="paid_on" :value="today()->toDateString()" :max="today()->toDateString()" :clearable="false" full-width />
-                        <x-simple-select name="payment_method_id" :options="$methods" :value="old('payment_method_id')" :placeholder="__('How it was paid')" full-width class="w-full" />
-                        <input name="transaction_ref" maxlength="100" placeholder="{{ __('Transaction ID') }}" class="{{ $input }}">
-                        <x-button size="sm" class="w-full">{{ __('Record payment') }}</x-button>
-                    </form>
-                </x-card>
-
-                <x-card :title="__('Add a vendor')">
-                    <form method="POST" action="{{ route('usd-lots.vendors.store') }}" class="space-y-2">
-                        @csrf
-                        <input name="name" required maxlength="120" placeholder="{{ __('Vendor name') }}" class="{{ $input }}">
-                        <input name="phone" inputmode="tel" placeholder="{{ __('Phone (optional)') }}" class="{{ $input }}">
-                        <div x-data="{ side: @js('due') }" class="space-y-1.5">
-                        <p class="text-xs font-medium text-gray-600">{{ __('Balance before using the app (optional)') }}</p>
-                        <input type="hidden" name="opening_side" :value="side">
-                        <div class="flex gap-1.5">
-                            <button type="button" @click="side = 'due'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'due' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('We owe them') }}</button>
-                            <button type="button" @click="side = 'advance'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'advance' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('They hold our advance') }}</button>
-                        </div>
-                        <div class="grid grid-cols-2 gap-1.5">
-                            <input type="number" name="opening_amount" min="0" step="0.01" value="" placeholder="{{ __('Amount (৳)') }}" class="w-full {{ $input }}">
-                            <x-date-input name="opening_on" :value="null" :max="today()->toDateString()" :placeholder="__('As of')" full-width />
-                        </div>
-                    </div>
-                        <x-button size="sm" variant="secondary" class="w-full">{{ __('Add vendor') }}</x-button>
-                    </form>
-                </x-card>
             </div>
         @endcan
     </div>

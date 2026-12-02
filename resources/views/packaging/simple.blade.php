@@ -159,7 +159,9 @@
                     $its = $items[$o->id] ?? collect();
                     $printed = $label && $label->printed_at && $v && (int) $v->label_version === (int) $v->current_version;
                     $repack = (bool) $o->is_red;
-                    $stale = ! $repack && (bool) ($o->is_stale ?? false); // edited after its label was printed, not packed yet
+                    // Edited after its label was printed, not packed yet; or the label printed is an old one (made before an edit,
+                    // owner 2026-12-02): either way the card is red and says so, instead of Done just turning into Print label.
+                    $stale = ! $repack && ((bool) ($o->is_stale ?? false) || ($label && $label->printed_at && ! $printed));
                     $popItems = $its->map(fn ($i) => ['name' => $i->name_snapshot, 'pack' => $pack($i), 'image' => $i->image_url])->values();
                 @endphp
                 <div @class(['rounded-2xl border bg-white p-4', 'border-red-400 bg-red-50' => $repack || $stale, 'border-gray-200' => ! $repack && ! $stale])>

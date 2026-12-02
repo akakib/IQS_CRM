@@ -187,8 +187,8 @@ class PackagingController extends Controller
                 'nextBatch' => $user->can('packaging.create') ? app(BatchService::class)->nextUp($user) : null,
                 'toUnpack' => DB::table('orders as o')->leftJoin('users as p', 'p.id', '=', 'o.unpack_packer_id')->whereNotNull('o.unpack_needed_at')
                     ->orderBy('o.unpack_needed_at')->limit(50)->get(['o.id', 'o.order_no', 'o.unpack_needed_at', 'o.unpack_packer_id', 'p.name as packer']),
-                // What changed, for the orders edited after their label was printed (one query, none when there is no such order on the page).
-                'changed' => ($staleIds = $queue->where('is_stale', 1)->pluck('id'))->isEmpty() ? collect() : DB::table('order_notes')->whereIn('order_id', $staleIds)->where('note_type', 'amendment')
+                // What changed last, for orders whose label is out of date (one query for the orders on the page; the card shows it only then).
+                'changed' => $ids->isEmpty() ? collect() : DB::table('order_notes')->whereIn('order_id', $ids)->where('note_type', 'amendment')
                     ->orderBy('id')->pluck('body', 'order_id'),
                 'items' => $ids->isEmpty() ? collect() : DB::table('order_items as i')->leftJoin('product_variants as v', 'v.id', '=', 'i.variant_id')->leftJoin('products as pr', 'pr.id', '=', 'v.product_id')
                     ->whereIn('i.order_id', $ids)->orderBy('i.id')->get(['i.order_id', 'i.name_snapshot', 'i.qty', 'i.unit', 'i.custom_qty', 'i.custom_unit', 'v.size_qty', 'v.size_unit', 'v.name as variant_name', 'pr.image_url'])->groupBy('order_id'),
@@ -496,7 +496,13 @@ class PackagingController extends Controller
         abort_unless($b, 404);
         $orders = Order::where('batch_id', $batch)->orderBy('created_at')->orderBy('id')
             ->with('items:id,order_id,variant_id,name_snapshot,qty,unit', 'items.variant:id,shelf_code,size_qty,size_unit')
-            ->get(['id', 'order_no', 'ship_thana', 'ship_district', 'active_shipment_id', 'packed_at']);
+            ->get(['id', 'order_no', 'ship_thana', 'ship_district', 'active_shipment_id', 'packed_at', 'status_id', 'label_version', 'current_version', 'cod_amount']);
+        // An order edited since its label was made never gets the old label again (owner 2026-12-02): the new one is
+        // issued here first, the same rule as LabelPrinter::picked, so a reprint, One label or the list all carry it.
+        $queue = \App\Services\Packaging\LabelPrinter::queueStatuses();
+        foreach ($orders->filter(fn ($o) => $o->active_shipment_id && in_array($o->status_id, $queue, true) && (int) $o->label_version !== (int) $o->current_version) as $o) {
+            app(\App\Services\Courier\BookingService::class)->issueLabel($o, $o->active_shipment_id, null, __('Order edited (version :v)', ['v' => $o->current_version]));
+        }
         $cn = DB::table('shipments')->whereIn('id', $orders->pluck('active_shipment_id')->filter())->pluck('consignment_id', 'id');
         $day = \Illuminate\Support\Carbon::parse($b->created_at)->toDateString();
         $dayNo = DB::table('batches')->whereDate('created_at', $day)->where('id', '<=', $b->id)->count();
@@ -636,7 +642,10 @@ class PackagingController extends Controller
         $q = DB::table('orders as o')->join('shipment_labels as l', fn ($j) => $j->on('l.order_id', '=', 'o.id')->whereNull('l.voided_at'))
             ->whereNotNull('o.batch_id')->where('o.updated_at', '>=', now()->subDays(14));
         $digits = ltrim(preg_replace('/\D/', '', $code), '0');
-        $found = (clone $q)->where(fn ($w) => $w->where('l.barcode', $code)->orWhere('o.order_no', $code))->get(['o.id', 'o.order_no', 'o.batch_id']);
+        // An old label no (the order was edited since) still finds its order: what comes out is the order's current label.
+        $found = (clone $q)->where(fn ($w) => $w->where('l.barcode', $code)->orWhere('o.order_no', $code)
+            ->orWhereExists(fn ($x) => $x->selectRaw('1')->from('shipment_labels as ol')->whereColumn('ol.order_id', 'o.id')->where('ol.barcode', $code)))
+            ->get(['o.id', 'o.order_no', 'o.batch_id']);
         if ($found->isEmpty() && $digits !== '') {
             $found = (clone $q)->where('o.order_no', 'like', '%'.$digits)->orderByDesc('o.id')->limit(6)->get(['o.id', 'o.order_no', 'o.batch_id']);
         }

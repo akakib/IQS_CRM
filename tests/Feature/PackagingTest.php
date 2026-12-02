@@ -341,6 +341,47 @@ class PackagingTest extends TestCase
     }
 
     /** Corner cases (owner 2026-12-01): one parcel's label out of a batch, never the whole batch by mistake. */
+    /** Owner 2026-12-02: once an order is edited, its old label is never printed again, from any reprint. */
+    public function test_an_edited_order_never_gets_its_old_label_from_a_reprint(): void
+    {
+        $a = $this->booked('01811111111', [['variant_id' => $this->dates->id, 'qty' => 1]]);
+        $b = $this->booked('01822222222', [['variant_id' => $this->nuts->id, 'qty' => 1]]);
+        $this->actingAs($this->packer);
+        $id = $this->postJson(route('packaging.station-batch'))->assertJsonPath('ok', true)->json('id');
+        $old = $this->label($a);
+        $keep = $this->label($b);
+
+        // The order is edited after the batch (a substitute item): version 2. Its old label was printed already:
+        // the packer's card is red and says why, with Print label instead of Done.
+        DB::table('shipment_labels')->where('barcode', $old)->update(['printed_at' => now()]);
+        DB::table('orders')->where('id', $a->id)->update(['current_version' => 2]);
+        $this->get(route('packaging.index', ['filter' => 'ongoing']))->assertOk()->assertSee('Changed after the label was printed')->assertSee('Print label');
+
+        // One label: the new label, never the old one; the old one is voided.
+        $one = $this->postJson(route('packaging.station-label'), ['code' => $a->order_no])->assertJsonPath('ok', true)->json('sticker');
+        $this->assertNotSame($old, $one['barcode']);
+        $this->assertSame($a->order_no.'-2', $one['barcode']);
+        $this->assertNotNull(DB::table('shipment_labels')->where('barcode', $old)->value('voided_at'));
+        // The old label no no longer finds anything to print.
+        $this->postJson(route('packaging.station-label'), ['code' => $old])->assertJsonPath('ok', true)->assertJsonPath('sticker.barcode', $a->order_no.'-2');
+
+        // The whole batch again: the edited order with its new label, the other order untouched; asking twice makes no third label.
+        foreach ([1, 2] as $time) {
+            $st = collect($this->postJson(route('packaging.station-batch'), ['batch' => $id])->json('stickers'))->keyBy('order_no');
+            $this->assertSame($a->order_no.'-2', $st[$a->order_no]['barcode']);
+            $this->assertSame($keep, $st[$b->order_no]['barcode']);
+        }
+        $this->assertSame(1, DB::table('shipment_labels')->where('order_id', $a->id)->whereNull('voided_at')->count());
+        $this->assertSame(2, DB::table('shipment_labels')->where('order_id', $a->id)->count());
+
+        // A cancelled order in the batch gets no new label and no sticker.
+        DB::table('orders')->where('id', $b->id)->update(['current_version' => 2, 'status_id' => \App\Models\OrderStatus::idFor('cancelled')]);
+        DB::table('shipment_labels')->where('order_id', $b->id)->update(['voided_at' => now()]);
+        $st = collect($this->postJson(route('packaging.station-batch'), ['batch' => $id])->json('stickers'))->keyBy('order_no');
+        $this->assertFalse($st->has($b->order_no));
+        $this->assertSame(0, DB::table('shipment_labels')->where('order_id', $b->id)->whereNull('voided_at')->count());
+    }
+
     public function test_corner_cases_of_reprinting_one_label_of_a_batch(): void
     {
         $a = $this->booked('01811111111', [['variant_id' => $this->dates->id, 'qty' => 1]]);

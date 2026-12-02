@@ -3,6 +3,8 @@
     $tk = fn ($v) => '৳'.number_format((float) $v);
     $usd = fn ($v) => '$'.number_format((float) $v, 2);
     $vendorOptions = $vendors->where('is_active', true)->pluck('name', 'id')->all();
+    // Vendor phone box hidden for now (owner 2026-12-02): set true to show it again. A saved phone is kept as it is.
+    $vendorPhone = false;
 @endphp
 
 <x-layouts.app :heading="__('USD lots')">
@@ -107,7 +109,7 @@
             <div class="rounded-xl border border-gray-200 bg-white p-4" x-data="{ edit: false }">
                 @can('marketing.create')<form x-show="edit" x-cloak method="POST" action="{{ route('usd-lots.vendors.update', $v->id) }}" class="mb-2 flex flex-wrap items-center gap-1.5">@csrf @method('PUT')
                     <input name="name" value="{{ $v->name }}" maxlength="120" required class="min-w-0 flex-1 rounded-lg border border-gray-300 px-2 py-1 text-sm focus:border-primary focus:outline-none">
-                    <input name="phone" value="{{ $v->phone }}" inputmode="tel" placeholder="{{ __('Phone (optional)') }}" class="w-32 rounded-lg border border-gray-300 px-2 py-1 text-sm focus:border-primary focus:outline-none">
+                    @if ($vendorPhone)<input name="phone" value="{{ $v->phone }}" inputmode="tel" placeholder="{{ __('Phone (optional)') }}" class="w-32 rounded-lg border border-gray-300 px-2 py-1 text-sm focus:border-primary focus:outline-none">@endif
                     <div class="w-full"><div x-data="{ side: @js($v->opening < 0 ? 'advance' : 'due') }" class="space-y-1.5">
                         <p class="text-xs font-medium text-gray-600">{{ __('Balance before using the app (optional)') }}</p>
                         <input type="hidden" name="opening_side" :value="side">
@@ -195,7 +197,7 @@
                     <form method="POST" action="{{ route('usd-lots.vendors.store') }}" class="space-y-2">
                         @csrf
                         <input name="name" required maxlength="120" placeholder="{{ __('Vendor name') }}" class="{{ $input }}">
-                        <input name="phone" inputmode="tel" placeholder="{{ __('Phone (optional)') }}" class="{{ $input }}">
+                        @if ($vendorPhone)<input name="phone" inputmode="tel" placeholder="{{ __('Phone (optional)') }}" class="{{ $input }}">@endif
                         <div x-data="{ side: @js('due') }" class="space-y-1.5">
                         <p class="text-xs font-medium text-gray-600">{{ __('Balance before using the app (optional)') }}</p>
                         <input type="hidden" name="opening_side" :value="side">

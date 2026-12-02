@@ -59,7 +59,7 @@ class MarketingTest extends TestCase
         // A minus amount typed is still taken as the amount; a wrong direction is refused.
         $pay(['amount_bdt' => -500, 'direction' => 'in'])->assertSessionHasErrors('amount_bdt');
         $pay(['amount_bdt' => 500, 'direction' => 'sideways'])->assertSessionHasErrors('direction');
-        $this->get(route('usd-lots.index'))->assertOk()->assertSee('Add transaction')->assertSee('Vendor paid us back')->assertSee('+৳3,000')->assertDontSee('Pay a vendor');
+        $this->get(route('usd-lots.index'))->assertOk()->assertSee('Add transaction')->assertSee('Vendor returned money')->assertSee('+৳3,000')->assertDontSee('Pay a vendor');
         $this->get(route('usd-lots.vendor', $this->vendor))->assertSee('Paid back to us');
         // Back to zero: they return the last 1,000.
         $pay(['amount_bdt' => 1000, 'direction' => 'in'])->assertSessionHasNoErrors();
@@ -187,7 +187,7 @@ class MarketingTest extends TestCase
         $this->assertSame(1, $list(['t_vendor' => $other])->total());
         $this->assertSame(2, $list(['t_from' => '2026-11-04', 't_to' => '2026-11-05'])->total());
         $this->assertSame(5, $list(['t_from' => 'rubbish', 't_type' => '<script>'])->total());   // bad filters are ignored
-        $this->get(route('usd-lots.index', ['t_vendor' => $other]))->assertSee('Vendor paid us back')->assertSee('+৳700');
+        $this->get(route('usd-lots.index', ['t_vendor' => $other]))->assertSee('Vendor returned money')->assertSee('+৳700');
         // The vendor edit popup reopens on its own error.
         $this->put(route('usd-lots.vendors.update', $other), ['_vendor' => $other, 'name' => 'Dollar Bhai'])->assertSessionHasErrors('name');
         $this->get(route('usd-lots.index'))->assertSee('Edit Other Vendor');

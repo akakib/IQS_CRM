@@ -93,6 +93,29 @@ class AdCostService
     }
 
     /**
+     * How much of each dollar purchase is paid (owner 2026-12-02): per vendor, money paid (and an opening advance) covers
+     * an opening debt first, then purchases oldest first. lot id => [paid, status: paid | part | due].
+     *
+     * @return array<int, array{paid: float, status: string}>
+     */
+    public function lotStatuses(): array
+    {
+        $paid = DB::table('vendor_payments')->groupBy('vendor_id')->selectRaw('vendor_id, SUM(amount_bdt) as t')->pluck('t', 'vendor_id');
+        $opening = DB::table('ad_vendors')->pluck('opening_balance', 'id');
+        $out = [];
+        foreach (DB::table('usd_lots')->orderBy('purchased_on')->orderBy('id')->get(['id', 'vendor_id', 'bdt_total'])->groupBy('vendor_id') as $vid => $lots) {
+            $credit = (float) ($paid[$vid] ?? 0) - (float) ($opening[$vid] ?? 0);
+            foreach ($lots as $l) {
+                $cover = round(max(0.0, min((float) $l->bdt_total, $credit)), 2);
+                $credit -= (float) $l->bdt_total;
+                $out[$l->id] = ['paid' => $cover, 'status' => $cover >= (float) $l->bdt_total - 0.005 ? 'paid' : ($cover > 0 ? 'part' : 'due')];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * One vendor's ledger, oldest first: opening, each lot (we owe more), each payment
      * (we owe less), with the running balance. Plus = we owe them, minus = advance.
      *

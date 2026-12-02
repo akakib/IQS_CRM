@@ -5,53 +5,64 @@
     $vendorOptions = $vendors->where('is_active', true)->pluck('name', 'id')->all();
     // Vendor phone box hidden for now (owner 2026-12-02): set true to show it again. A saved phone is kept as it is.
     $vendorPhone = false;
+    $typeLabel = ['lot' => __('Bought dollars'), 'paid' => __('Paid the vendor'), 'received' => __('Vendor paid us back')];
+    $statusBadge = ['paid' => ['green', __('Paid')], 'part' => ['amber', __('Part paid')], 'due' => ['red', __('Not paid')]];
+    $editOpen = $errors->any() ? (int) old('_vendor') : 0;
 @endphp
 
-<x-layouts.app :heading="__('USD lots')">
-    <p class="mb-4 text-sm text-gray-500">{{ __('Dollars bought for ads. Spend uses the oldest lot first, so each day gets its real taka cost.') }}</p>
+{{-- Ad dollars (was "USD lots", owner 2026-12-02): dollars bought for ads, what we owe each vendor, and every transaction. --}}
+<x-layouts.app :heading="__('Ad dollars')">
+    <p class="mb-4 text-sm text-gray-500">{{ __('Dollars bought for ads. Ad spend is costed at the rate of the dollars bought first.') }}</p>
 
     {{-- Where we stand with all vendors together. --}}
     <div class="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <div class="rounded-xl border border-gray-200 bg-white p-3"><p class="text-xs text-gray-500">{{ __('We owe vendors') }}</p><p @class(['text-lg font-semibold tabular-nums', 'text-red-700' => $totals['due'] > 0])>{{ $tk($totals['due']) }}</p></div>
-        <div class="rounded-xl border border-gray-200 bg-white p-3"><p class="text-xs text-gray-500">{{ __('Our advance with vendors') }}</p><p class="text-lg font-semibold tabular-nums text-blue-700">{{ $tk($totals['advance']) }}</p></div>
+        <div class="rounded-xl border border-gray-200 bg-white p-3"><p class="text-xs text-gray-500">{{ __('We paid in advance') }}</p><p class="text-lg font-semibold tabular-nums text-blue-700">{{ $tk($totals['advance']) }}</p></div>
         <div class="rounded-xl border border-gray-200 bg-white p-3"><p class="text-xs text-gray-500">{{ __('Dollars not spent yet') }}</p><p class="text-lg font-semibold tabular-nums">{{ $usd($totals['usd_left']) }}</p></div>
         <div class="rounded-xl border border-gray-200 bg-white p-3"><p class="text-xs text-gray-500">{{ __('Bought this month') }}</p><p class="text-lg font-semibold tabular-nums">{{ $usd($totals['usd_month']) }}</p><p class="text-xs text-gray-500">{{ $tk($totals['bdt_month']) }}</p></div>
     </div>
 
-    {{-- One page, one way to add (owner 2026-12-02): the tabs to look, and one "Add transaction" button whose popup asks what it was:
-         dollars taken from a vendor, money paid to a vendor, or money a vendor gave back. --}}
-    <div x-data="tabs('lots')">
+    {{-- Tabs to look, one "Add transaction" button to add (owner 2026-12-02). Short tab names so a phone shows all three. --}}
+    <div x-data="tabs('purchases')">
         <div class="flex flex-wrap items-end justify-between gap-2">
-            <x-tabs :tabs="['lots' => [__('Lots'), '#lots'], 'vendors' => [__('Vendors'), '#vendors', $vendors->count() ?: null], 'payments' => [__('Latest payments'), '#payments', $payments->count() ?: null]]" active="lots" />
+            <x-tabs :tabs="['purchases' => [__('Purchases'), '#purchases'], 'vendors' => [__('Vendors'), '#vendors', $vendors->count() ?: null], 'transactions' => [__('Transactions'), '#transactions']]" active="purchases" />
             @can('marketing.create')
                 <x-button type="button" size="sm" class="mb-3" @click="$dispatch('open-modal', 'add-transaction')">+ {{ __('Add transaction') }}</x-button>
             @endcan
         </div>
-            <section x-show="tab === 'lots'">
-            <form method="GET" action="{{ route('usd-lots.index') }}" x-ref="f" @select-change="setTimeout(() => $refs.f.requestSubmit(), 0)" class="mb-3 flex flex-wrap items-center gap-2">
+
+        {{-- Dollar purchases, each with how much of it is paid (money paid covers the oldest first). --}}
+        <section x-show="tab === 'purchases'">
+            <form method="GET" action="{{ route('usd-lots.index') }}#purchases" x-ref="f" @select-change="setTimeout(() => $refs.f.requestSubmit(), 0)" class="mb-3 flex flex-wrap items-center gap-2">
                 <x-simple-select name="vendor" :options="['' => __('All vendors')] + $vendors->pluck('name', 'id')->all()" :value="(string) ($filters['vendor'] ?? '')" />
-                <x-simple-select name="open" :options="['' => __('All lots'), '1' => __('With dollars left')]" :value="$filters['open'] ? '1' : ''" />
+                <x-simple-select name="open" :options="['' => __('All purchases'), '1' => __('With dollars left')]" :value="$filters['open'] ? '1' : ''" />
                 <x-simple-select name="per_page" :options="[25 => __(':n / page', ['n' => 25]), 50 => __(':n / page', ['n' => 50]), 100 => __(':n / page', ['n' => 100])]" :value="$perPage" />
                 @if ($filters['vendor'] || $filters['open'])
                     <a href="{{ route('usd-lots.index') }}" class="rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-600 hover:bg-gray-50">{{ __('Clear') }}</a>
                 @endif
             </form>
-
             @if ($lots->isEmpty())
-                <div class="rounded-xl border border-dashed border-gray-300 bg-white p-10 text-center text-sm text-gray-500">{{ __('No lots yet.') }}</div>
+                <div class="rounded-xl border border-dashed border-gray-300 bg-white p-10 text-center text-sm text-gray-500">
+                    {{ __('No dollar purchase yet.') }}
+                    @can('marketing.create')<button type="button" @click="$dispatch('open-modal', 'add-transaction')" class="ml-1 font-medium text-primary hover:underline">{{ __('Add transaction') }}</button>@endcan
+                </div>
             @else
                 <x-list.table>
                     <x-slot:head>
                         <th>{{ __('Date') }}</th><th>{{ __('Vendor') }}</th><th class="text-right">{{ __('USD') }}</th><th class="text-right">{{ __('Rate') }}</th>
-                        <th class="text-right">{{ __('Taka') }}</th><th class="text-right">{{ __('Left') }}</th><th></th>
+                        <th class="text-right">{{ __('Taka') }}</th><th>{{ __('Payment') }}</th><th class="text-right">{{ __('Left') }}</th><th></th>
                     </x-slot:head>
                     @foreach ($lots as $l)
+                        @php $st = $lotStatus[$l->id] ?? ['paid' => 0, 'status' => 'due']; @endphp
                         <tr class="border-t border-gray-100 [&_td]:px-4 [&_td]:py-3">
                             <td>{{ date('d M Y', strtotime($l->purchased_on)) }}</td>
                             <td>{{ $l->vendor }}@if ($l->note)<span class="block text-xs text-gray-400">{{ $l->note }}</span>@endif</td>
                             <td class="text-right tabular-nums">{{ $usd($l->usd) }}</td>
                             <td class="text-right tabular-nums">{{ number_format((float) $l->rate, 2) }}</td>
                             <td class="text-right tabular-nums">{{ $tk($l->bdt_total) }}</td>
+                            <td><x-badge :color="$statusBadge[$st['status']][0]">{{ $statusBadge[$st['status']][1] }}</x-badge>
+                                @if ($st['status'] === 'part')<span class="block text-xs text-gray-500">{{ __(':p of :t', ['p' => $tk($st['paid']), 't' => $tk($l->bdt_total)]) }}</span>@endif
+                                @if ($st['status'] !== 'paid' && $l->due_date)<span @class(['block text-xs', 'font-medium text-red-700' => $l->due_date <= today()->toDateString(), 'text-gray-500' => $l->due_date > today()->toDateString()])>{{ __('due :d', ['d' => date('d M', strtotime($l->due_date))]) }}</span>@endif</td>
                             <td @class(['text-right tabular-nums', 'text-gray-400' => (float) $l->usd_remaining <= 0, 'font-medium text-primary' => (float) $l->usd_remaining > 0])>{{ $usd($l->usd_remaining) }}</td>
                             <td class="text-right">@can('marketing.create')@if ((float) $l->usd_remaining >= (float) $l->usd)<form method="POST" action="{{ route('usd-lots.destroy', $l->id) }}" id="lot-del-{{ $l->id }}">@csrf @method('DELETE')<button type="button" @click="$dispatch('open-confirm', { id: 'lot-delete', form: 'lot-del-{{ $l->id }}', label: @js($usd($l->usd).' · '.$l->vendor) })" class="text-xs text-red-600 hover:underline">{{ __('Delete') }}</button></form>@endif @endcan</td>
                         </tr>
@@ -59,88 +70,104 @@
                 </x-list.table>
                 <x-list.cards>
                     @foreach ($lots as $l)
+                        @php $st = $lotStatus[$l->id] ?? ['paid' => 0, 'status' => 'due']; @endphp
                         <div class="rounded-xl border border-gray-200 bg-white p-4">
-                            <div class="flex items-center justify-between">
+                            <div class="flex items-center justify-between gap-2">
                                 <p class="font-medium text-gray-800">{{ $usd($l->usd) }} <span class="text-xs font-normal text-gray-500">@ {{ number_format((float) $l->rate, 2) }}</span></p>
-                                <p class="text-sm tabular-nums text-primary">{{ __(':u left', ['u' => $usd($l->usd_remaining)]) }}</p>
+                                <x-badge :color="$statusBadge[$st['status']][0]">{{ $statusBadge[$st['status']][1] }}</x-badge>
                             </div>
-                            <p class="mt-1 text-xs text-gray-500">{{ $l->vendor }} · {{ date('d M Y', strtotime($l->purchased_on)) }} · {{ $tk($l->bdt_total) }}</p>
+                            <p class="mt-1 text-xs text-gray-500">{{ $l->vendor }} · {{ date('d M Y', strtotime($l->purchased_on)) }} · {{ $tk($l->bdt_total) }}@if ($st['status'] === 'part') · {{ __(':p paid', ['p' => $tk($st['paid'])]) }}@endif @if ($st['status'] !== 'paid' && $l->due_date) · {{ __('due :d', ['d' => date('d M', strtotime($l->due_date))]) }}@endif</p>
+                            <p class="mt-1 text-sm tabular-nums text-primary">{{ __(':u left', ['u' => $usd($l->usd_remaining)]) }}</p>
                         </div>
                     @endforeach
                 </x-list.cards>
-                <div class="mt-4">{{ $lots->links() }}</div>
+                <div class="mt-4">{{ $lots->fragment('purchases')->links() }}</div>
             @endif
-            </section>
+        </section>
 
-            <section x-show="tab === 'vendors'" x-cloak class="space-y-4">
-                @can('marketing.create')
+        {{-- Vendors: each with where we stand and their accounts; Edit opens a popup like Add vendor. --}}
+        <section x-show="tab === 'vendors'" x-cloak class="space-y-4">
+            @can('marketing.create')
                 <div class="flex justify-end"><x-button type="button" size="sm" @click="$dispatch('open-modal', 'add-vendor')">+ {{ __('Add vendor') }}</x-button></div>
-                @endcan
-                <div>
-    <div class="grid gap-3 md:grid-cols-2">
-        @forelse ($vendors as $v)
-            <div class="rounded-xl border border-gray-200 bg-white p-4" x-data="{ edit: false }">
-                @can('marketing.create')<form x-show="edit" x-cloak method="POST" action="{{ route('usd-lots.vendors.update', $v->id) }}" class="mb-2 flex flex-wrap items-center gap-1.5">@csrf @method('PUT')
-                    <input name="name" value="{{ $v->name }}" maxlength="120" required class="min-w-0 flex-1 rounded-lg border border-gray-300 px-2 py-1 text-sm focus:border-primary focus:outline-none">
-                    @if ($vendorPhone)<input name="phone" value="{{ $v->phone }}" inputmode="tel" placeholder="{{ __('Phone (optional)') }}" class="w-32 rounded-lg border border-gray-300 px-2 py-1 text-sm focus:border-primary focus:outline-none">@endif
-                    <div class="w-full"><div x-data="{ side: @js($v->opening < 0 ? 'advance' : 'due') }" class="space-y-1.5">
-                        <p class="text-xs font-medium text-gray-600">{{ __('Balance before using the app (optional)') }}</p>
-                        <input type="hidden" name="opening_side" :value="side">
-                        <div class="flex gap-1.5">
-                            <button type="button" @click="side = 'due'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'due' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('We owe them') }}</button>
-                            <button type="button" @click="side = 'advance'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'advance' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('They hold our advance') }}</button>
+            @endcan
+            <div class="grid gap-3 md:grid-cols-2">
+                @forelse ($vendors as $v)
+                    <div class="rounded-xl border border-gray-200 bg-white p-4">
+                        <div class="flex items-center justify-between gap-2">
+                            <p class="font-medium text-gray-800"><a href="{{ route('usd-lots.vendor', $v->id) }}" class="hover:text-primary hover:underline">{{ $v->name }}</a>
+                                @can('marketing.create')<button type="button" @click="$dispatch('open-modal', 'edit-vendor-{{ $v->id }}')" class="ml-1 text-xs font-normal text-primary hover:underline">{{ __('Edit') }}</button>@endcan</p>
+                            @if ($v->due > 0)
+                                <x-badge :color="$v->next_due && $v->next_due <= today()->toDateString() ? 'red' : 'amber'">{{ __('Due :a', ['a' => $tk($v->due)]) }}</x-badge>
+                            @elseif ($v->advance > 0)
+                                <x-badge color="blue">{{ __('Advance :a', ['a' => $tk($v->advance)]) }}</x-badge>
+                            @else
+                                <x-badge color="green">{{ __('Paid up') }}</x-badge>
+                            @endif
                         </div>
-                        <div class="grid grid-cols-2 gap-1.5">
-                            <input type="number" name="opening_amount" min="0" step="0.01" value="{{ abs($v->opening) ?: '' }}" placeholder="{{ __('Amount (৳)') }}" class="w-full rounded-lg border border-gray-300 px-2 py-1 text-sm focus:border-primary focus:outline-none">
-                            <x-date-input name="opening_on" :value="$v->opening_on" :max="today()->toDateString()" :placeholder="__('As of')" full-width />
-                        </div>
-                    </div></div>
-                    <div class="w-full">@include('marketing._vendor-accounts', ['list' => $v->accounts])</div>
-                    <button class="text-xs font-medium text-primary hover:underline">{{ __('Save') }}</button><button type="button" @click="edit = false" class="text-xs text-gray-500">{{ __('Cancel') }}</button></form>@endcan
-                <div class="flex items-center justify-between" x-show="! edit">
-                    <p class="font-medium text-gray-800"><a href="{{ route('usd-lots.vendor', $v->id) }}" class="hover:text-primary hover:underline">{{ $v->name }}</a> @can('marketing.create')<button type="button" @click="edit = true" class="ml-1 text-xs font-normal text-primary hover:underline">{{ __('Edit') }}</button>@endcan</p>
-                    @if ($v->due > 0)
-                        <x-badge :color="$v->next_due && $v->next_due <= today()->toDateString() ? 'red' : 'amber'">{{ __('Due :a', ['a' => $tk($v->due)]) }}</x-badge>
-                    @elseif ($v->advance > 0)
-                        <x-badge color="blue">{{ __('Advance :a', ['a' => $tk($v->advance)]) }}</x-badge>
-                    @else
-                        <x-badge color="green">{{ __('Paid up') }}</x-badge>
-                    @endif
-                </div>
-                <p class="mt-1 text-xs text-gray-500">@if ($v->opening){{ __('Opening :o', ['o' => ($v->opening < 0 ? '-' : '').$tk(abs($v->opening))]) }} · @endif{{ __('Bought :b · paid :p', ['b' => $tk($v->bought), 'p' => $tk($v->paid)]) }}@if ($v->next_due) · {{ __('due by :d', ['d' => date('d M', strtotime($v->next_due))]) }}@endif</p>
-                @if ($v->accounts->isNotEmpty())
-                    <ul class="mt-2 space-y-0.5 text-xs text-gray-700">
-                        @foreach ($v->accounts as $a)<li class="select-all">{{ \App\Http\Controllers\UsdLotController::accountLabel($a) }}</li>@endforeach
-                    </ul>
-                @endif
-                <a href="{{ route('usd-lots.vendor', $v->id) }}" class="mt-2 inline-block text-xs font-medium text-primary hover:underline">{{ __('Full ledger') }}</a>
+                        <p class="mt-1 text-xs text-gray-500">@if ($v->opening){{ __('Opening :o', ['o' => ($v->opening < 0 ? '-' : '').$tk(abs($v->opening))]) }} · @endif{{ __('Bought :b · paid :p', ['b' => $tk($v->bought), 'p' => $tk($v->paid)]) }}@if ($v->next_due) · {{ __('due by :d', ['d' => date('d M', strtotime($v->next_due))]) }}@endif</p>
+                        @if ($v->accounts->isNotEmpty())
+                            <ul class="mt-2 space-y-0.5 text-xs text-gray-700">
+                                @foreach ($v->accounts as $a)<li class="select-all">{{ \App\Http\Controllers\UsdLotController::accountLabel($a) }}</li>@endforeach
+                            </ul>
+                        @endif
+                        <a href="{{ route('usd-lots.vendor', $v->id) }}" class="mt-2 inline-block text-xs font-medium text-primary hover:underline">{{ __('Full ledger') }}</a>
+                    </div>
+                @empty
+                    <div class="rounded-xl border border-dashed border-gray-300 bg-white p-6 text-sm text-gray-500 md:col-span-2">{{ __('Add a dollar vendor to start.') }}</div>
+                @endforelse
             </div>
-        @empty
-            <div class="rounded-xl border border-dashed border-gray-300 bg-white p-6 text-sm text-gray-500 md:col-span-2">{{ __('Add a dollar vendor to start.') }}</div>
-        @endforelse
-    </div>
-                </div>
-            </section>
+        </section>
 
-            <section x-show="tab === 'payments'" x-cloak>
-            @if ($payments->isEmpty())
-                <div class="rounded-xl border border-dashed border-gray-300 bg-white p-10 text-center text-sm text-gray-500">{{ __('No payments yet.') }}</div>
+        {{-- Transactions: every purchase, payment and money paid back, newest first, with filters and pages. --}}
+        <section x-show="tab === 'transactions'" x-cloak>
+            <form method="GET" action="{{ route('usd-lots.index') }}#transactions" x-ref="tf" @select-change="setTimeout(() => $refs.tf.requestSubmit(), 0)" @date-change="setTimeout(() => $refs.tf.requestSubmit(), 0)" class="mb-3 flex flex-wrap items-center gap-2">
+                <x-simple-select name="t_vendor" :options="['' => __('All vendors')] + $vendors->pluck('name', 'id')->all()" :value="(string) ($tf['vendor'] ?? '')" />
+                <x-simple-select name="t_type" :options="['' => __('All types')] + $typeLabel" :value="(string) ($tf['type'] ?? '')" />
+                <x-date-input name="t_from" size="sm" :value="$tf['from']" :max="today()->toDateString()" :placeholder="__('From')" />
+                <x-date-input name="t_to" size="sm" :value="$tf['to']" :max="today()->toDateString()" :placeholder="__('To')" />
+                @if (array_filter($tf))
+                    <a href="{{ route('usd-lots.index') }}#transactions" class="rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-600 hover:bg-gray-50">{{ __('Clear') }}</a>
+                @endif
+            </form>
+            @if ($transactions->isEmpty())
+                <div class="rounded-xl border border-dashed border-gray-300 bg-white p-10 text-center text-sm text-gray-500">{{ array_filter($tf) ? __('No transaction matches these filters.') : __('No transaction yet.') }}</div>
             @else
-                <div class="space-y-1 rounded-xl border border-gray-200 bg-white p-3 text-sm">
-                    @foreach ($payments as $p)
-                        <p class="flex items-center justify-between gap-2"><span>{{ date('d M', strtotime($p->paid_on)) }} · {{ $p->vendor }} · @if ((float) $p->amount_bdt < 0)<b class="text-green-700">{{ __('Paid back to us :a', ['a' => $tk(abs($p->amount_bdt))]) }}</b>@else<b>{{ $tk($p->amount_bdt) }}</b>@endif <span class="text-xs text-gray-400">{{ $p->method }} {{ $p->transaction_ref }}</span></span>
-                            @can('marketing.create')<form method="POST" action="{{ route('usd-lots.payments.destroy', $p->id) }}" id="pay-del-{{ $p->id }}">@csrf @method('DELETE')<button type="button" @click="$dispatch('open-confirm', { id: 'payment-delete', form: 'pay-del-{{ $p->id }}', label: @js($tk(abs($p->amount_bdt)).' · '.$p->vendor) })" class="text-xs text-red-600 hover:underline">{{ __('Delete') }}</button></form>@endcan</p>
+                <div class="divide-y divide-gray-100 rounded-xl border border-gray-200 bg-white">
+                    @foreach ($transactions as $t)
+                        @php $to = $t->account_no ? \App\Http\Controllers\UsdLotController::accountLabel($t) : null; @endphp
+                        <div class="flex flex-wrap items-start justify-between gap-2 px-4 py-3 text-sm">
+                            <div class="min-w-0">
+                                <p class="font-medium text-gray-900">{{ $typeLabel[$t->type] }} <span class="font-normal text-gray-500">· {{ $t->vendor }} · {{ date('d M Y', strtotime($t->on_date)) }}</span></p>
+                                <p class="text-xs text-gray-500">
+                                    @if ($t->type === 'lot'){{ $usd($t->usd) }} @ {{ number_format((float) $t->rate, 2) }}@endif
+                                    @if ($t->method){{ $t->type === 'received' ? __('into :m', ['m' => $t->method]) : __('from :m', ['m' => $t->method]) }}@endif
+                                    @if ($to) · {{ $t->type === 'received' ? __('from :a', ['a' => $to]) : __('to :a', ['a' => $to]) }}@endif
+                                    @if ($t->ref) · {{ $t->ref }}@endif
+                                    @if ($t->note) · {{ $t->note }}@endif
+                                </p>
+                            </div>
+                            <div class="flex shrink-0 items-center gap-3">
+                                <span @class(['font-semibold tabular-nums', 'text-green-700' => $t->type === 'received', 'text-gray-900' => $t->type !== 'received'])>{{ $t->type === 'received' ? '+' : '' }}{{ $tk($t->amount) }}</span>
+                                @can('marketing.create')
+                                    @if ($t->type === 'lot')
+                                        @if ((float) $t->usd_remaining >= (float) $t->usd)<form method="POST" action="{{ route('usd-lots.destroy', $t->id) }}" id="tlot-del-{{ $t->id }}">@csrf @method('DELETE')<button type="button" @click="$dispatch('open-confirm', { id: 'lot-delete', form: 'tlot-del-{{ $t->id }}', label: @js($usd($t->usd).' · '.$t->vendor) })" class="text-xs text-red-600 hover:underline">{{ __('Delete') }}</button></form>@endif
+                                    @else
+                                        <form method="POST" action="{{ route('usd-lots.payments.destroy', $t->id) }}" id="pay-del-{{ $t->id }}">@csrf @method('DELETE')<button type="button" @click="$dispatch('open-confirm', { id: 'payment-delete', form: 'pay-del-{{ $t->id }}', label: @js($tk($t->amount).' · '.$t->vendor) })" class="text-xs text-red-600 hover:underline">{{ __('Delete') }}</button></form>
+                                    @endif
+                                @endcan
+                            </div>
+                        </div>
                     @endforeach
                 </div>
+                <div class="mt-4">{{ $transactions->links() }}</div>
             @endif
-            </section>
+        </section>
     </div>
 
     @can('marketing.create')
     @php
         // Paid to / received from: the picked vendor's own accounts only. One list per vendor, only the picked one in the page.
-                        // Paid to: the picked vendor's own accounts only (owner 2026-12-02). One list per vendor, only the picked one in the page.
-                        $byVendor = $accounts->groupBy('vendor_id')->map(fn ($g) => $g->mapWithKeys(fn ($a) => [$a->id => \App\Http\Controllers\UsdLotController::accountLabel($a)])->all());
+        $byVendor = $accounts->groupBy('vendor_id')->map(fn ($g) => $g->mapWithKeys(fn ($a) => [$a->id => \App\Http\Controllers\UsdLotController::accountLabel($a)])->all());
 
         $txType = in_array(old('_tx'), ['lot', 'paid', 'received'], true) ? old('_tx') : 'lot';
     @endphp
@@ -148,7 +175,7 @@
         <div x-data="{ type: @js($txType) }" class="space-y-3">
             <p class="text-xs font-medium text-gray-600">{{ __('What happened?') }}</p>
             <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
-                @foreach (['lot' => __('Took dollars'), 'paid' => __('Paid the vendor'), 'received' => __('Vendor paid us back')] as $k => $label)
+                @foreach (['lot' => __('Bought dollars'), 'paid' => __('Paid the vendor'), 'received' => __('Vendor paid us back')] as $k => $label)
                     <button type="button" @click="type = @js($k)" class="rounded-lg border px-2 py-2 text-sm" :class="type === @js($k) ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-700 hover:bg-gray-50'">{{ $label }}</button>
                 @endforeach
             </div>
@@ -181,7 +208,7 @@
                             <x-date-input name="due_date" :value="old('due_date')" :min="today()->toDateString()" :placeholder="__('Rest due on')" full-width />
                         </div>
                         <input name="note" maxlength="255" placeholder="{{ __('Note (optional)') }}" class="{{ $input }}">
-                        <x-button class="w-full">{{ __('Save lot') }}</x-button>
+                        <x-button class="w-full">{{ __('Save purchase') }}</x-button>
                     </form>
             </div>
 
@@ -213,30 +240,56 @@
     </x-modal>
     @endcan
 
-                {{-- Add vendor in a popup (owner 2026-12-02): the tab keeps only the list. Reopens with its errors after a refused save. --}}
-                @can('marketing.create')
-                <x-modal id="add-vendor" :title="__('Add a vendor')" width="max-w-md" :show="$errors->hasAny(['name', 'phone', 'opening_amount', 'opening_on'])">
-                    <form method="POST" action="{{ route('usd-lots.vendors.store') }}" class="space-y-2">
-                        @csrf
-                        <input name="name" required maxlength="120" placeholder="{{ __('Vendor name') }}" class="{{ $input }}">
-                        @if ($vendorPhone)<input name="phone" inputmode="tel" placeholder="{{ __('Phone (optional)') }}" class="{{ $input }}">@endif
-                        <div x-data="{ side: @js('due') }" class="space-y-1.5">
-                        <p class="text-xs font-medium text-gray-600">{{ __('Balance before using the app (optional)') }}</p>
+    @can('marketing.create')
+    {{-- Add vendor: a popup (owner 2026-12-02). Reopens with its errors after a refused save. --}}
+    <x-modal id="add-vendor" :title="__('Add a vendor')" width="max-w-md" :show="$errors->any() && old('_vendor') === 'new'">
+        <form method="POST" action="{{ route('usd-lots.vendors.store') }}" class="space-y-2">
+            @csrf
+            <input type="hidden" name="_vendor" value="new">
+            <input name="name" required maxlength="120" value="{{ old('_vendor') === 'new' ? old('name') : '' }}" placeholder="{{ __('Vendor name') }}" class="{{ $input }}">
+            @if ($vendorPhone)<input name="phone" inputmode="tel" placeholder="{{ __('Phone (optional)') }}" class="{{ $input }}">@endif
+                    <div x-data="{ side: @js('due') }" class="space-y-1.5">
+                        <p class="text-xs font-medium text-gray-600">{{ __('Old balance before using the app (optional)') }}</p>
                         <input type="hidden" name="opening_side" :value="side">
                         <div class="flex gap-1.5">
-                            <button type="button" @click="side = 'due'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'due' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('We owe them') }}</button>
-                            <button type="button" @click="side = 'advance'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'advance' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('They hold our advance') }}</button>
+                            <button type="button" @click="side = 'due'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'due' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('We owe them (taka)') }}</button>
+                            <button type="button" @click="side = 'advance'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'advance' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('We paid in advance') }}</button>
                         </div>
                         <div class="grid grid-cols-2 gap-1.5">
                             <input type="number" name="opening_amount" min="0" step="0.01" value="" placeholder="{{ __('Amount (৳)') }}" class="w-full {{ $input }}">
-                            <x-date-input name="opening_on" :value="null" :max="today()->toDateString()" :placeholder="__('As of')" full-width />
+                            <x-date-input name="opening_on" :value="null" :max="today()->toDateString()" :placeholder="__('Balance date')" full-width />
                         </div>
                     </div>
-                        @include('marketing._vendor-accounts', ['list' => []])
-                        <x-button class="w-full">{{ __('Add vendor') }}</x-button>
-                    </form>
-                </x-modal>
-                @endcan
-    <x-confirm-modal id="lot-delete" :verb="__('Delete the lot')" :message="__('Only a lot with no dollar used yet can be deleted.')" />
-    <x-confirm-modal id="payment-delete" :verb="__('Delete the payment')" :message="__('The vendor due goes back up by this amount.')" />
+            @include('marketing._vendor-accounts', ['list' => []])
+            <x-button class="w-full">{{ __('Add vendor') }}</x-button>
+        </form>
+    </x-modal>
+    {{-- Edit vendor: the same popup, one per vendor. --}}
+    @foreach ($vendors as $v)
+        <x-modal :id="'edit-vendor-'.$v->id" :title="__('Edit :n', ['n' => $v->name])" width="max-w-md" :show="$editOpen === $v->id">
+            <form method="POST" action="{{ route('usd-lots.vendors.update', $v->id) }}" class="space-y-2">
+                @csrf @method('PUT')
+                <input type="hidden" name="_vendor" value="{{ $v->id }}">
+                <input name="name" value="{{ $v->name }}" maxlength="120" required placeholder="{{ __('Vendor name') }}" class="{{ $input }}">
+                @if ($vendorPhone)<input name="phone" value="{{ $v->phone }}" inputmode="tel" placeholder="{{ __('Phone (optional)') }}" class="{{ $input }}">@endif
+                    <div x-data="{ side: @js($v->opening < 0 ? 'advance' : 'due') }" class="space-y-1.5">
+                        <p class="text-xs font-medium text-gray-600">{{ __('Old balance before using the app (optional)') }}</p>
+                        <input type="hidden" name="opening_side" :value="side">
+                        <div class="flex gap-1.5">
+                            <button type="button" @click="side = 'due'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'due' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('We owe them (taka)') }}</button>
+                            <button type="button" @click="side = 'advance'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'advance' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('We paid in advance') }}</button>
+                        </div>
+                        <div class="grid grid-cols-2 gap-1.5">
+                            <input type="number" name="opening_amount" min="0" step="0.01" value="{{ abs($v->opening) ?: '' }}" placeholder="{{ __('Amount (৳)') }}" class="w-full {{ $input }}">
+                            <x-date-input name="opening_on" :value="$v->opening_on" :max="today()->toDateString()" :placeholder="__('Balance date')" full-width />
+                        </div>
+                    </div>
+                @include('marketing._vendor-accounts', ['list' => $v->accounts])
+                <x-button class="w-full">{{ __('Save') }}</x-button>
+            </form>
+        </x-modal>
+    @endforeach
+    @endcan
+    <x-confirm-modal id="lot-delete" :verb="__('Delete the purchase')" :message="__('Only a purchase with no dollar used yet can be deleted.')" />
+    <x-confirm-modal id="payment-delete" :verb="__('Delete the payment')" :message="__('The vendor balance changes back by this amount.')" />
 </x-layouts.app>

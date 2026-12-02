@@ -59,7 +59,7 @@ class MarketingTest extends TestCase
         // A minus amount typed is still taken as the amount; a wrong direction is refused.
         $pay(['amount_bdt' => -500, 'direction' => 'in'])->assertSessionHasErrors('amount_bdt');
         $pay(['amount_bdt' => 500, 'direction' => 'sideways'])->assertSessionHasErrors('direction');
-        $this->get(route('usd-lots.index'))->assertOk()->assertSee('Add transaction')->assertSee('Paid back to us ৳3,000')->assertDontSee('Pay a vendor');
+        $this->get(route('usd-lots.index'))->assertOk()->assertSee('Add transaction')->assertSee('Vendor paid us back')->assertSee('+৳3,000')->assertDontSee('Pay a vendor');
         $this->get(route('usd-lots.vendor', $this->vendor))->assertSee('Paid back to us');
         // Back to zero: they return the last 1,000.
         $pay(['amount_bdt' => 1000, 'direction' => 'in'])->assertSessionHasNoErrors();
@@ -161,6 +161,36 @@ class MarketingTest extends TestCase
         // The ledger's running balance ends where the balance is.
         $rows = $costs->ledger($this->vendor);
         $this->assertEqualsWithDelta(0, (float) $rows->last()['balance'], 0.01);
+    }
+
+    /** Owner 2026-12-02: each purchase says how much of it is paid; Transactions lists all, filtered by vendor, type and dates. */
+    public function test_purchase_status_and_transaction_filters(): void
+    {
+        $this->actingAs($this->owner);
+        $m = DB::table('payment_methods')->value('id');
+        $this->lot(100, 120, '2026-11-01', 0, '2026-11-20');   // 12,000
+        $this->lot(50, 125, '2026-11-03', 0, '2026-11-25');    // 6,250
+        $this->lot(10, 130, '2026-11-04', 0, '2026-11-30');    // 1,300
+        $this->post(route('usd-lots.payments.store'), ['vendor_id' => $this->vendor, 'amount_bdt' => 15000, 'direction' => 'out', 'paid_on' => '2026-11-05', 'payment_method_id' => $m]);
+        $ids = DB::table('usd_lots')->orderBy('purchased_on')->pluck('id');
+        $st = app(AdCostService::class)->lotStatuses();
+        $this->assertSame(['paid', 'part', 'due'], [$st[$ids[0]]['status'], $st[$ids[1]]['status'], $st[$ids[2]]['status']]);
+        $this->assertSame(3000.0, $st[$ids[1]]['paid']);       // 15,000 - 12,000 on the second purchase
+        $this->get(route('usd-lots.index'))->assertOk()->assertSee('Part paid')->assertSee('Not paid')->assertSee('৳3,000 of ৳6,250');
+
+        $other = DB::table('ad_vendors')->insertGetId(['name' => 'Other Vendor', 'is_active' => true]);
+        $this->post(route('usd-lots.payments.store'), ['vendor_id' => $other, 'amount_bdt' => 700, 'direction' => 'in', 'paid_on' => '2026-11-06', 'payment_method_id' => $m]);
+        $list = fn (array $q) => $this->get(route('usd-lots.index', $q))->assertOk()->viewData('transactions');
+        $this->assertSame(5, $list([])->total());
+        $this->assertSame(3, $list(['t_type' => 'lot'])->total());
+        $this->assertSame(1, $list(['t_type' => 'received'])->total());
+        $this->assertSame(1, $list(['t_vendor' => $other])->total());
+        $this->assertSame(2, $list(['t_from' => '2026-11-04', 't_to' => '2026-11-05'])->total());
+        $this->assertSame(5, $list(['t_from' => 'rubbish', 't_type' => '<script>'])->total());   // bad filters are ignored
+        $this->get(route('usd-lots.index', ['t_vendor' => $other]))->assertSee('Vendor paid us back')->assertSee('+৳700');
+        // The vendor edit popup reopens on its own error.
+        $this->put(route('usd-lots.vendors.update', $other), ['_vendor' => $other, 'name' => 'Dollar Bhai'])->assertSessionHasErrors('name');
+        $this->get(route('usd-lots.index'))->assertSee('Edit Other Vendor');
     }
 
     public function test_spend_uses_oldest_lot_first_and_rebuilds_when_a_day_changes(): void
@@ -274,7 +304,7 @@ class MarketingTest extends TestCase
         $this->post(route('usd-lots.payments.store'), ['vendor_id' => $v, 'amount_bdt' => 10000, 'paid_on' => '2026-09-10', 'payment_method_id' => $method]);
         $this->assertSame([0.0, 2800.0, null], [$bal()->due, $bal()->advance, $bal()->next_due]);
 
-        $this->get(route('usd-lots.index'))->assertOk()->assertSee('Advance ৳2,800')->assertSee('Our advance with vendors');
+        $this->get(route('usd-lots.index'))->assertOk()->assertSee('Advance ৳2,800')->assertSee('We paid in advance');
         $this->get(route('usd-lots.vendor', $v))->assertOk()->assertSee('Opening balance')->assertSee('we owe ৳7,200')->assertSee('advance ৳2,800');
 
         // Editing the name keeps the opening balance (the form sends it back).

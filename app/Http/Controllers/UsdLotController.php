@@ -38,6 +38,22 @@ class UsdLotController extends Controller
 
         $accounts = DB::table('ad_vendor_accounts')->where('is_active', true)->orderBy('id')->get()->groupBy('vendor_id');
 
+        // Transactions (owner 2026-12-02): every dollar purchase, payment and money paid back in one list, with filters.
+        $tf = ['vendor' => $request->integer('t_vendor') ?: null, 'type' => in_array($request->query('t_type'), ['lot', 'paid', 'received'], true) ? $request->query('t_type') : null,
+            'from' => $this->day($request->query('t_from')), 'to' => $this->day($request->query('t_to'))];
+        $lotRows = DB::table('usd_lots as l')->select([DB::raw("'lot' as type"), 'l.id', 'l.vendor_id', 'l.purchased_on as on_date', 'l.usd', 'l.rate', 'l.bdt_total as amount',
+            DB::raw('NULL as method_id'), DB::raw('NULL as ref'), DB::raw('NULL as account_id'), 'l.note', 'l.usd_remaining', 'l.created_at']);
+        $payRows = DB::table('vendor_payments as p')->select([DB::raw("CASE WHEN p.amount_bdt < 0 THEN 'received' ELSE 'paid' END as type"), 'p.id', 'p.vendor_id', 'p.paid_on as on_date',
+            DB::raw('NULL as usd'), DB::raw('NULL as rate'), DB::raw('ABS(p.amount_bdt) as amount'), 'p.payment_method_id as method_id', 'p.transaction_ref as ref', 'p.vendor_account_id as account_id', 'p.note',
+            DB::raw('NULL as usd_remaining'), 'p.created_at']);
+        $transactions = DB::query()->fromSub($lotRows->unionAll($payRows), 't')
+            ->leftJoin('ad_vendors as v', 'v.id', '=', 't.vendor_id')->leftJoin('payment_methods as m', 'm.id', '=', 't.method_id')->leftJoin('ad_vendor_accounts as a', 'a.id', '=', 't.account_id')
+            ->when($tf['vendor'], fn ($q) => $q->where('t.vendor_id', $tf['vendor']))->when($tf['type'], fn ($q) => $q->where('t.type', $tf['type']))
+            ->when($tf['from'], fn ($q) => $q->where('t.on_date', '>=', $tf['from']))->when($tf['to'], fn ($q) => $q->where('t.on_date', '<=', $tf['to']))
+            ->orderByDesc('t.on_date')->orderByDesc('t.created_at')
+            ->select('t.*', 'v.name as vendor', 'm.name as method', 'a.kind', 'a.account_no', 'a.bank_name', 'a.holder_name')
+            ->paginate($perPage, ['*'], 't_page')->withQueryString()->fragment('transactions');
+
         return view('marketing.lots', [
             'lots' => $lots,
             'vendors' => $vendors = $this->costs->vendorBalances()->each(fn ($v) => $v->accounts = $accounts->get($v->id, collect())->values()),
@@ -51,8 +67,16 @@ class UsdLotController extends Controller
                 ->leftJoin('payment_methods as m', 'm.id', '=', 'p.payment_method_id')->leftJoin('ad_vendor_accounts as a', 'a.id', '=', 'p.vendor_account_id')
                 ->orderByDesc('p.id')->limit(10)->get(['p.*', 'v.name as vendor', 'm.name as method', 'a.kind as to_kind', 'a.account_no as to_no', 'a.bank_name as to_bank', 'a.holder_name as to_holder']),
             'filters' => ['vendor' => $vendor, 'open' => $request->query('open') === '1'],
+            'transactions' => $transactions, 'tf' => $tf,
+            'lotStatus' => $this->costs->lotStatuses(),
             'perPage' => $perPage,
         ]);
+    }
+
+    /** A Y-m-d day from a filter, or null. */
+    private function day(mixed $v): ?string
+    {
+        return is_string($v) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $v) && strtotime($v) ? $v : null;
     }
 
     /** One vendor's ledger: every lot and payment by date with the running balance. */

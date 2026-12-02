@@ -107,7 +107,7 @@ class OrderConfigSeeder extends Seeder
         ['return', 'Wrong address or phone', 'sales', 'wrong_address', 'manual'],
         ['return', 'Courier failed', 'courier', 'courier_failed', 'manual'],
         ['return', 'Returned, reason not set yet', 'none', 'unclassified', 'manual'],
-        ['status', 'Reopened by mistake', 'none', 'reopen', 'manual'],
+        ['status', 'Cancelled by mistake (manager or system)', 'none', 'reopen', 'manual'],
         ['status', 'Customer called back, wants it', 'customer', 'reopen_customer', 'manual'],
         ['status', 'Cancelled by wrong person', 'sales', 'reopen_wrong_person', 'manual'],
         ['status', 'Moderator cancelled by mistake', 'sales', 'reopen_moderator_mistake', 'manual'],

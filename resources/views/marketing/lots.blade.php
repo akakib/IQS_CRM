@@ -339,11 +339,11 @@
                             <span x-show="total > 0 && owed === 0" class="text-green-700"> · {{ __('fully paid') }}</span></p>
                         <input type="number" name="paid_bdt" x-model="paid" step="0.01" min="0" placeholder="{{ __('Paid now (৳)') }}" class="{{ $input }}">
                         <div x-show="paid > 0" class="space-y-2">
-                            <x-simple-select name="payment_method_id" :options="['' => __('Paid from (our account)')] + $methods" value="" full-width class="w-full" />
+                            <x-simple-select name="payment_method_id" :options="$methods" :value="$defaultMethod" :placeholder="__('Paid from (our account)')" full-width class="w-full" />
                             {{-- Paid to which of the picked vendor's accounts (owner 2026-12-02). --}}
                             @foreach ($byVendor as $vid => $opts)
                                 <template x-if="vendorId === @js((string) $vid) && paid > 0">
-                                    <div><x-simple-select name="vendor_account_id" :options="$opts" :value="null" :placeholder="__('Paid to which of their accounts')" full-width class="w-full" /></div>
+                                    <div><x-simple-select name="vendor_account_id" :options="$opts" :value="$defaultAccount[$vid] ?? null" :placeholder="__('Paid to which of their accounts')" full-width class="w-full" /></div>
                                 </template>
                             @endforeach
                             @error('vendor_account_id')<p class="text-xs text-red-600">{{ $message }}</p>@enderror
@@ -368,15 +368,15 @@
                     </div>
                     @foreach ($byVendor as $vid => $opts)
                         <template x-if="vendorId === @js((string) $vid)">
-                            <div><x-simple-select name="vendor_account_id" :options="$opts" :value="(string) old('vendor_id') === (string) $vid ? old('vendor_account_id') : null" :placeholder="__('Which of their accounts')" full-width class="w-full" /></div>
+                            <div><x-simple-select name="vendor_account_id" :options="$opts" :value="(string) old('vendor_id') === (string) $vid && old('vendor_account_id') ? old('vendor_account_id') : ($defaultAccount[$vid] ?? null)" :placeholder="__('Which of their accounts')" full-width class="w-full" /></div>
                         </template>
                     @endforeach
                     <p x-show="vendorId && ! has.includes(vendorId)" x-cloak class="text-xs text-gray-500">{{ __('This vendor has no account saved. Add one on the Vendors tab (Edit).') }}</p>
                     @error('vendor_account_id')<p class="text-xs text-red-600">{{ $message }}</p>@enderror
                     <input type="number" name="amount_bdt" step="0.01" min="1" required value="{{ old('amount_bdt') }}" placeholder="{{ __('Amount (৳)') }}" class="{{ $input }}">
                     <x-date-input name="paid_on" :value="old('paid_on', today()->toDateString())" :max="today()->toDateString()" :clearable="false" full-width />
-                    <template x-if="type === 'paid'"><div><x-simple-select name="payment_method_id" :options="$methods" :value="old('payment_method_id')" :placeholder="__('Paid from (our account)')" full-width class="w-full" /></div></template>
-                    <template x-if="type === 'received'"><div><x-simple-select name="payment_method_id" :options="$methods" :value="old('payment_method_id')" :placeholder="__('Received in (our account)')" full-width class="w-full" /></div></template>
+                    <template x-if="type === 'paid'"><div><x-simple-select name="payment_method_id" :options="$methods" :value="old('payment_method_id', $defaultMethod)" :placeholder="__('Paid from (our account)')" full-width class="w-full" /></div></template>
+                    <template x-if="type === 'received'"><div><x-simple-select name="payment_method_id" :options="$methods" :value="old('payment_method_id', $defaultMethod)" :placeholder="__('Received in (our account)')" full-width class="w-full" /></div></template>
                     <input name="transaction_ref" maxlength="100" value="{{ old('transaction_ref') }}" placeholder="{{ __('Transaction ID') }}" class="{{ $input }}">
                     <input name="note" maxlength="255" value="{{ old('note') }}" placeholder="{{ __('Note (optional)') }}" class="{{ $input }}">
                     <x-button class="w-full"><span x-text="type === 'received' ? @js(__('Save money received')) : @js(__('Save payment'))"></span></x-button>

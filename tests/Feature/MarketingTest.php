@@ -309,6 +309,13 @@ class MarketingTest extends TestCase
             'vendor_account_id' => $bank->id, 'due_date' => '2026-12-20', '_tx' => 'lot'])->assertSessionHasNoErrors();
         $this->assertSame($bank->id, (int) DB::table('vendor_payments')->where('vendor_id', $v)->value('vendor_account_id'));
         $this->get(route('usd-lots.index'))->assertSee('to Bank · City Bank · Gulshan · 1234567890 · Sayem');
+        // The accounts are picked by themselves next time (owner 2026-12-02): theirs = the one paid to last (before any
+        // payment, their first); ours = the one the last payment went from. Both can still be changed.
+        $page = $this->get(route('usd-lots.index'))->assertOk();
+        $this->assertSame((string) $bank->id, $page->viewData('defaultAccount')[$v]);
+        $this->assertSame((string) $m, $page->viewData('defaultMethod'));
+        $this->post(route('usd-lots.payments.store'), ['vendor_id' => $v, 'amount_bdt' => 100, 'direction' => 'out', 'paid_on' => '2026-11-03', 'payment_method_id' => $m, 'vendor_account_id' => $bkash->id]);
+        $this->assertSame((string) $bkash->id, $this->get(route('usd-lots.index'))->viewData('defaultAccount')[$v]);
         // Another vendor's account on a purchase: refused, nothing saved. No money paid now: no account kept.
         $other = DB::table('ad_vendor_accounts')->insertGetId(['vendor_id' => $this->vendor, 'kind' => 'rocket', 'account_no' => '01811111111', 'is_active' => true]);
         $this->post(route('usd-lots.store'), ['vendor_id' => $v, 'purchased_on' => '2026-11-03', 'usd' => 10, 'rate' => 125, 'paid_bdt' => 1250, 'payment_method_id' => $m, 'vendor_account_id' => $other, '_tx' => 'lot'])->assertSessionHasErrors('vendor_account_id');

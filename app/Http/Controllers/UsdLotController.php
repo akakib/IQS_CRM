@@ -58,11 +58,19 @@ class UsdLotController extends Controller
             'lots' => $lots,
             'vendors' => $vendors = $this->costs->vendorBalances()->each(fn ($v) => $v->accounts = $accounts->get($v->id, collect())->values()),
             'accounts' => $accounts->flatten(1),
+            // The account picked by itself when money is paid (owner 2026-12-02): the one this vendor was paid to last, else their first.
+            'defaultAccount' => $accounts->map(function ($list, $vid) {
+                $last = DB::table('vendor_payments')->where('vendor_id', $vid)->whereNotNull('vendor_account_id')->orderByDesc('id')->value('vendor_account_id');
+
+                return (string) ($list->firstWhere('id', $last)->id ?? $list->first()->id);
+            }),
             'totals' => ['due' => $vendors->sum('due'), 'advance' => $vendors->sum('advance'),
                 'usd_left' => (float) DB::table('usd_lots')->sum('usd_remaining'),
                 'usd_month' => (float) DB::table('usd_lots')->where('purchased_on', '>=', today()->startOfMonth()->toDateString())->sum('usd'),
                 'bdt_month' => (float) DB::table('usd_lots')->where('purchased_on', '>=', today()->startOfMonth()->toDateString())->sum('bdt_total')],
-            'methods' => DB::table('payment_methods')->where('is_active', true)->orderBy('name')->pluck('name', 'id')->all(),
+            'methods' => $methods = DB::table('payment_methods')->where('is_active', true)->orderBy('name')->pluck('name', 'id')->all(),
+            // Our own account picked by itself too: the one the last payment went from (still changeable).
+            'defaultMethod' => ($m = DB::table('vendor_payments')->whereNotNull('payment_method_id')->orderByDesc('id')->value('payment_method_id')) && isset($methods[$m]) ? (string) $m : null,
             'payments' => DB::table('vendor_payments as p')->join('ad_vendors as v', 'v.id', '=', 'p.vendor_id')
                 ->leftJoin('payment_methods as m', 'm.id', '=', 'p.payment_method_id')->leftJoin('ad_vendor_accounts as a', 'a.id', '=', 'p.vendor_account_id')
                 ->orderByDesc('p.id')->limit(10)->get(['p.*', 'v.name as vendor', 'm.name as method', 'a.kind as to_kind', 'a.account_no as to_no', 'a.bank_name as to_bank', 'a.holder_name as to_holder']),

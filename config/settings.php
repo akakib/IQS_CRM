@@ -64,7 +64,7 @@ return [
     'desk.respect_shifts' => ['bool', true, 'Give orders only inside working hours (and not in the last 10 minutes). Off: anyone online gets them, for overtime', 'Order desk', ['boolean']],
     'desk.auto_assign_minutes' => ['int', 15, 'Give an order nobody took to the least busy active moderator after (minutes). Also when managers hear that orders wait with nobody free', 'Order desk', ['required', 'integer', 'min:1', 'max:1440']],
     'desk.active_window_minutes' => ['int', 10, 'A moderator counts as active when they used the system in the last (minutes)', 'Order desk', ['required', 'integer', 'min:1', 'max:120']],
-    'desk.no_response_returns' => ['string', '30,300,1440', 'No response: minutes until the order comes back, one per try (after the last one it is cancelled)', 'Order desk', ['required', 'regex:/^\d+(,\d+){0,5}$/']],
+    'desk.no_response_returns' => ['string', '30,300,1440', 'No response: minutes until the order comes back, one per try (after the last one it is cancelled)', 'Order desk', ['required', 'regex:/^\d+(,\d+){0,11}$/']],
     'desk.voice_alerts' => ['bool', false, 'Spoken alerts for moderators: new order, timer started, call again, two minutes left (each person can mute)', 'Order desk', ['boolean']],
     'desk.sms_after_no_response' => ['bool', false, 'After the first No response, message the customer to call back (needs an SMS gateway)', 'Order desk', ['boolean']],
     'work.start' => ['string', '09:00', 'Office opens (HH:MM)', 'Working hours', ['required', 'regex:/^([01]\d|2[0-3]):[0-5]\d$/']],

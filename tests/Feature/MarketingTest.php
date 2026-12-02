@@ -284,6 +284,37 @@ class MarketingTest extends TestCase
         $this->delete(route('usd-lots.destroy', $lot))->assertForbidden();
     }
 
+    /** Owner 2026-12-02: a bank account keeps branch, routing number and SWIFT; money paid with a purchase names their account. */
+    public function test_bank_details_and_the_account_paid_with_a_purchase(): void
+    {
+        $this->actingAs($this->owner);
+        $m = DB::table('payment_methods')->value('id');
+        $this->post(route('usd-lots.vendors.store'), ['name' => 'Bank Vendor', 'accounts' => [
+            ['kind' => 'bank', 'account_no' => '1234567890', 'bank_name' => 'City Bank', 'branch_name' => 'Gulshan', 'routing_no' => '225 261-732', 'swift_code' => 'cibl bddh', 'holder_name' => 'Sayem'],
+            ['kind' => 'bkash', 'account_no' => '01712345678', 'branch_name' => 'ignored', 'routing_no' => '999', 'swift_code' => 'XX'],
+        ]])->assertSessionHasErrors('accounts.0.swift_code'); // a space in the SWIFT code: refused
+        $this->post(route('usd-lots.vendors.store'), ['name' => 'Bank Vendor', 'accounts' => [
+            ['kind' => 'bank', 'account_no' => '1234567890', 'bank_name' => 'City Bank', 'branch_name' => 'Gulshan', 'routing_no' => '225 261-732', 'swift_code' => 'ciblbddh', 'holder_name' => 'Sayem'],
+            ['kind' => 'bkash', 'account_no' => '01712345678', 'branch_name' => 'ignored', 'routing_no' => '999', 'swift_code' => 'XX'],
+        ]])->assertSessionHasNoErrors();
+        $v = DB::table('ad_vendors')->where('name', 'Bank Vendor')->value('id');
+        [$bank, $bkash] = DB::table('ad_vendor_accounts')->where('vendor_id', $v)->orderBy('id')->get()->all();
+        $this->assertSame(['Gulshan', '225261732', 'CIBLBDDH'], [$bank->branch_name, $bank->routing_no, $bank->swift_code]);
+        $this->assertSame([null, null, null], [$bkash->branch_name, $bkash->routing_no, $bkash->swift_code]); // only a bank keeps them
+        $this->get(route('usd-lots.index'))->assertSee('Bank · City Bank · Gulshan · 1234567890 · Sayem')->assertSee('Routing 225261732')->assertSee('SWIFT CIBLBDDH');
+        $this->post(route('usd-lots.vendors.store'), ['name' => 'Bad Routing', 'accounts' => [['kind' => 'bank', 'account_no' => '1', 'bank_name' => 'B', 'routing_no' => 'abc']]])->assertSessionHasErrors('accounts.0.routing_no');
+
+        // Bought dollars and paid part now, to their bank account: the payment names it.
+        $this->post(route('usd-lots.store'), ['vendor_id' => $v, 'purchased_on' => '2026-11-02', 'usd' => 100, 'rate' => 125, 'paid_bdt' => 5000, 'payment_method_id' => $m,
+            'vendor_account_id' => $bank->id, 'due_date' => '2026-12-20', '_tx' => 'lot'])->assertSessionHasNoErrors();
+        $this->assertSame($bank->id, (int) DB::table('vendor_payments')->where('vendor_id', $v)->value('vendor_account_id'));
+        $this->get(route('usd-lots.index'))->assertSee('to Bank · City Bank · Gulshan · 1234567890 · Sayem');
+        // Another vendor's account on a purchase: refused, nothing saved. No money paid now: no account kept.
+        $other = DB::table('ad_vendor_accounts')->insertGetId(['vendor_id' => $this->vendor, 'kind' => 'rocket', 'account_no' => '01811111111', 'is_active' => true]);
+        $this->post(route('usd-lots.store'), ['vendor_id' => $v, 'purchased_on' => '2026-11-03', 'usd' => 10, 'rate' => 125, 'paid_bdt' => 1250, 'payment_method_id' => $m, 'vendor_account_id' => $other, '_tx' => 'lot'])->assertSessionHasErrors('vendor_account_id');
+        $this->assertSame(1, DB::table('usd_lots')->where('vendor_id', $v)->count());
+    }
+
     public function test_spend_uses_oldest_lot_first_and_rebuilds_when_a_day_changes(): void
     {
         $this->lot(100, 120, '2026-09-01');

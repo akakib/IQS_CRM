@@ -22,7 +22,7 @@ class UsdLotController extends Controller
     /** "bKash · 01712345678", "Bank · City Bank · 1234567890 · Karim". */
     public static function accountLabel(object $a): string
     {
-        return collect([self::ACCOUNT_KINDS[$a->kind] ?? $a->kind, $a->bank_name, $a->account_no, $a->holder_name])->filter()->join(' · ');
+        return collect([self::ACCOUNT_KINDS[$a->kind] ?? $a->kind, $a->bank_name, $a->branch_name ?? null, $a->account_no, $a->holder_name])->filter()->join(' · ');
     }
 
     public function index(Request $request): View
@@ -51,7 +51,7 @@ class UsdLotController extends Controller
             ->when($tf['vendor'], fn ($q) => $q->where('t.vendor_id', $tf['vendor']))->when($tf['type'], fn ($q) => $q->where('t.type', $tf['type']))
             ->when($tf['from'], fn ($q) => $q->where('t.on_date', '>=', $tf['from']))->when($tf['to'], fn ($q) => $q->where('t.on_date', '<=', $tf['to']))
             ->orderByDesc('t.on_date')->orderByDesc('t.created_at')
-            ->select('t.*', 'v.name as vendor', 'm.name as method', 'a.kind', 'a.account_no', 'a.bank_name', 'a.holder_name')
+            ->select('t.*', 'v.name as vendor', 'm.name as method', 'a.kind', 'a.account_no', 'a.bank_name', 'a.branch_name', 'a.holder_name')
             ->paginate($perPage, ['*'], 't_page')->withQueryString()->fragment('transactions');
 
         return view('marketing.lots', [
@@ -169,6 +169,9 @@ class UsdLotController extends Controller
             'accounts.*.kind' => ['nullable', 'in:'.implode(',', array_keys(self::ACCOUNT_KINDS))],
             'accounts.*.account_no' => ['nullable', 'string', 'max:40'],
             'accounts.*.bank_name' => ['nullable', 'string', 'max:80'],
+            'accounts.*.branch_name' => ['nullable', 'string', 'max:80'],
+            'accounts.*.routing_no' => ['nullable', 'string', 'max:20', 'regex:/^[0-9 -]*$/'],
+            'accounts.*.swift_code' => ['nullable', 'string', 'max:20', 'regex:/^[A-Za-z0-9]*$/'],
             'accounts.*.holder_name' => ['nullable', 'string', 'max:120'],
         ]);
         $rows = [];
@@ -188,7 +191,11 @@ class UsdLotController extends Controller
                 throw \Illuminate\Validation\ValidationException::withMessages(["accounts.$i.bank_name" => __('Write the bank name for the bank account.')]);
             }
             $rows[] = ['id' => isset($a['id']) ? (int) $a['id'] : null, 'kind' => $kind, 'account_no' => $no,
-                'bank_name' => trim((string) ($a['bank_name'] ?? '')) ?: null, 'holder_name' => trim((string) ($a['holder_name'] ?? '')) ?: null];
+                'bank_name' => trim((string) ($a['bank_name'] ?? '')) ?: null, 'holder_name' => trim((string) ($a['holder_name'] ?? '')) ?: null,
+                // Branch, routing number and SWIFT code belong to a bank account only.
+                'branch_name' => $kind === 'bank' ? (trim((string) ($a['branch_name'] ?? '')) ?: null) : null,
+                'routing_no' => $kind === 'bank' ? (preg_replace('/\D/', '', (string) ($a['routing_no'] ?? '')) ?: null) : null,
+                'swift_code' => $kind === 'bank' ? (strtoupper(trim((string) ($a['swift_code'] ?? ''))) ?: null) : null];
         }
 
         return $rows;
@@ -199,7 +206,8 @@ class UsdLotController extends Controller
     {
         $keep = [];
         foreach ($rows as $r) {
-            $fields = ['kind' => $r['kind'], 'account_no' => $r['account_no'], 'bank_name' => $r['bank_name'], 'holder_name' => $r['holder_name'], 'is_active' => true, 'updated_at' => now()];
+            $fields = ['kind' => $r['kind'], 'account_no' => $r['account_no'], 'bank_name' => $r['bank_name'], 'branch_name' => $r['branch_name'], 'routing_no' => $r['routing_no'],
+                'swift_code' => $r['swift_code'], 'holder_name' => $r['holder_name'], 'is_active' => true, 'updated_at' => now()];
             if ($r['id'] && DB::table('ad_vendor_accounts')->where('id', $r['id'])->where('vendor_id', $vendor)->update($fields) !== false
                 && DB::table('ad_vendor_accounts')->where('id', $r['id'])->where('vendor_id', $vendor)->exists()) {
                 $keep[] = $r['id'];
@@ -245,11 +253,19 @@ class UsdLotController extends Controller
             'paid_bdt' => ['nullable', 'numeric', 'min:0'],
             'due_date' => ['nullable', 'date'],
             'payment_method_id' => ['nullable', 'integer', 'exists:payment_methods,id'],
+            'vendor_account_id' => ['nullable', 'integer'],
             'transaction_ref' => ['nullable', 'string', 'max:100'],
             'note' => ['nullable', 'string', 'max:255'],
         ]);
         if ((float) ($data['paid_bdt'] ?? 0) > 0 && empty($data['payment_method_id'])) {
             return back()->withInput()->withErrors(['payment_method_id' => __('Choose how it was paid.')]);
+        }
+        // Money paid with the purchase: to one of this vendor's own accounts (owner 2026-12-02), never another vendor's.
+        if (! empty($data['vendor_account_id']) && ! DB::table('ad_vendor_accounts')->where('id', $data['vendor_account_id'])->where('vendor_id', $data['vendor_id'])->where('is_active', true)->exists()) {
+            return back()->withInput()->withErrors(['vendor_account_id' => __('Choose one of this vendor\'s accounts.')]);
+        }
+        if ((float) ($data['paid_bdt'] ?? 0) <= 0) {
+            $data['vendor_account_id'] = null;
         }
         $this->costs->addLot($data, $request->user());
 

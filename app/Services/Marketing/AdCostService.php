@@ -37,7 +37,7 @@ class AdCostService
             ]);
             if ($paid > 0) {
                 $this->pay((int) $d['vendor_id'], ['amount_bdt' => $paid, 'paid_on' => $d['purchased_on'], 'lot_id' => $id,
-                    'payment_method_id' => $d['payment_method_id'] ?? null, 'transaction_ref' => $d['transaction_ref'] ?? null], $by);
+                    'payment_method_id' => $d['payment_method_id'] ?? null, 'vendor_account_id' => $d['vendor_account_id'] ?? null, 'transaction_ref' => $d['transaction_ref'] ?? null], $by);
             }
             $this->logger->log('usd_lot.created', ['usd_lot', $id], null, $d + ['bdt_total' => $bdt]);
             $this->rebuild();
@@ -250,7 +250,7 @@ class AdCostService
                 'amount' => (float) $l->bdt_total, 'ref' => null, 'note' => $l->note, 'id' => $l->id]);
         }
         foreach (DB::table('vendor_payments as p')->leftJoin('payment_methods as m', 'm.id', '=', 'p.payment_method_id')->leftJoin('ad_vendor_accounts as a', 'a.id', '=', 'p.vendor_account_id')
-            ->where('p.vendor_id', $vendorId)->get(['p.*', 'm.name as method', 'a.kind', 'a.account_no', 'a.bank_name', 'a.holder_name']) as $p) {
+            ->where('p.vendor_id', $vendorId)->get(['p.*', 'm.name as method', 'a.kind', 'a.account_no', 'a.bank_name', 'a.branch_name', 'a.holder_name']) as $p) {
             // Paid to which of their accounts (owner 2026-12-02), in the ledger's ref.
             $to = $p->account_no ? __('to :a', ['a' => \App\Http\Controllers\UsdLotController::accountLabel($p)]) : '';
             $rows->push(['date' => $p->paid_on, 'order' => 2, 'kind' => (float) $p->amount_bdt < 0 ? 'received' : 'payment', 'usd' => null, 'rate' => null,

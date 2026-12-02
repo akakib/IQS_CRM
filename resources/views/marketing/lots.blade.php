@@ -108,7 +108,7 @@
                         <p class="mt-1 text-xs text-gray-500">@if ($v->opening){{ __('Opening :o', ['o' => ($v->opening < 0 ? '-' : '').$tk(abs($v->opening))]) }} · @endif{{ __('Bought :b · paid :p', ['b' => $tk($v->bought), 'p' => $tk($v->paid)]) }}@if ($v->next_due) · {{ __('due by :d', ['d' => date('d M', strtotime($v->next_due))]) }}@endif</p>
                         @if ($v->accounts->isNotEmpty())
                             <ul class="mt-2 space-y-0.5 text-xs text-gray-700">
-                                @foreach ($v->accounts as $a)<li class="select-all">{{ \App\Http\Controllers\UsdLotController::accountLabel($a) }}</li>@endforeach
+                                @foreach ($v->accounts as $a)<li class="select-all">{{ \App\Http\Controllers\UsdLotController::accountLabel($a) }}@if ($a->routing_no) · {{ __('Routing :r', ['r' => $a->routing_no]) }}@endif @if ($a->swift_code) · SWIFT {{ $a->swift_code }}@endif</li>@endforeach
                             </ul>
                         @endif
                         <a href="{{ route('usd-lots.vendor', $v->id) }}" class="mt-2 inline-block text-xs font-medium text-primary hover:underline">{{ __('Full ledger') }}</a>
@@ -277,7 +277,7 @@
                             <input type="number" name="rate" step="0.01" min="50" required value="{{ $mine ? old('rate') : (float) $t->rate }}" placeholder="{{ __('Rate (৳ per $)') }}" class="{{ $input }}">
                         </div>
                         @error('usd')@if ($mine)<p class="text-xs text-red-600">{{ $message }}</p>@endif @enderror
-                        <x-date-input name="due_date" :value="$mine ? old('due_date') : $t->due_date" :placeholder="__('Rest due on')" full-width />
+                        <x-date-input name="due_date" :value="$mine ? old('due_date') : $t->due_date" :placeholder="__('Pay the rest by')" full-width />
                         <input name="note" maxlength="255" value="{{ $mine ? old('note') : $t->note }}" placeholder="{{ __('Note (optional)') }}" class="{{ $input }}">
                         <input name="reason" required minlength="3" maxlength="255" value="{{ $mine ? old('reason') : '' }}" placeholder="{{ __('Why are you changing it? (required)') }}" class="{{ $input }} border-amber-400">
                         @error('reason')@if ($mine)<p class="text-xs text-red-600">{{ $message }}</p>@endif @enderror
@@ -339,11 +339,19 @@
                             <span x-show="total > 0 && owed === 0" class="text-green-700"> · {{ __('fully paid') }}</span></p>
                         <input type="number" name="paid_bdt" x-model="paid" step="0.01" min="0" placeholder="{{ __('Paid now (৳)') }}" class="{{ $input }}">
                         <div x-show="paid > 0" class="space-y-2">
-                            <x-simple-select name="payment_method_id" :options="['' => __('How it was paid')] + $methods" value="" full-width class="w-full" />
+                            <x-simple-select name="payment_method_id" :options="['' => __('Paid from (our account)')] + $methods" value="" full-width class="w-full" />
+                            {{-- Paid to which of the picked vendor's accounts (owner 2026-12-02). --}}
+                            @foreach ($byVendor as $vid => $opts)
+                                <template x-if="vendorId === @js((string) $vid) && paid > 0">
+                                    <div><x-simple-select name="vendor_account_id" :options="$opts" :value="null" :placeholder="__('Paid to which of their accounts')" full-width class="w-full" /></div>
+                                </template>
+                            @endforeach
+                            @error('vendor_account_id')<p class="text-xs text-red-600">{{ $message }}</p>@enderror
                             <input name="transaction_ref" maxlength="100" placeholder="{{ __('Transaction ID') }}" class="{{ $input }}">
                         </div>
                         <div x-show="!(usd && rate) || owed > 0">
-                            <x-date-input name="due_date" :value="old('due_date')" :min="today()->toDateString()" :placeholder="__('Rest due on')" full-width />
+                            <p class="mb-1 text-xs text-gray-600">{{ __('Not fully paid? The date we must pay the rest by:') }}</p>
+                            <x-date-input name="due_date" :value="old('due_date')" :min="today()->toDateString()" :placeholder="__('Pay the rest by')" full-width />
                         </div>
                         <input name="note" maxlength="255" placeholder="{{ __('Note (optional)') }}" class="{{ $input }}">
                         <x-button class="w-full">{{ __('Save purchase') }}</x-button>

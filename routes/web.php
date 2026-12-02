@@ -415,6 +415,11 @@ Route::middleware('auth')->group(function () {
         Route::post('/usd-lots/vendors', [UsdLotController::class, 'storeVendor'])->name('usd-lots.vendors.store');
         Route::post('/usd-lots/payments', [UsdLotController::class, 'storePayment'])->name('usd-lots.payments.store');
         Route::put('/usd-lots/vendors/{vendor}', [UsdLotController::class, 'updateVendor'])->whereNumber('vendor')->name('usd-lots.vendors.update');
+        Route::put('/usd-lots/{lot}', [UsdLotController::class, 'updateLot'])->whereNumber('lot')->name('usd-lots.update');
+        Route::put('/usd-lots/payments/{payment}', [UsdLotController::class, 'updatePayment'])->whereNumber('payment')->name('usd-lots.payments.update');
+        // Deleted entries: anyone who may enter puts one back; only the owner deletes for good (checked in the controller).
+        Route::post('/usd-lots/deleted/{trash}/restore', [UsdLotController::class, 'restore'])->whereNumber('trash')->name('usd-lots.trash.restore');
+        Route::delete('/usd-lots/deleted/{trash?}', [UsdLotController::class, 'purge'])->whereNumber('trash')->name('usd-lots.trash.purge');
         Route::delete('/usd-lots/{lot}', [UsdLotController::class, 'destroyLot'])->whereNumber('lot')->name('usd-lots.destroy');
         Route::delete('/usd-lots/payments/{payment}', [UsdLotController::class, 'destroyPayment'])->whereNumber('payment')->name('usd-lots.payments.destroy');
     });

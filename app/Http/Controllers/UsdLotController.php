@@ -42,10 +42,10 @@ class UsdLotController extends Controller
         $tf = ['vendor' => $request->integer('t_vendor') ?: null, 'type' => in_array($request->query('t_type'), ['lot', 'paid', 'received'], true) ? $request->query('t_type') : null,
             'from' => $this->day($request->query('t_from')), 'to' => $this->day($request->query('t_to'))];
         $lotRows = DB::table('usd_lots as l')->select([DB::raw("'lot' as type"), 'l.id', 'l.vendor_id', 'l.purchased_on as on_date', 'l.usd', 'l.rate', 'l.bdt_total as amount',
-            DB::raw('NULL as method_id'), DB::raw('NULL as ref'), DB::raw('NULL as account_id'), 'l.note', 'l.usd_remaining', 'l.created_at']);
+            DB::raw('NULL as method_id'), DB::raw('NULL as ref'), DB::raw('NULL as account_id'), 'l.note', 'l.usd_remaining', 'l.due_date', 'l.created_by', 'l.created_at']);
         $payRows = DB::table('vendor_payments as p')->select([DB::raw("CASE WHEN p.amount_bdt < 0 THEN 'received' ELSE 'paid' END as type"), 'p.id', 'p.vendor_id', 'p.paid_on as on_date',
             DB::raw('NULL as usd'), DB::raw('NULL as rate'), DB::raw('ABS(p.amount_bdt) as amount'), 'p.payment_method_id as method_id', 'p.transaction_ref as ref', 'p.vendor_account_id as account_id', 'p.note',
-            DB::raw('NULL as usd_remaining'), 'p.created_at']);
+            DB::raw('NULL as usd_remaining'), DB::raw('NULL as due_date'), 'p.created_by', 'p.created_at']);
         $transactions = DB::query()->fromSub($lotRows->unionAll($payRows), 't')
             ->leftJoin('ad_vendors as v', 'v.id', '=', 't.vendor_id')->leftJoin('payment_methods as m', 'm.id', '=', 't.method_id')->leftJoin('ad_vendor_accounts as a', 'a.id', '=', 't.account_id')
             ->when($tf['vendor'], fn ($q) => $q->where('t.vendor_id', $tf['vendor']))->when($tf['type'], fn ($q) => $q->where('t.type', $tf['type']))
@@ -68,9 +68,77 @@ class UsdLotController extends Controller
                 ->orderByDesc('p.id')->limit(10)->get(['p.*', 'v.name as vendor', 'm.name as method', 'a.kind as to_kind', 'a.account_no as to_no', 'a.bank_name as to_bank', 'a.holder_name as to_holder']),
             'filters' => ['vendor' => $vendor, 'open' => $request->query('open') === '1'],
             'transactions' => $transactions, 'tf' => $tf,
+            'history' => $this->history($transactions->getCollection()),
+            'people' => DB::table('users')->pluck('name', 'id'),
+            'trash' => DB::table('ad_dollar_trash as t')->leftJoin('ad_vendors as v', 'v.id', '=', 't.vendor_id')->leftJoin('users as u', 'u.id', '=', 't.deleted_by')
+                ->orderByDesc('t.id')->limit(200)->get(['t.*', 'v.name as vendor', 'u.name as by']),
+            'log' => \App\Models\ActivityLog::query()->where(fn ($q) => $q->where('action', 'like', 'usd_lot.%')->orWhere('action', 'like', 'vendor_payment.%')->orWhere('action', 'like', 'ad_vendor.%'))
+                ->with('actor:id,name')->orderByDesc('id')->paginate(30, ['*'], 'l_page')->withQueryString()->fragment('log'),
             'lotStatus' => $this->costs->lotStatuses(),
             'perPage' => $perPage,
         ]);
+    }
+
+    /**
+     * What happened to the listed transactions, from the activity log (one query): "lot:5" / "payment:9" => rows of
+     * who, when, what (created, updated with each field's before and after and the reason, restored).
+     *
+     * @return array<string, list<array<string, mixed>>>
+     */
+    private function history(\Illuminate\Support\Collection $rows): array
+    {
+        $lots = $rows->where('type', 'lot')->pluck('id')->all();
+        $pays = $rows->where('type', '!=', 'lot')->pluck('id')->all();
+        if (! $lots && ! $pays) {
+            return [];
+        }
+        $out = [];
+        $logs = \App\Models\ActivityLog::query()->with('actor:id,name')
+            ->where(fn ($q) => $q->where(fn ($a) => $a->where('subject_type', 'usd_lot')->whereIn('subject_id', $lots ?: [0]))
+                ->orWhere(fn ($b) => $b->where('subject_type', 'vendor_payment')->whereIn('subject_id', $pays ?: [0])))
+            ->orderBy('id')->get();
+        foreach ($logs as $l) {
+            $out[($l->subject_type === 'usd_lot' ? 'lot' : 'payment').':'.$l->subject_id][] = self::logLine($l);
+        }
+
+        return $out;
+    }
+
+    /** One log row in plain words for the page: who, when, what, the changes and the reason. */
+    public static function logLine(\App\Models\ActivityLog $l): array
+    {
+        $what = ['created' => __('Added'), 'updated' => __('Edited'), 'deleted' => __('Deleted'), 'restored' => __('Put back'), 'purged' => __('Deleted for good')][\Illuminate\Support\Str::after($l->action, '.')] ?? $l->action;
+        $names = ['purchased_on' => __('Date'), 'usd' => 'USD', 'rate' => __('Rate'), 'bdt_total' => __('Taka'), 'due_date' => __('Due date'), 'note' => __('Note'), 'amount_bdt' => __('Amount'),
+            'paid_on' => __('Date'), 'payment_method_id' => __('Our account'), 'vendor_account_id' => __('Their account'), 'transaction_ref' => __('Transaction ID'), 'name' => __('Name'), 'phone' => __('Phone'),
+            'opening_balance' => __('Old balance'), 'opening_on' => __('Balance date')];
+        $changes = [];
+        if (str_ends_with($l->action, '.updated') && is_array($l->before)) {
+            foreach ($l->before as $k => $old) {
+                if (isset($names[$k])) {
+                    $changes[] = ['field' => $names[$k], 'from' => self::show($k, $old), 'to' => self::show($k, $l->after[$k] ?? null)];
+                }
+            }
+        }
+
+        return ['what' => $what, 'by' => $l->actor?->name ?? __('System'), 'at' => $l->created_at->format('d M Y, g:i A'), 'changes' => $changes, 'reason' => is_array($l->after) ? ($l->after['reason'] ?? null) : null];
+    }
+
+    /** A logged value as a person reads it: an account or method by its name, money and dates tidy, empty as a dash. */
+    private static function show(string $key, mixed $v): string
+    {
+        if ($v === null || $v === '') {
+            return '-';
+        }
+
+        return match ($key) {
+            'payment_method_id' => (string) (DB::table('payment_methods')->where('id', $v)->value('name') ?? '#'.$v),
+            'vendor_account_id' => ($a = DB::table('ad_vendor_accounts')->where('id', $v)->first()) ? self::accountLabel($a) : '#'.$v,
+            'amount_bdt', 'bdt_total', 'opening_balance' => '৳'.number_format(abs((float) $v), 2),
+            'usd' => '$'.number_format((float) $v, 2),
+            'rate' => number_format((float) $v, 2),
+            'purchased_on', 'paid_on', 'due_date', 'opening_on' => date('d M Y', strtotime((string) $v)),
+            default => (string) $v,
+        };
     }
 
     /** A Y-m-d day from a filter, or null. */
@@ -229,25 +297,75 @@ class UsdLotController extends Controller
         return back()->with('success', __('Vendor saved.'));
     }
 
-    /** A lot typed by mistake: only while none of its dollars were used for ad cost. */
-    public function destroyLot(int $lot): RedirectResponse
+    /** A dollar purchase corrected, with the reason (kept in its history). */
+    public function updateLot(Request $request, int $lot): RedirectResponse
     {
-        $row = DB::table('usd_lots')->where('id', $lot)->first() ?? abort(404);
-        if ((float) $row->usd_remaining < (float) $row->usd) {
-            return back()->with('error', __('Some dollars of this lot already paid for ads, so it cannot be deleted.'));
-        }
-        DB::table('usd_lots')->where('id', $lot)->delete();
-        $this->logger->log('usd_lot.deleted', ['usd_lot', $lot], (array) $row, null);
+        $data = $request->validate([
+            'purchased_on' => ['required', 'date', 'before_or_equal:today'],
+            'usd' => ['required', 'numeric', 'min:1', 'max:1000000'],
+            'rate' => ['required', 'numeric', 'min:50', 'max:500'],
+            'due_date' => ['nullable', 'date'],
+            'note' => ['nullable', 'string', 'max:255'],
+            'reason' => ['required', 'string', 'min:3', 'max:255'],
+        ]);
+        $this->costs->updateLot($lot, $data, $data['reason']);
 
-        return back()->with('success', __('Lot deleted.'));
+        return back()->with('success', __('Purchase saved. Its history keeps what changed.'));
     }
 
-    public function destroyPayment(int $payment): RedirectResponse
+    /** A payment or money paid back corrected, with the reason. */
+    public function updatePayment(Request $request, int $payment): RedirectResponse
     {
+        $data = $request->validate([
+            'amount_bdt' => ['required', 'numeric', 'min:1'],
+            'paid_on' => ['required', 'date', 'before_or_equal:today'],
+            'payment_method_id' => ['required', 'integer', 'exists:payment_methods,id'],
+            'vendor_account_id' => ['nullable', 'integer'],
+            'transaction_ref' => ['nullable', 'string', 'max:100'],
+            'note' => ['nullable', 'string', 'max:255'],
+            'reason' => ['required', 'string', 'min:3', 'max:255'],
+        ]);
         $row = DB::table('vendor_payments')->where('id', $payment)->first() ?? abort(404);
-        DB::table('vendor_payments')->where('id', $payment)->delete();
-        $this->logger->log('vendor_payment.deleted', ['vendor_payment', $payment], (array) $row, null);
+        if (! empty($data['vendor_account_id']) && ! DB::table('ad_vendor_accounts')->where('id', $data['vendor_account_id'])->where('vendor_id', $row->vendor_id)->exists()) {
+            return back()->withInput()->withErrors(['vendor_account_id' => __('Choose one of this vendor\'s accounts.')]);
+        }
+        $this->costs->updatePayment($payment, $data, $data['reason']);
 
-        return back()->with('success', __('Payment deleted.'));
+        return back()->with('success', __('Transaction saved. Its history keeps what changed.'));
+    }
+
+    /** Delete = move to the Deleted tab (owner 2026-12-02): out of every sum, kept until the owner deletes it for good. */
+    public function destroyLot(Request $request, int $lot): RedirectResponse
+    {
+        try {
+            $this->costs->trash('lot', $lot, $request->user());
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return back()->with('error', collect($e->errors())->flatten()->first()); // used for ads already: said as a plain message
+        }
+
+        return back()->with('success', __('Moved to Deleted.'));
+    }
+
+    public function destroyPayment(Request $request, int $payment): RedirectResponse
+    {
+        $this->costs->trash('payment', $payment, $request->user());
+
+        return back()->with('success', __('Moved to Deleted.'));
+    }
+
+    public function restore(int $trash): RedirectResponse
+    {
+        $this->costs->restore($trash);
+
+        return back()->with('success', __('Put back.'));
+    }
+
+    /** Delete for good: one entry, or (no id) everything in Deleted. The owner only. */
+    public function purge(Request $request, ?int $trash = null): RedirectResponse
+    {
+        abort_unless($request->user()->isOwner(), 403);
+        $n = $this->costs->purge($trash);
+
+        return back()->with('success', trans_choice('{0} Nothing to delete.|{1} 1 entry deleted for good.|[2,*] :n entries deleted for good.', $n, ['n' => $n]));
     }
 }

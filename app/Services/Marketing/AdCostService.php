@@ -48,12 +48,128 @@ class AdCostService
 
     public function pay(int $vendorId, array $d, User $by): void
     {
-        DB::table('vendor_payments')->insert([
+        $id = DB::table('vendor_payments')->insertGetId([
             'vendor_id' => $vendorId, 'lot_id' => $d['lot_id'] ?? null, 'amount_bdt' => $d['amount_bdt'], 'paid_on' => $d['paid_on'],
             'payment_method_id' => $d['payment_method_id'] ?? null, 'vendor_account_id' => $d['vendor_account_id'] ?? null, 'transaction_ref' => $d['transaction_ref'] ?? null,
             'note' => $d['note'] ?? null, 'created_by' => $by->id, 'created_at' => now(),
         ]);
-        $this->logger->log('vendor_payment.created', ['ad_vendor', $vendorId], null, $d);
+        $this->logger->log('vendor_payment.created', ['vendor_payment', $id], null, $d + ['vendor_id' => $vendorId]);
+    }
+
+    /**
+     * A dollar purchase corrected (owner 2026-12-02): the date, dollars, rate, due date or note, with the reason. Never fewer
+     * dollars than ads already used from it. The log keeps what each changed field was and became; ad cost is worked out again.
+     */
+    public function updateLot(int $id, array $d, string $reason): void
+    {
+        DB::transaction(function () use ($id, $d, $reason) {
+            $lot = DB::table('usd_lots')->where('id', $id)->lockForUpdate()->first() ?? abort(404);
+            $used = round((float) $lot->usd - (float) $lot->usd_remaining, 2);
+            if ((float) $d['usd'] < $used - 0.004) {
+                throw ValidationException::withMessages(['usd' => __('Ads already used $:u of this purchase: it cannot be less than that.', ['u' => number_format($used, 2)])]);
+            }
+            $new = ['purchased_on' => $d['purchased_on'], 'usd' => round((float) $d['usd'], 2), 'rate' => round((float) $d['rate'], 4),
+                'bdt_total' => round((float) $d['usd'] * (float) $d['rate'], 2), 'due_date' => $d['due_date'] ?? null, 'note' => $d['note'] ?? null];
+            [$before, $after] = $this->changed((array) $lot, $new);
+            if ($after === []) {
+                return;
+            }
+            DB::table('usd_lots')->where('id', $id)->update($new + ['updated_at' => now()]);
+            $this->logger->log('usd_lot.updated', ['usd_lot', $id], $before, $after + ['reason' => $reason]);
+            $this->rebuild();
+        });
+    }
+
+    /** A payment (or money paid back) corrected: amount, date, how, which account, ref or note, with the reason. Its direction stays. */
+    public function updatePayment(int $id, array $d, string $reason): void
+    {
+        DB::transaction(function () use ($id, $d, $reason) {
+            $p = DB::table('vendor_payments')->where('id', $id)->lockForUpdate()->first() ?? abort(404);
+            $amount = abs((float) $d['amount_bdt']) * ((float) $p->amount_bdt < 0 ? -1 : 1);
+            $new = ['amount_bdt' => round($amount, 2), 'paid_on' => $d['paid_on'], 'payment_method_id' => $d['payment_method_id'] ?? null,
+                'vendor_account_id' => $d['vendor_account_id'] ?? null, 'transaction_ref' => $d['transaction_ref'] ?? null, 'note' => $d['note'] ?? null];
+            [$before, $after] = $this->changed((array) $p, $new);
+            if ($after === []) {
+                return;
+            }
+            DB::table('vendor_payments')->where('id', $id)->update($new);
+            $this->logger->log('vendor_payment.updated', ['vendor_payment', $id], $before, $after + ['reason' => $reason]);
+        });
+    }
+
+    /** Only the fields that really changed: [before, after]. Numbers and dates are compared by value, not by how they are written. */
+    private function changed(array $old, array $new): array
+    {
+        $before = $after = [];
+        foreach ($new as $k => $v) {
+            $o = $old[$k] ?? null;
+            $same = is_numeric($o) && is_numeric($v) ? abs((float) $o - (float) $v) < 0.00005 : (string) ($o ?? '') === (string) ($v ?? '');
+            if (! $same) {
+                $before[$k] = $o;
+                $after[$k] = $v;
+            }
+        }
+
+        return [$before, $after];
+    }
+
+    /**
+     * Delete = move to Deleted (owner 2026-12-02): the whole row is kept in ad_dollar_trash and leaves the live table, so
+     * no sum counts it. A purchase can go only while none of its dollars paid for ads.
+     */
+    public function trash(string $kind, int $id, User $by): void
+    {
+        DB::transaction(function () use ($kind, $id, $by) {
+            $table = $kind === 'lot' ? 'usd_lots' : 'vendor_payments';
+            $row = DB::table($table)->where('id', $id)->lockForUpdate()->first() ?? abort(404);
+            if ($kind === 'lot' && (float) $row->usd_remaining < (float) $row->usd - 0.004) {
+                throw ValidationException::withMessages(['lot' => __('Some dollars of this purchase already paid for ads, so it cannot be deleted.')]);
+            }
+            DB::table('ad_dollar_trash')->insert(['kind' => $kind, 'original_id' => $id, 'vendor_id' => $row->vendor_id, 'data' => json_encode((array) $row), 'deleted_by' => $by->id, 'deleted_at' => now()]);
+            DB::table($table)->where('id', $id)->delete();
+            $this->logger->log(($kind === 'lot' ? 'usd_lot' : 'vendor_payment').'.deleted', [$kind === 'lot' ? 'usd_lot' : 'vendor_payment', $id], (array) $row, null);
+            if ($kind === 'lot') {
+                $this->rebuild();
+            }
+        });
+    }
+
+    /** Put a deleted entry back as it was (same number, so its history stays with it). */
+    public function restore(int $trashId): void
+    {
+        DB::transaction(function () use ($trashId) {
+            $t = DB::table('ad_dollar_trash')->where('id', $trashId)->lockForUpdate()->first() ?? abort(404);
+            $table = $t->kind === 'lot' ? 'usd_lots' : 'vendor_payments';
+            $row = json_decode($t->data, true);
+            if (DB::table($table)->where('id', $row['id'])->exists()) {
+                throw ValidationException::withMessages(['trash' => __('This entry is already back.')]);
+            }
+            // What it pointed to may be gone since: a payment's purchase or account then stays empty.
+            if ($t->kind === 'payment') {
+                $row['lot_id'] = $row['lot_id'] && DB::table('usd_lots')->where('id', $row['lot_id'])->exists() ? $row['lot_id'] : null;
+                $row['vendor_account_id'] = ($row['vendor_account_id'] ?? null) && DB::table('ad_vendor_accounts')->where('id', $row['vendor_account_id'])->exists() ? $row['vendor_account_id'] : null;
+            } else {
+                $row['usd_remaining'] = $row['usd'];
+            }
+            DB::table($table)->insert($row);
+            DB::table('ad_dollar_trash')->where('id', $trashId)->delete();
+            $this->logger->log(($t->kind === 'lot' ? 'usd_lot' : 'vendor_payment').'.restored', [$t->kind === 'lot' ? 'usd_lot' : 'vendor_payment', $row['id']], null, $row);
+            if ($t->kind === 'lot') {
+                $this->rebuild();
+            }
+        });
+    }
+
+    /** Delete for good, one entry or everything in Deleted (the owner only; the log still says what it was). @return int entries removed */
+    public function purge(?int $trashId = null): int
+    {
+        $rows = DB::table('ad_dollar_trash')->when($trashId, fn ($q) => $q->where('id', $trashId))->get();
+        foreach ($rows as $t) {
+            $this->logger->log(($t->kind === 'lot' ? 'usd_lot' : 'vendor_payment').'.purged', [$t->kind === 'lot' ? 'usd_lot' : 'vendor_payment', $t->original_id], json_decode($t->data, true), null);
+        }
+        DB::table('ad_dollar_trash')->whereIn('id', $rows->pluck('id'))->delete();
+
+        return $rows->count();
     }
 
     /**

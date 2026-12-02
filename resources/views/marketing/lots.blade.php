@@ -8,6 +8,8 @@
     $typeLabel = ['lot' => __('Bought dollars'), 'paid' => __('Paid the vendor'), 'received' => __('Vendor paid us back')];
     $statusBadge = ['paid' => ['green', __('Paid')], 'part' => ['amber', __('Part paid')], 'due' => ['red', __('Not paid')]];
     $editOpen = $errors->any() ? (int) old('_vendor') : 0;
+    // Each vendor's own accounts, for "which of their accounts" (the add and the edit popups).
+    $byVendor = $accounts->groupBy('vendor_id')->map(fn ($g) => $g->mapWithKeys(fn ($a) => [$a->id => \App\Http\Controllers\UsdLotController::accountLabel($a)])->all());
 @endphp
 
 {{-- Ad dollars (was "USD lots", owner 2026-12-02): dollars bought for ads, what we owe each vendor, and every transaction. --}}
@@ -25,7 +27,7 @@
     {{-- Tabs to look, one "Add transaction" button to add (owner 2026-12-02). Short tab names so a phone shows all three. --}}
     <div x-data="tabs('purchases')">
         <div class="flex flex-wrap items-end justify-between gap-2">
-            <x-tabs :tabs="['purchases' => [__('Purchases'), '#purchases'], 'vendors' => [__('Vendors'), '#vendors', $vendors->count() ?: null], 'transactions' => [__('Transactions'), '#transactions']]" active="purchases" />
+            <x-tabs :tabs="['purchases' => [__('Purchases'), '#purchases'], 'vendors' => [__('Vendors'), '#vendors', $vendors->count() ?: null], 'transactions' => [__('Transactions'), '#transactions'], 'deleted' => [__('Deleted'), '#deleted', $trash->count() ?: null], 'log' => [__('Log'), '#log']]" active="purchases" />
             @can('marketing.create')
                 <x-button type="button" size="sm" class="mb-3" @click="$dispatch('open-modal', 'add-transaction')">+ {{ __('Add transaction') }}</x-button>
             @endcan
@@ -50,7 +52,7 @@
                 <x-list.table>
                     <x-slot:head>
                         <th>{{ __('Date') }}</th><th>{{ __('Vendor') }}</th><th class="text-right">{{ __('USD') }}</th><th class="text-right">{{ __('Rate') }}</th>
-                        <th class="text-right">{{ __('Taka') }}</th><th>{{ __('Payment') }}</th><th class="text-right">{{ __('Left') }}</th><th></th>
+                        <th class="text-right">{{ __('Taka') }}</th><th>{{ __('Payment') }}</th><th class="text-right">{{ __('Left') }}</th>
                     </x-slot:head>
                     @foreach ($lots as $l)
                         @php $st = $lotStatus[$l->id] ?? ['paid' => 0, 'status' => 'due']; @endphp
@@ -64,7 +66,6 @@
                                 @if ($st['status'] === 'part')<span class="block text-xs text-gray-500">{{ __(':p of :t', ['p' => $tk($st['paid']), 't' => $tk($l->bdt_total)]) }}</span>@endif
                                 @if ($st['status'] !== 'paid' && $l->due_date)<span @class(['block text-xs', 'font-medium text-red-700' => $l->due_date <= today()->toDateString(), 'text-gray-500' => $l->due_date > today()->toDateString()])>{{ __('due :d', ['d' => date('d M', strtotime($l->due_date))]) }}</span>@endif</td>
                             <td @class(['text-right tabular-nums', 'text-gray-400' => (float) $l->usd_remaining <= 0, 'font-medium text-primary' => (float) $l->usd_remaining > 0])>{{ $usd($l->usd_remaining) }}</td>
-                            <td class="text-right">@can('marketing.create')@if ((float) $l->usd_remaining >= (float) $l->usd)<form method="POST" action="{{ route('usd-lots.destroy', $l->id) }}" id="lot-del-{{ $l->id }}">@csrf @method('DELETE')<button type="button" @click="$dispatch('open-confirm', { id: 'lot-delete', form: 'lot-del-{{ $l->id }}', label: @js($usd($l->usd).' · '.$l->vendor) })" class="text-xs text-red-600 hover:underline">{{ __('Delete') }}</button></form>@endif @endcan</td>
                         </tr>
                     @endforeach
                 </x-list.table>
@@ -134,7 +135,14 @@
             @else
                 <div class="divide-y divide-gray-100 rounded-xl border border-gray-200 bg-white">
                     @foreach ($transactions as $t)
-                        @php $to = $t->account_no ? \App\Http\Controllers\UsdLotController::accountLabel($t) : null; @endphp
+                        @php
+                            $to = $t->account_no ? \App\Http\Controllers\UsdLotController::accountLabel($t) : null;
+                            $key = ($t->type === 'lot' ? 'lot' : 'payment').':'.$t->id;
+                            $hist = $history[$key] ?? [];
+                            $edits = collect($hist)->where('what', __('Edited'));
+                            $lastEdit = $edits->last();
+                            $title = $typeLabel[$t->type].' · '.$t->vendor.' · '.date('d M Y', strtotime($t->on_date));
+                        @endphp
                         <div class="flex flex-wrap items-start justify-between gap-2 px-4 py-3 text-sm">
                             <div class="min-w-0">
                                 <p class="font-medium text-gray-900">{{ $typeLabel[$t->type] }} <span class="font-normal text-gray-500">· {{ $t->vendor }} · {{ date('d M Y', strtotime($t->on_date)) }}</span></p>
@@ -145,14 +153,21 @@
                                     @if ($t->ref) · {{ $t->ref }}@endif
                                     @if ($t->note) · {{ $t->note }}@endif
                                 </p>
+                                {{-- Who entered it, who changed it last, and the whole history one tap away (owner 2026-12-02). --}}
+                                <p class="mt-0.5 text-xs text-gray-400">
+                                    {{ __('Added by :n', ['n' => $people[$t->created_by] ?? '-']) }}
+                                    @if ($lastEdit) · <span class="font-medium text-amber-700">{{ __('Last edited by :n, :t', ['n' => $lastEdit['by'], 't' => $lastEdit['at']]) }}</span>@endif
+                                    @if ($hist) · <button type="button" @click="$dispatch('tx-history', { title: @js($title), rows: @js($hist) }); $dispatch('open-modal', 'tx-history')" class="font-medium text-primary hover:underline">{{ $edits->count() ? __('Edit history (:n)', ['n' => $edits->count()]) : __('History') }}</button>@endif
+                                </p>
                             </div>
                             <div class="flex shrink-0 items-center gap-3">
                                 <span @class(['font-semibold tabular-nums', 'text-green-700' => $t->type === 'received', 'text-gray-900' => $t->type !== 'received'])>{{ $t->type === 'received' ? '+' : '' }}{{ $tk($t->amount) }}</span>
                                 @can('marketing.create')
+                                    <button type="button" @click="$dispatch('open-modal', @js('edit-tx-'.$key))" class="text-xs font-medium text-primary hover:underline">{{ __('Edit') }}</button>
                                     @if ($t->type === 'lot')
-                                        @if ((float) $t->usd_remaining >= (float) $t->usd)<form method="POST" action="{{ route('usd-lots.destroy', $t->id) }}" id="tlot-del-{{ $t->id }}">@csrf @method('DELETE')<button type="button" @click="$dispatch('open-confirm', { id: 'lot-delete', form: 'tlot-del-{{ $t->id }}', label: @js($usd($t->usd).' · '.$t->vendor) })" class="text-xs text-red-600 hover:underline">{{ __('Delete') }}</button></form>@endif
+                                        @if ((float) $t->usd_remaining >= (float) $t->usd)<form method="POST" action="{{ route('usd-lots.destroy', $t->id) }}" id="tlot-del-{{ $t->id }}">@csrf @method('DELETE')<button type="button" @click="$dispatch('open-confirm', { id: 'tx-delete', form: 'tlot-del-{{ $t->id }}', label: @js($usd($t->usd).' · '.$t->vendor) })" class="text-xs text-red-600 hover:underline">{{ __('Delete') }}</button></form>@endif
                                     @else
-                                        <form method="POST" action="{{ route('usd-lots.payments.destroy', $t->id) }}" id="pay-del-{{ $t->id }}">@csrf @method('DELETE')<button type="button" @click="$dispatch('open-confirm', { id: 'payment-delete', form: 'pay-del-{{ $t->id }}', label: @js($tk($t->amount).' · '.$t->vendor) })" class="text-xs text-red-600 hover:underline">{{ __('Delete') }}</button></form>
+                                        <form method="POST" action="{{ route('usd-lots.payments.destroy', $t->id) }}" id="pay-del-{{ $t->id }}">@csrf @method('DELETE')<button type="button" @click="$dispatch('open-confirm', { id: 'tx-delete', form: 'pay-del-{{ $t->id }}', label: @js($tk($t->amount).' · '.$t->vendor) })" class="text-xs text-red-600 hover:underline">{{ __('Delete') }}</button></form>
                                     @endif
                                 @endcan
                             </div>
@@ -162,12 +177,135 @@
                 <div class="mt-4">{{ $transactions->links() }}</div>
             @endif
         </section>
+
+        {{-- Deleted: what was deleted waits here, out of every sum. Put back, or (the owner) delete for good, one or all. --}}
+        <section x-show="tab === 'deleted'" x-cloak>
+            @if ($trash->isEmpty())
+                <div class="rounded-xl border border-dashed border-gray-300 bg-white p-10 text-center text-sm text-gray-500">{{ __('Nothing deleted.') }}</div>
+            @else
+                <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <p class="text-sm text-gray-500">{{ __('Deleted entries are not counted anywhere. They stay here until the owner deletes them for good.') }}</p>
+                    @if (auth()->user()->isOwner())
+                        <form method="POST" action="{{ route('usd-lots.trash.purge') }}" id="purge-all">@csrf @method('DELETE')</form>
+                        <button type="button" @click="$dispatch('open-confirm', { id: 'tx-purge', form: 'purge-all', label: @js(trans_choice(':n deleted entry|All :n deleted entries', $trash->count(), ['n' => $trash->count()])) })" class="h-8 rounded-lg border border-red-300 px-3 text-sm font-medium text-red-700 hover:bg-red-50">{{ __('Delete all for good') }}</button>
+                    @endif
+                </div>
+                <div class="divide-y divide-gray-100 rounded-xl border border-gray-200 bg-white">
+                    @foreach ($trash as $d)
+                        @php
+                            $r = json_decode($d->data, true);
+                            $kind = $d->kind === 'lot' ? 'lot' : ((float) $r['amount_bdt'] < 0 ? 'received' : 'paid');
+                            $amount = $d->kind === 'lot' ? (float) $r['bdt_total'] : abs((float) $r['amount_bdt']);
+                        @endphp
+                        <div class="flex flex-wrap items-start justify-between gap-2 px-4 py-3 text-sm">
+                            <div class="min-w-0">
+                                <p class="font-medium text-gray-500 line-through">{{ $typeLabel[$kind] }} · {{ $d->vendor }} · {{ date('d M Y', strtotime($d->kind === 'lot' ? $r['purchased_on'] : $r['paid_on'])) }}</p>
+                                <p class="text-xs text-gray-500">@if ($d->kind === 'lot'){{ $usd($r['usd']) }} @ {{ number_format((float) $r['rate'], 2) }} · @endif{{ $tk($amount) }}@if ($r['note'] ?? null) · {{ $r['note'] }}@endif</p>
+                                <p class="mt-0.5 text-xs font-medium text-red-700">{{ __('Deleted by :n, :t', ['n' => $d->by ?? '-', 't' => \Illuminate\Support\Carbon::parse($d->deleted_at)->format('d M Y, g:i A')]) }}</p>
+                            </div>
+                            <div class="flex shrink-0 items-center gap-3">
+                                @can('marketing.create')
+                                    <form method="POST" action="{{ route('usd-lots.trash.restore', $d->id) }}">@csrf<button class="text-xs font-medium text-primary hover:underline">{{ __('Put back') }}</button></form>
+                                @endcan
+                                @if (auth()->user()->isOwner())
+                                    <form method="POST" action="{{ route('usd-lots.trash.purge', $d->id) }}" id="purge-{{ $d->id }}">@csrf @method('DELETE')</form>
+                                    <button type="button" @click="$dispatch('open-confirm', { id: 'tx-purge', form: 'purge-{{ $d->id }}', label: @js($typeLabel[$kind].' · '.$tk($amount)) })" class="text-xs text-red-600 hover:underline">{{ __('Delete for good') }}</button>
+                                @endif
+                            </div>
+                        </div>
+                    @endforeach
+                </div>
+            @endif
+        </section>
+
+        {{-- Log: everything done on this page, newest first: who, when, what. Never changed, never deleted. --}}
+        <section x-show="tab === 'log'" x-cloak>
+            @if ($log->isEmpty())
+                <div class="rounded-xl border border-dashed border-gray-300 bg-white p-10 text-center text-sm text-gray-500">{{ __('Nothing logged yet.') }}</div>
+            @else
+                <div class="divide-y divide-gray-100 rounded-xl border border-gray-200 bg-white">
+                    @foreach ($log as $l)
+                        @php
+                            $line = \App\Http\Controllers\UsdLotController::logLine($l);
+                            $thing = ['usd_lot' => __('dollar purchase'), 'vendor_payment' => __('payment'), 'ad_vendor' => __('vendor')][$l->subject_type] ?? $l->subject_type;
+                            $d = $l->after ?: $l->before ?: [];
+                            $sum = collect([isset($d['usd']) ? $usd($d['usd']).(isset($d['rate']) ? ' @ '.number_format((float) $d['rate'], 2) : '') : null,
+                                isset($d['amount_bdt']) ? $tk(abs((float) $d['amount_bdt'])) : null, $d['name'] ?? null])->filter()->join(' · ');
+                        @endphp
+                        <div class="px-4 py-3 text-sm">
+                            <p class="text-gray-900"><b>{{ $line['by'] }}</b> · {{ $line['what'] }} {{ $thing }} #{{ $l->subject_id }}@if ($sum && ! $line['changes']) <span class="text-gray-500">· {{ $sum }}</span>@endif</p>
+                            @foreach ($line['changes'] as $c)<p class="text-xs text-gray-700">{{ $c['field'] }}: <span class="text-gray-500 line-through">{{ $c['from'] }}</span> → <b>{{ $c['to'] }}</b></p>@endforeach
+                            @if ($line['reason'])<p class="text-xs text-gray-600">{{ __('Reason') }}: {{ $line['reason'] }}</p>@endif
+                            <p class="text-xs text-gray-400">{{ $line['at'] }}</p>
+                        </div>
+                    @endforeach
+                </div>
+                <div class="mt-4">{{ $log->links() }}</div>
+            @endif
+        </section>
     </div>
+
+    {{-- History of one transaction: every change, who made it and when. Filled when "Edit history" is tapped. --}}
+    <x-modal id="tx-history" :title="__('History')" width="max-w-md">
+        <div x-data="{ title: '', rows: [] }" @tx-history.window="title = $event.detail.title; rows = $event.detail.rows">
+            <p class="mb-2 text-sm font-medium text-gray-900" x-text="title"></p>
+            <template x-for="(r, i) in rows" :key="i">
+                <div class="border-t border-gray-100 py-2 text-sm">
+                    <p class="text-gray-900"><b x-text="r.by"></b> · <span x-text="r.what"></span></p>
+                    <template x-for="(c, j) in r.changes" :key="j">
+                        <p class="text-xs text-gray-700"><span x-text="c.field"></span>: <span class="text-gray-500 line-through" x-text="c.from"></span> → <b x-text="c.to"></b></p>
+                    </template>
+                    <p class="text-xs text-gray-600" x-show="r.reason">{{ __('Reason') }}: <span x-text="r.reason"></span></p>
+                    <p class="text-xs text-gray-400" x-text="r.at"></p>
+                </div>
+            </template>
+        </div>
+    </x-modal>
+
+    {{-- Edit one transaction: the same boxes filled in, and a reason that is kept in its history. One popup per row on the page. --}}
+    @can('marketing.create')
+        @foreach ($transactions as $t)
+            @php $key = ($t->type === 'lot' ? 'lot' : 'payment').':'.$t->id; $mine = old('_edit') === $key; @endphp
+            <x-modal :id="'edit-tx-'.$key" :title="__('Edit: :t', ['t' => $typeLabel[$t->type].' · '.$t->vendor])" width="max-w-md" :show="$errors->any() && $mine">
+                @if ($t->type === 'lot')
+                    <form method="POST" action="{{ route('usd-lots.update', $t->id) }}" class="space-y-2">
+                        @csrf @method('PUT')
+                        <input type="hidden" name="_edit" value="{{ $key }}">
+                        <x-date-input name="purchased_on" :value="$mine ? old('purchased_on') : $t->on_date" :max="today()->toDateString()" :clearable="false" full-width />
+                        <div class="grid grid-cols-2 gap-2">
+                            <input type="number" name="usd" step="0.01" min="1" required value="{{ $mine ? old('usd') : (float) $t->usd }}" placeholder="{{ __('USD') }}" class="{{ $input }}">
+                            <input type="number" name="rate" step="0.01" min="50" required value="{{ $mine ? old('rate') : (float) $t->rate }}" placeholder="{{ __('Rate (৳ per $)') }}" class="{{ $input }}">
+                        </div>
+                        @error('usd')@if ($mine)<p class="text-xs text-red-600">{{ $message }}</p>@endif @enderror
+                        <x-date-input name="due_date" :value="$mine ? old('due_date') : $t->due_date" :placeholder="__('Rest due on')" full-width />
+                        <input name="note" maxlength="255" value="{{ $mine ? old('note') : $t->note }}" placeholder="{{ __('Note (optional)') }}" class="{{ $input }}">
+                        <input name="reason" required minlength="3" maxlength="255" value="{{ $mine ? old('reason') : '' }}" placeholder="{{ __('Why are you changing it? (required)') }}" class="{{ $input }} border-amber-400">
+                        @error('reason')@if ($mine)<p class="text-xs text-red-600">{{ $message }}</p>@endif @enderror
+                        <x-button class="w-full">{{ __('Save changes') }}</x-button>
+                    </form>
+                @else
+                    <form method="POST" action="{{ route('usd-lots.payments.update', $t->id) }}" class="space-y-2">
+                        @csrf @method('PUT')
+                        <input type="hidden" name="_edit" value="{{ $key }}">
+                        <input type="number" name="amount_bdt" step="0.01" min="1" required value="{{ $mine ? old('amount_bdt') : (float) $t->amount }}" placeholder="{{ __('Amount (৳)') }}" class="{{ $input }}">
+                        <x-date-input name="paid_on" :value="$mine ? old('paid_on') : $t->on_date" :max="today()->toDateString()" :clearable="false" full-width />
+                        <x-simple-select name="payment_method_id" :options="$methods" :value="$mine ? old('payment_method_id') : $t->method_id" :placeholder="$t->type === 'received' ? __('Received in (our account)') : __('Paid from (our account)')" full-width class="w-full" />
+                        @if (! empty($byVendor[$t->vendor_id]))
+                            <x-simple-select name="vendor_account_id" :options="['' => __('No account')] + $byVendor[$t->vendor_id]" :value="(string) ($mine ? old('vendor_account_id') : $t->account_id)" :placeholder="__('Which of their accounts')" full-width class="w-full" />
+                        @endif
+                        <input name="transaction_ref" maxlength="100" value="{{ $mine ? old('transaction_ref') : $t->ref }}" placeholder="{{ __('Transaction ID') }}" class="{{ $input }}">
+                        <input name="note" maxlength="255" value="{{ $mine ? old('note') : $t->note }}" placeholder="{{ __('Note (optional)') }}" class="{{ $input }}">
+                        <input name="reason" required minlength="3" maxlength="255" value="{{ $mine ? old('reason') : '' }}" placeholder="{{ __('Why are you changing it? (required)') }}" class="{{ $input }} border-amber-400">
+                        @error('reason')@if ($mine)<p class="text-xs text-red-600">{{ $message }}</p>@endif @enderror
+                        <x-button class="w-full">{{ __('Save changes') }}</x-button>
+                    </form>
+                @endif
+            </x-modal>
+        @endforeach
+    @endcan
 
     @can('marketing.create')
     @php
-        // Paid to / received from: the picked vendor's own accounts only. One list per vendor, only the picked one in the page.
-        $byVendor = $accounts->groupBy('vendor_id')->map(fn ($g) => $g->mapWithKeys(fn ($a) => [$a->id => \App\Http\Controllers\UsdLotController::accountLabel($a)])->all());
 
         $txType = in_array(old('_tx'), ['lot', 'paid', 'received'], true) ? old('_tx') : 'lot';
     @endphp
@@ -290,6 +428,6 @@
         </x-modal>
     @endforeach
     @endcan
-    <x-confirm-modal id="lot-delete" :verb="__('Delete the purchase')" :message="__('Only a purchase with no dollar used yet can be deleted.')" />
-    <x-confirm-modal id="payment-delete" :verb="__('Delete the payment')" :message="__('The vendor balance changes back by this amount.')" />
+    <x-confirm-modal id="tx-delete" :verb="__('Delete')" :message="__('It moves to the Deleted tab and is no longer counted. It can be put back from there.')" />
+    <x-confirm-modal id="tx-purge" :verb="__('Delete for good')" :message="__('This cannot be undone. The log still says what it was.')" />
 </x-layouts.app>

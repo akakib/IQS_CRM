@@ -193,6 +193,97 @@ class MarketingTest extends TestCase
         $this->get(route('usd-lots.index'))->assertSee('Edit Other Vendor');
     }
 
+    /**
+     * Owner 2026-12-02: a transaction can be edited only with a reason, and its history says who, when and what;
+     * delete moves it to Deleted (out of every sum) from where it is put back or, by the owner only, deleted for good.
+     */
+    public function test_edit_history_and_the_deleted_tab(): void
+    {
+        $m = DB::table('payment_methods')->value('id');
+        $keeper = User::factory()->create(['name' => 'Taukir']);
+        $keeper->roles()->attach($this->role(['marketing.view', 'marketing.create'], [], 'Dollar Keeper')->id);
+        app(\App\Services\PermissionService::class)->bump();
+        $v = fn () => app(AdCostService::class)->vendorBalances()->firstWhere('id', $this->vendor);
+
+        // The keeper (a manager given the role) enters a purchase and a payment.
+        $this->actingAs($keeper);
+        $this->post(route('usd-lots.store'), ['vendor_id' => $this->vendor, 'purchased_on' => '2026-11-02', 'usd' => 100, 'rate' => 125, 'due_date' => '2026-12-20', '_tx' => 'lot'])->assertSessionHasNoErrors();
+        $this->post(route('usd-lots.payments.store'), ['vendor_id' => $this->vendor, 'amount_bdt' => 5000, 'direction' => 'out', 'paid_on' => '2026-11-03', 'payment_method_id' => $m])->assertSessionHasNoErrors();
+        $lot = DB::table('usd_lots')->value('id');
+        $pay = DB::table('vendor_payments')->value('id');
+        $this->assertEqualsWithDelta(7500, $v()->due, 0.01);
+
+        // Edit needs a reason; without one nothing changes.
+        $this->put(route('usd-lots.update', $lot), ['purchased_on' => '2026-11-02', 'usd' => 100, 'rate' => 126])->assertSessionHasErrors('reason');
+        $this->assertSame(125.0, (float) DB::table('usd_lots')->value('rate'));
+        $this->put(route('usd-lots.update', $lot), ['purchased_on' => '2026-11-02', 'usd' => 100, 'rate' => 126, 'due_date' => '2026-12-20', 'reason' => 'Rate was typed wrong'])->assertSessionHasNoErrors();
+        $this->assertSame(12600.0, (float) DB::table('usd_lots')->value('bdt_total'));
+        $this->assertEqualsWithDelta(7600, $v()->due, 0.01);
+        $this->put(route('usd-lots.payments.update', $pay), ['amount_bdt' => 5500, 'paid_on' => '2026-11-03', 'payment_method_id' => $m, 'reason' => 'bKash showed 5,500'])->assertSessionHasNoErrors();
+        $this->assertEqualsWithDelta(7100, $v()->due, 0.01);
+        // Saving with nothing changed writes no history line.
+        $before = DB::table('activity_log')->count();
+        $this->put(route('usd-lots.payments.update', $pay), ['amount_bdt' => 5500, 'paid_on' => '2026-11-03', 'payment_method_id' => $m, 'reason' => 'no change'])->assertSessionHasNoErrors();
+        $this->assertSame($before, DB::table('activity_log')->count());
+
+        // The page: last edited by, the history with the old and new value and the reason, and the Log tab.
+        $page = $this->get(route('usd-lots.index'))->assertOk();
+        $page->assertSee('Last edited by Taukir')->assertSee('Edit history (1)')->assertSee('Rate was typed wrong')->assertSee('bKash showed 5,500')->assertSee('Added by Taukir');
+        $h = $page->viewData('history')['lot:'.$lot];
+        $edit = collect($h)->firstWhere('what', 'Edited');
+        $this->assertSame('Taukir', $edit['by']);
+        $this->assertContains(['field' => 'Rate', 'from' => '125.00', 'to' => '126.00'], $edit['changes']);
+        $this->assertContains(['field' => 'Taka', 'from' => '৳12,500.00', 'to' => '৳12,600.00'], $edit['changes']);
+
+        // Fewer dollars than ads already used: refused.
+        app(AdCostService::class)->saveSpend($this->account, '2026-11-05', ['spend_usd' => 60], 'manual');
+        app(AdCostService::class)->rebuild();
+        $this->put(route('usd-lots.update', $lot), ['purchased_on' => '2026-11-02', 'usd' => 50, 'rate' => 126, 'reason' => 'less'])->assertSessionHasErrors('usd');
+        $this->put(route('usd-lots.update', $lot), ['purchased_on' => '2026-11-02', 'usd' => 80, 'rate' => 126, 'reason' => 'Only 80 came'])->assertSessionHasNoErrors();
+        $this->assertSame(20.0, (float) DB::table('usd_lots')->value('usd_remaining'));
+
+        // Delete: the payment moves to Deleted and is no longer counted; a purchase used for ads cannot go.
+        $this->delete(route('usd-lots.payments.destroy', $pay))->assertSessionHas('success');
+        $this->assertSame(0, DB::table('vendor_payments')->count());
+        $this->assertSame(1, DB::table('ad_dollar_trash')->count());
+        $this->assertEqualsWithDelta(80 * 126, $v()->due, 0.01);
+        $this->delete(route('usd-lots.destroy', $lot))->assertSessionHas('error');
+        $this->get(route('usd-lots.index'))->assertSee('Deleted by Taukir')->assertSee('Put back')->assertDontSee('Delete all for good');
+
+        // The keeper cannot delete for good; the owner can, one or all. Put back restores the same entry and its history.
+        $trash = DB::table('ad_dollar_trash')->value('id');
+        $this->delete(route('usd-lots.trash.purge', $trash))->assertForbidden();
+        $this->delete(route('usd-lots.trash.purge'))->assertForbidden();
+        $this->post(route('usd-lots.trash.restore', $trash))->assertSessionHas('success');
+        $this->assertSame($pay, (int) DB::table('vendor_payments')->value('id'));
+        $this->assertEqualsWithDelta(80 * 126 - 5500, $v()->due, 0.01);
+        $this->assertSame(0, DB::table('ad_dollar_trash')->count());
+        $this->get(route('usd-lots.index'))->assertSee('bKash showed 5,500'); // its history came back with it
+
+        $this->delete(route('usd-lots.payments.destroy', $pay));
+        $this->post(route('usd-lots.payments.store'), ['vendor_id' => $this->vendor, 'amount_bdt' => 100, 'direction' => 'out', 'paid_on' => '2026-11-04', 'payment_method_id' => $m]);
+        $this->delete(route('usd-lots.payments.destroy', DB::table('vendor_payments')->value('id')));
+        $this->assertSame(2, DB::table('ad_dollar_trash')->count());
+        $this->actingAs($this->owner);
+        $this->get(route('usd-lots.index'))->assertSee('Delete all for good');
+        $this->delete(route('usd-lots.trash.purge', DB::table('ad_dollar_trash')->min('id')))->assertSessionHas('success');
+        $this->assertSame(1, DB::table('ad_dollar_trash')->count());
+        $this->delete(route('usd-lots.trash.purge'))->assertSessionHas('success');
+        $this->assertSame(0, DB::table('ad_dollar_trash')->count());
+        $this->assertEqualsWithDelta(80 * 126, $v()->due, 0.01);
+        // The log keeps every step, also what was deleted for good.
+        $this->assertSame(2, DB::table('activity_log')->where('action', 'vendor_payment.purged')->count());
+        $this->get(route('usd-lots.index'))->assertSee('Deleted for good');
+
+        // Someone with only the view right sees the page but no Edit, Delete or Add, and cannot post.
+        $viewer = User::factory()->create();
+        $viewer->roles()->attach($this->role(['marketing.view'], [], 'Viewer')->id);
+        app(\App\Services\PermissionService::class)->bump();
+        $this->actingAs($viewer)->get(route('usd-lots.index'))->assertOk()->assertDontSee('Add transaction')->assertDontSee('Save changes');
+        $this->put(route('usd-lots.update', $lot), ['purchased_on' => '2026-11-02', 'usd' => 80, 'rate' => 130, 'reason' => 'x y z'])->assertForbidden();
+        $this->delete(route('usd-lots.destroy', $lot))->assertForbidden();
+    }
+
     public function test_spend_uses_oldest_lot_first_and_rebuilds_when_a_day_changes(): void
     {
         $this->lot(100, 120, '2026-09-01');

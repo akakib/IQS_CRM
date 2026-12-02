@@ -115,6 +115,54 @@ class MarketingTest extends TestCase
         $this->assertSame($this->vendor, (int) DB::table('ad_vendor_accounts')->where('id', $other)->value('vendor_id'));
     }
 
+    /**
+     * Owner 2026-12-02: taka paid and dollars taken are separate entries at different times, each lot at its own rate.
+     * The balance is in taka; money paid first covers the next dollars without a due date; ad cost uses each lot's own rate.
+     */
+    public function test_payments_and_dollars_at_different_rates_add_up(): void
+    {
+        $this->actingAs($this->owner);
+        $m = DB::table('payment_methods')->value('id');
+        $v = fn () => app(AdCostService::class)->vendorBalances()->firstWhere('id', $this->vendor);
+        $pay = fn (float $a, string $dir = 'out', string $on = '2026-11-01') => $this->post(route('usd-lots.payments.store'), ['vendor_id' => $this->vendor, 'amount_bdt' => $a, 'direction' => $dir, 'paid_on' => $on, 'payment_method_id' => $m]);
+        $take = fn (array $d) => $this->post(route('usd-lots.store'), $d + ['vendor_id' => $this->vendor, 'purchased_on' => '2026-11-02', '_tx' => 'lot']);
+
+        $pay(13000)->assertSessionHasNoErrors();                                         // paid first
+        $this->assertEqualsWithDelta(13000, $v()->advance, 0.01);
+        $take(['usd' => 100, 'rate' => 125])->assertSessionHasNoErrors();               // $100 @125 = 12,500: covered, no due date asked
+        $this->assertEqualsWithDelta(500, $v()->advance, 0.01);
+        $this->assertNull(DB::table('usd_lots')->orderByDesc('id')->value('due_date'));
+
+        $take(['usd' => 50, 'rate' => 128])->assertSessionHasErrors('due_date');         // $50 @128 = 6,400; 500 advance; 5,900 open: needs a date
+        $this->assertSame(1, DB::table('usd_lots')->count());
+        $take(['usd' => 50, 'rate' => 128, 'due_date' => '2026-11-10'])->assertSessionHasNoErrors();
+        $this->assertEqualsWithDelta(5900, $v()->due, 0.01);
+        $this->assertSame('2026-11-10', $v()->next_due);
+
+        $take(['usd' => 20.5, 'rate' => 126.75, 'paid_bdt' => 2598.38, 'payment_method_id' => $m])->assertSessionHasNoErrors(); // paid in full now, paisa
+        $this->assertEqualsWithDelta(5900, $v()->due, 0.01);                              // 20.5 x 126.75 = 2,598.375 -> 2,598.38
+
+        $pay(5900, 'out', '2026-11-05')->assertSessionHasNoErrors();
+        $this->assertEqualsWithDelta(0, $v()->due, 0.01);
+        $this->assertEqualsWithDelta(0, $v()->advance, 0.01);
+
+        // Ad cost: oldest dollars first, each at its own rate. $120 spent = 100 x 125 + 20 x 128.
+        $costs = app(AdCostService::class);
+        $costs->saveSpend($this->account, '2026-11-06', ['spend_usd' => 120], 'manual');
+        $costs->rebuild();
+        $this->assertSame(100 * 125 + 20 * 128.0, (float) DB::table('ad_spend_daily')->where('spend_date', '2026-11-06')->value('bdt_cost'));
+        $this->assertEqualsWithDelta(50.5, (float) DB::table('usd_lots')->sum('usd_remaining'), 0.001);  // 30 @128 + 20.5 @126.75 left
+
+        // They return money we overpaid later: our advance first goes up (we paid 1,000 too much), then back to zero.
+        $pay(1000, 'out', '2026-11-07')->assertSessionHasNoErrors();
+        $this->assertEqualsWithDelta(1000, $v()->advance, 0.01);
+        $pay(1000, 'in', '2026-11-08')->assertSessionHasNoErrors();
+        $this->assertEqualsWithDelta(0, $v()->advance, 0.01);
+        // The ledger's running balance ends where the balance is.
+        $rows = $costs->ledger($this->vendor);
+        $this->assertEqualsWithDelta(0, (float) $rows->last()['balance'], 0.01);
+    }
+
     public function test_spend_uses_oldest_lot_first_and_rebuilds_when_a_day_changes(): void
     {
         $this->lot(100, 120, '2026-09-01');

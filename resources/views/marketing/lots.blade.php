@@ -157,22 +157,27 @@
             <p class="text-xs text-gray-500" x-show="type === 'received'" x-cloak>{{ __('Taka a vendor sent back to us (an advance returned).') }}</p>
 
             <div x-show="type === 'lot'">
-                    <form method="POST" action="{{ route('usd-lots.store') }}" class="space-y-2" x-data="{ usd: '', rate: '', paid: '' }">
+                    <form method="POST" action="{{ route('usd-lots.store') }}" class="space-y-2" x-data="{ usd: '', rate: '', paid: '', vendorId: @js((string) (old('_tx') === 'lot' ? old('vendor_id', '') : '')), advances: {{ \Illuminate\Support\Js::from($vendors->mapWithKeys(fn ($v) => [(string) $v->id => round((float) $v->advance, 2)])) }},
+                        get total() { return Math.round((+this.usd || 0) * (+this.rate || 0) * 100) / 100 }, get adv() { return this.advances[this.vendorId] || 0 },
+                        get owed() { return Math.max(0, Math.round((this.total - (+this.paid || 0) - this.adv) * 100) / 100) } }">
                         <input type="hidden" name="_tx" value="lot">
                         @csrf
-                        <x-simple-select name="vendor_id" :options="$vendorOptions" :value="old('vendor_id')" :placeholder="__('Choose the vendor')" full-width class="w-full" />
+                        <div @select-change.stop="vendorId = String($event.detail ?? '')"><x-simple-select name="vendor_id" :options="$vendorOptions" :value="old('_tx') === 'lot' ? old('vendor_id') : null" :placeholder="__('Choose the vendor')" full-width class="w-full" /></div>
+                        <p x-show="adv > 0" x-cloak class="rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-800">{{ __('This vendor holds our advance') }} ৳<span x-text="adv.toLocaleString()"></span>{{ __(': it pays for these dollars first.') }}</p>
                         <x-date-input name="purchased_on" :value="old('purchased_on', today()->toDateString())" :max="today()->toDateString()" :clearable="false" full-width />
                         <div class="grid grid-cols-2 gap-2">
                             <input type="number" name="usd" x-model="usd" step="0.01" min="1" required placeholder="{{ __('USD') }}" class="{{ $input }}">
                             <input type="number" name="rate" x-model="rate" step="0.01" min="50" required placeholder="{{ __('Rate (৳ per $)') }}" class="{{ $input }}">
                         </div>
-                        <p class="text-xs text-gray-500" x-show="usd && rate">{{ __('Total') }}: ৳<span x-text="(usd * rate).toLocaleString()"></span></p>
+                        <p class="text-xs text-gray-500" x-show="usd && rate">{{ __('Total') }}: ৳<span x-text="total.toLocaleString()"></span>
+                            <span x-show="owed > 0"> · {{ __('left to pay') }} ৳<span x-text="owed.toLocaleString()"></span></span>
+                            <span x-show="total > 0 && owed === 0" class="text-green-700"> · {{ __('fully paid') }}</span></p>
                         <input type="number" name="paid_bdt" x-model="paid" step="0.01" min="0" placeholder="{{ __('Paid now (৳)') }}" class="{{ $input }}">
                         <div x-show="paid > 0" class="space-y-2">
                             <x-simple-select name="payment_method_id" :options="['' => __('How it was paid')] + $methods" value="" full-width class="w-full" />
                             <input name="transaction_ref" maxlength="100" placeholder="{{ __('Transaction ID') }}" class="{{ $input }}">
                         </div>
-                        <div x-show="!(usd && rate) || paid < usd * rate">
+                        <div x-show="!(usd && rate) || owed > 0">
                             <x-date-input name="due_date" :value="old('due_date')" :min="today()->toDateString()" :placeholder="__('Rest due on')" full-width />
                         </div>
                         <input name="note" maxlength="255" placeholder="{{ __('Note (optional)') }}" class="{{ $input }}">

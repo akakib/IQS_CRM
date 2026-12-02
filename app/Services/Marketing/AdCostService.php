@@ -23,12 +23,16 @@ class AdCostService
         return DB::transaction(function () use ($d, $by) {
             $bdt = round((float) $d['usd'] * (float) $d['rate'], 2);
             $paid = min($bdt, (float) ($d['paid_bdt'] ?? 0));
-            if ($paid < $bdt && empty($d['due_date'])) {
-                throw ValidationException::withMessages(['due_date' => __('Not fully paid: set the date the rest is due.')]);
+            // Money already with the vendor (paid first, owner 2026-12-02) pays for these dollars before anything is owed:
+            // a due date is asked only for the part neither that advance nor the money paid now covers.
+            $advance = (float) ($this->vendorBalances()->firstWhere('id', (int) $d['vendor_id'])?->advance ?? 0);
+            $owedAfter = round($bdt - $paid - $advance, 2);
+            if ($owedAfter > 0 && empty($d['due_date'])) {
+                throw ValidationException::withMessages(['due_date' => __('৳:a is not paid yet: set the date it is due.', ['a' => number_format($owedAfter)])]);
             }
             $id = DB::table('usd_lots')->insertGetId([
                 'vendor_id' => $d['vendor_id'], 'purchased_on' => $d['purchased_on'], 'usd' => $d['usd'], 'rate' => $d['rate'],
-                'bdt_total' => $bdt, 'usd_remaining' => $d['usd'], 'due_date' => $paid < $bdt ? $d['due_date'] : null,
+                'bdt_total' => $bdt, 'usd_remaining' => $d['usd'], 'due_date' => $owedAfter > 0 ? $d['due_date'] : null,
                 'note' => $d['note'] ?? null, 'created_by' => $by->id, 'created_at' => now(), 'updated_at' => now(),
             ]);
             if ($paid > 0) {

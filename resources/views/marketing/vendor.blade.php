@@ -3,7 +3,7 @@
     $usd = fn ($v) => '$'.number_format((float) $v, 2);
     // Plus = we owe them, minus = they hold our advance.
     $stand = fn ($b) => $b > 0.005 ? __('we owe :a', ['a' => $tk($b)]) : ($b < -0.005 ? __('advance :a', ['a' => $tk($b)]) : __('settled'));
-    $kinds = ['opening' => __('Opening balance'), 'lot' => __('Dollars bought'), 'payment' => __('Paid')];
+    $kinds = ['opening' => __('Opening balance'), 'lot' => __('Dollars bought'), 'payment' => __('Paid'), 'received' => __('Paid back to us')];
 @endphp
 
 <x-layouts.app :heading="$vendor->name">

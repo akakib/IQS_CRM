@@ -110,7 +110,7 @@ class AdCostService
             ->where('p.vendor_id', $vendorId)->get(['p.*', 'm.name as method', 'a.kind', 'a.account_no', 'a.bank_name', 'a.holder_name']) as $p) {
             // Paid to which of their accounts (owner 2026-12-02), in the ledger's ref.
             $to = $p->account_no ? __('to :a', ['a' => \App\Http\Controllers\UsdLotController::accountLabel($p)]) : '';
-            $rows->push(['date' => $p->paid_on, 'order' => 2, 'kind' => 'payment', 'usd' => null, 'rate' => null,
+            $rows->push(['date' => $p->paid_on, 'order' => 2, 'kind' => (float) $p->amount_bdt < 0 ? 'received' : 'payment', 'usd' => null, 'rate' => null,
                 'amount' => -(float) $p->amount_bdt, 'ref' => trim(collect([trim(($p->method ?? '').' '.($p->transaction_ref ?? '')), $to])->filter()->join(' · ')) ?: null, 'note' => $p->note, 'id' => $p->id]);
         }
         $balance = 0.0;

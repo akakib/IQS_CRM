@@ -18,13 +18,15 @@
         <div class="rounded-xl border border-gray-200 bg-white p-3"><p class="text-xs text-gray-500">{{ __('Bought this month') }}</p><p class="text-lg font-semibold tabular-nums">{{ $usd($totals['usd_month']) }}</p><p class="text-xs text-gray-500">{{ $tk($totals['bdt_month']) }}</p></div>
     </div>
 
-    <div class="grid gap-6 xl:grid-cols-3">
-        <div class="xl:col-span-2" x-data="tabs('lots')">
-            {{-- Lots and payments, one at a time. --}}
-            {{-- Tabs (owner 2026-12-02): Lots, Pay vendor, Vendors (the list and Add vendor), Latest payments. --}}
-            <x-tabs :tabs="['lots' => [__('Lots'), '#lots']]
-                + (auth()->user()->can('marketing.create') ? ['pay' => [__('Pay vendor'), '#pay']] : [])
-                + ['vendors' => [__('Vendors'), '#vendors', $vendors->count() ?: null], 'payments' => [__('Latest payments'), '#payments', $payments->count() ?: null]]" active="lots" />
+    {{-- One page, one way to add (owner 2026-12-02): the tabs to look, and one "Add transaction" button whose popup asks what it was:
+         dollars taken from a vendor, money paid to a vendor, or money a vendor gave back. --}}
+    <div x-data="tabs('lots')">
+        <div class="flex flex-wrap items-end justify-between gap-2">
+            <x-tabs :tabs="['lots' => [__('Lots'), '#lots'], 'vendors' => [__('Vendors'), '#vendors', $vendors->count() ?: null], 'payments' => [__('Latest payments'), '#payments', $payments->count() ?: null]]" active="lots" />
+            @can('marketing.create')
+                <x-button type="button" size="sm" class="mb-3" @click="$dispatch('open-modal', 'add-transaction')">+ {{ __('Add transaction') }}</x-button>
+            @endcan
+        </div>
             <section x-show="tab === 'lots'">
             <form method="GET" action="{{ route('usd-lots.index') }}" x-ref="f" @select-change="setTimeout(() => $refs.f.requestSubmit(), 0)" class="mb-3 flex flex-wrap items-center gap-2">
                 <x-simple-select name="vendor" :options="['' => __('All vendors')] + $vendors->pluck('name', 'id')->all()" :value="(string) ($filters['vendor'] ?? '')" />
@@ -69,35 +71,6 @@
                 <div class="mt-4">{{ $lots->links() }}</div>
             @endif
             </section>
-
-            @can('marketing.create')
-            <section x-show="tab === 'pay'" x-cloak class="max-w-md">
-                <x-card :title="__('Pay a vendor')">
-                    @php
-                        // Paid to: the picked vendor's own accounts only (owner 2026-12-02). One list per vendor, only the picked one in the page.
-                        $byVendor = $accounts->groupBy('vendor_id')->map(fn ($g) => $g->mapWithKeys(fn ($a) => [$a->id => \App\Http\Controllers\UsdLotController::accountLabel($a)])->all());
-                    @endphp
-                    <form method="POST" action="{{ route('usd-lots.payments.store') }}" class="space-y-2" x-data="{ vendorId: @js((string) old('vendor_id', '')), has: {{ \Illuminate\Support\Js::from($byVendor->keys()->map(fn ($k) => (string) $k)->values()) }} }">
-                        @csrf
-                        <div @select-change.stop="vendorId = String($event.detail ?? '')">
-                            <x-simple-select name="vendor_id" :options="$vendorOptions" :value="old('vendor_id')" :placeholder="__('Choose the vendor')" full-width class="w-full" />
-                        </div>
-                        @foreach ($byVendor as $vid => $opts)
-                            <template x-if="vendorId === @js((string) $vid)">
-                                <div><x-simple-select name="vendor_account_id" :options="$opts" :value="(string) old('vendor_id') === (string) $vid ? old('vendor_account_id') : null" :placeholder="__('Paid to which of their accounts')" full-width class="w-full" /></div>
-                            </template>
-                        @endforeach
-                        <p x-show="vendorId && ! has.includes(vendorId)" x-cloak class="text-xs text-gray-500">{{ __('This vendor has no account saved. Add one on the Vendors tab (Edit).') }}</p>
-                        @error('vendor_account_id')<p class="text-xs text-red-600">{{ $message }}</p>@enderror
-                        <input type="number" name="amount_bdt" step="0.01" min="1" required placeholder="{{ __('Amount (৳)') }}" class="{{ $input }}">
-                        <x-date-input name="paid_on" :value="today()->toDateString()" :max="today()->toDateString()" :clearable="false" full-width />
-                        <x-simple-select name="payment_method_id" :options="$methods" :value="old('payment_method_id')" :placeholder="__('How it was paid')" full-width class="w-full" />
-                        <input name="transaction_ref" maxlength="100" placeholder="{{ __('Transaction ID') }}" class="{{ $input }}">
-                        <x-button size="sm" class="w-full">{{ __('Record payment') }}</x-button>
-                    </form>
-                </x-card>
-            </section>
-            @endcan
 
             <section x-show="tab === 'vendors'" x-cloak class="space-y-4">
                 @can('marketing.create')
@@ -155,18 +128,37 @@
             @else
                 <div class="space-y-1 rounded-xl border border-gray-200 bg-white p-3 text-sm">
                     @foreach ($payments as $p)
-                        <p class="flex items-center justify-between gap-2"><span>{{ date('d M', strtotime($p->paid_on)) }} · {{ $p->vendor }} · <b>{{ $tk($p->amount_bdt) }}</b> <span class="text-xs text-gray-400">{{ $p->method }} {{ $p->transaction_ref }}</span></span>
-                            @can('marketing.create')<form method="POST" action="{{ route('usd-lots.payments.destroy', $p->id) }}" id="pay-del-{{ $p->id }}">@csrf @method('DELETE')<button type="button" @click="$dispatch('open-confirm', { id: 'payment-delete', form: 'pay-del-{{ $p->id }}', label: @js($tk($p->amount_bdt).' · '.$p->vendor) })" class="text-xs text-red-600 hover:underline">{{ __('Delete') }}</button></form>@endcan</p>
+                        <p class="flex items-center justify-between gap-2"><span>{{ date('d M', strtotime($p->paid_on)) }} · {{ $p->vendor }} · @if ((float) $p->amount_bdt < 0)<b class="text-green-700">{{ __('Paid back to us :a', ['a' => $tk(abs($p->amount_bdt))]) }}</b>@else<b>{{ $tk($p->amount_bdt) }}</b>@endif <span class="text-xs text-gray-400">{{ $p->method }} {{ $p->transaction_ref }}</span></span>
+                            @can('marketing.create')<form method="POST" action="{{ route('usd-lots.payments.destroy', $p->id) }}" id="pay-del-{{ $p->id }}">@csrf @method('DELETE')<button type="button" @click="$dispatch('open-confirm', { id: 'payment-delete', form: 'pay-del-{{ $p->id }}', label: @js($tk(abs($p->amount_bdt)).' · '.$p->vendor) })" class="text-xs text-red-600 hover:underline">{{ __('Delete') }}</button></form>@endcan</p>
                     @endforeach
                 </div>
             @endif
             </section>
-        </div>
+    </div>
 
-        @can('marketing.create')
-            <div class="space-y-6">
-                <x-card :title="__('Add a lot')" x-data="{ usd: '', rate: '', paid: '' }">
-                    <form method="POST" action="{{ route('usd-lots.store') }}" class="space-y-2">
+    @can('marketing.create')
+    @php
+        // Paid to / received from: the picked vendor's own accounts only. One list per vendor, only the picked one in the page.
+                        // Paid to: the picked vendor's own accounts only (owner 2026-12-02). One list per vendor, only the picked one in the page.
+                        $byVendor = $accounts->groupBy('vendor_id')->map(fn ($g) => $g->mapWithKeys(fn ($a) => [$a->id => \App\Http\Controllers\UsdLotController::accountLabel($a)])->all());
+
+        $txType = in_array(old('_tx'), ['lot', 'paid', 'received'], true) ? old('_tx') : 'lot';
+    @endphp
+    <x-modal id="add-transaction" :title="__('Add transaction')" width="max-w-md" :show="$errors->any() && old('_tx')">
+        <div x-data="{ type: @js($txType) }" class="space-y-3">
+            <p class="text-xs font-medium text-gray-600">{{ __('What happened?') }}</p>
+            <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                @foreach (['lot' => __('Took dollars'), 'paid' => __('Paid the vendor'), 'received' => __('Vendor paid us back')] as $k => $label)
+                    <button type="button" @click="type = @js($k)" class="rounded-lg border px-2 py-2 text-sm" :class="type === @js($k) ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-700 hover:bg-gray-50'">{{ $label }}</button>
+                @endforeach
+            </div>
+            <p class="text-xs text-gray-500" x-show="type === 'lot'">{{ __('Dollars bought from a vendor and loaded for ads.') }}</p>
+            <p class="text-xs text-gray-500" x-show="type === 'paid'" x-cloak>{{ __('Taka we sent to a vendor.') }}</p>
+            <p class="text-xs text-gray-500" x-show="type === 'received'" x-cloak>{{ __('Taka a vendor sent back to us (an advance returned).') }}</p>
+
+            <div x-show="type === 'lot'">
+                    <form method="POST" action="{{ route('usd-lots.store') }}" class="space-y-2" x-data="{ usd: '', rate: '', paid: '' }">
+                        <input type="hidden" name="_tx" value="lot">
                         @csrf
                         <x-simple-select name="vendor_id" :options="$vendorOptions" :value="old('vendor_id')" :placeholder="__('Choose the vendor')" full-width class="w-full" />
                         <x-date-input name="purchased_on" :value="old('purchased_on', today()->toDateString())" :max="today()->toDateString()" :clearable="false" full-width />
@@ -186,11 +178,36 @@
                         <input name="note" maxlength="255" placeholder="{{ __('Note (optional)') }}" class="{{ $input }}">
                         <x-button class="w-full">{{ __('Save lot') }}</x-button>
                     </form>
-                </x-card>
-
             </div>
-        @endcan
-    </div>
+
+            <div x-show="type !== 'lot'" x-cloak>
+                <form method="POST" action="{{ route('usd-lots.payments.store') }}" class="space-y-2" x-data="{ vendorId: @js((string) (old('_tx') !== 'lot' ? old('vendor_id', '') : '')), has: {{ \Illuminate\Support\Js::from($byVendor->keys()->map(fn ($k) => (string) $k)->values()) }} }">
+                    @csrf
+                    <input type="hidden" name="_tx" :value="type">
+                    <input type="hidden" name="direction" :value="type === 'received' ? 'in' : 'out'">
+                    <div @select-change.stop="vendorId = String($event.detail ?? '')">
+                        <x-simple-select name="vendor_id" :options="$vendorOptions" :value="old('_tx') !== 'lot' ? old('vendor_id') : null" :placeholder="__('Choose the vendor')" full-width class="w-full" />
+                    </div>
+                    @foreach ($byVendor as $vid => $opts)
+                        <template x-if="vendorId === @js((string) $vid)">
+                            <div><x-simple-select name="vendor_account_id" :options="$opts" :value="(string) old('vendor_id') === (string) $vid ? old('vendor_account_id') : null" :placeholder="__('Which of their accounts')" full-width class="w-full" /></div>
+                        </template>
+                    @endforeach
+                    <p x-show="vendorId && ! has.includes(vendorId)" x-cloak class="text-xs text-gray-500">{{ __('This vendor has no account saved. Add one on the Vendors tab (Edit).') }}</p>
+                    @error('vendor_account_id')<p class="text-xs text-red-600">{{ $message }}</p>@enderror
+                    <input type="number" name="amount_bdt" step="0.01" min="1" required value="{{ old('amount_bdt') }}" placeholder="{{ __('Amount (৳)') }}" class="{{ $input }}">
+                    <x-date-input name="paid_on" :value="old('paid_on', today()->toDateString())" :max="today()->toDateString()" :clearable="false" full-width />
+                    <template x-if="type === 'paid'"><div><x-simple-select name="payment_method_id" :options="$methods" :value="old('payment_method_id')" :placeholder="__('Paid from (our account)')" full-width class="w-full" /></div></template>
+                    <template x-if="type === 'received'"><div><x-simple-select name="payment_method_id" :options="$methods" :value="old('payment_method_id')" :placeholder="__('Received in (our account)')" full-width class="w-full" /></div></template>
+                    <input name="transaction_ref" maxlength="100" value="{{ old('transaction_ref') }}" placeholder="{{ __('Transaction ID') }}" class="{{ $input }}">
+                    <input name="note" maxlength="255" value="{{ old('note') }}" placeholder="{{ __('Note (optional)') }}" class="{{ $input }}">
+                    <x-button class="w-full"><span x-text="type === 'received' ? @js(__('Save money received')) : @js(__('Save payment'))"></span></x-button>
+                </form>
+            </div>
+        </div>
+    </x-modal>
+    @endcan
+
                 {{-- Add vendor in a popup (owner 2026-12-02): the tab keeps only the list. Reopens with its errors after a refused save. --}}
                 @can('marketing.create')
                 <x-modal id="add-vendor" :title="__('Add a vendor')" width="max-w-md" :show="$errors->hasAny(['name', 'phone', 'opening_amount', 'opening_on'])">

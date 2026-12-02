@@ -43,6 +43,30 @@ class MarketingTest extends TestCase
             'paid_bdt' => $paid, 'due_date' => $due, 'payment_method_id' => DB::table('payment_methods')->value('id')], $this->owner);
     }
 
+    /** Owner 2026-12-02: one Add transaction popup; money a vendor sends back lowers our advance with them. */
+    public function test_money_a_vendor_pays_back_lowers_our_advance(): void
+    {
+        $this->actingAs($this->owner);
+        $method = DB::table('payment_methods')->value('id');
+        $pay = fn (array $d) => $this->post(route('usd-lots.payments.store'), $d + ['vendor_id' => $this->vendor, 'paid_on' => today()->toDateString(), 'payment_method_id' => $method]);
+        $pay(['amount_bdt' => 10000, 'direction' => 'out'])->assertSessionHasNoErrors();           // we paid first: our advance 10,000
+        $this->lot(50, 120, today()->toDateString(), 0);                                             // took $50 = 6,000: advance 4,000
+        $v = fn () => app(AdCostService::class)->vendorBalances()->firstWhere('id', $this->vendor);
+        $this->assertEqualsWithDelta(4000, $v()->advance, 0.01);
+        $pay(['amount_bdt' => 3000, 'direction' => 'in', '_tx' => 'received'])->assertSessionHasNoErrors(); // they sent 3,000 back
+        $this->assertEqualsWithDelta(1000, $v()->advance, 0.01);
+        $this->assertSame(-3000.0, (float) DB::table('vendor_payments')->orderByDesc('id')->value('amount_bdt'));
+        // A minus amount typed is still taken as the amount; a wrong direction is refused.
+        $pay(['amount_bdt' => -500, 'direction' => 'in'])->assertSessionHasErrors('amount_bdt');
+        $pay(['amount_bdt' => 500, 'direction' => 'sideways'])->assertSessionHasErrors('direction');
+        $this->get(route('usd-lots.index'))->assertOk()->assertSee('Add transaction')->assertSee('Paid back to us ৳3,000')->assertDontSee('Pay a vendor');
+        $this->get(route('usd-lots.vendor', $this->vendor))->assertSee('Paid back to us');
+        // Back to zero: they return the last 1,000.
+        $pay(['amount_bdt' => 1000, 'direction' => 'in'])->assertSessionHasNoErrors();
+        $this->assertEqualsWithDelta(0, $v()->advance, 0.01);
+        $this->assertEqualsWithDelta(0, $v()->due, 0.01);
+    }
+
     /** Owner 2026-12-02: a vendor's accounts (several, mobile or bank) and which of them a payment went to. */
     public function test_vendor_accounts_are_kept_and_a_payment_names_one_of_them(): void
     {

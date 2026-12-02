@@ -172,6 +172,7 @@ class UsdLotController extends Controller
             'paid_on' => ['required', 'date', 'before_or_equal:today'],
             'payment_method_id' => ['required', 'integer', 'exists:payment_methods,id'],
             'vendor_account_id' => ['nullable', 'integer'],
+            'direction' => ['nullable', 'in:out,in'],
             'transaction_ref' => ['nullable', 'string', 'max:100'],
             'note' => ['nullable', 'string', 'max:255'],
         ]);
@@ -179,9 +180,13 @@ class UsdLotController extends Controller
         if (! empty($data['vendor_account_id']) && ! DB::table('ad_vendor_accounts')->where('id', $data['vendor_account_id'])->where('vendor_id', $data['vendor_id'])->where('is_active', true)->exists()) {
             return back()->withInput()->withErrors(['vendor_account_id' => __('Choose one of this vendor\'s accounts.')]);
         }
+        // Money a vendor sent back (owner 2026-12-02): kept as a payment the other way (minus), so dues and advances follow.
+        $in = ($data['direction'] ?? 'out') === 'in';
+        $data['amount_bdt'] = $in ? -abs((float) $data['amount_bdt']) : abs((float) $data['amount_bdt']);
+        unset($data['direction']);
         $this->costs->pay((int) $data['vendor_id'], $data, $request->user());
 
-        return back()->with('success', __('Payment recorded.'));
+        return back()->with('success', $in ? __('Money received saved.') : __('Payment recorded.'));
     }
 
     /** A vendor's name or phone corrected. */

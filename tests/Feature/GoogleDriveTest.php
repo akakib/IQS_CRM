@@ -146,7 +146,7 @@ class GoogleDriveTest extends TestCase
         $this->assertSame('AUDIO-FROM-DRIVE', file_get_contents($res->baseResponse->getFile()->getPathname()));
         $this->get(route('calls.proof', $rec), ['Range' => 'bytes=0-4'])->assertStatus(206); // in parts, so the player can jump
         $this->actingAs($owner)->get(route('calls.proof', $rec))->assertOk();
-        $this->actingAs($other)->get(route('calls.proof', $rec))->assertNotFound();
+        $this->actingAs($other)->get(route('calls.proof', $rec))->assertForbidden();
         $this->actingAs($owner)->get(route('calls.proof', $shot))->assertStatus(503); // Drive did not give it back
         $this->get(route('calls.proof', $gone))->assertNotFound();
         $this->get('/settings/google-drive')->assertSee('2 call files in Drive.');

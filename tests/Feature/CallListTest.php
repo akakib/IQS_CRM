@@ -128,7 +128,15 @@ class CallListTest extends TestCase
         $this->get(route('calls.mine'))->assertSeeText('1 / 2');
         $this->get(route('customers.show', $item->customer_id))->assertSee('25% satisfied');
         $this->get(route('calls.proof', $call->id))->assertOk();
-        $this->actingAs($this->pranta)->get(route('calls.proof', $call->id))->assertNotFound();
+        // Another caller: told plainly it is not theirs to hear (403, not a missing file). A call that does not exist: 404.
+        $this->actingAs($this->pranta)->get(route('calls.proof', $call->id))->assertForbidden();
+        $this->get(route('calls.proof', 999999))->assertNotFound();
+        // A manager (sees everyone's orders) hears the team's calls without the call-list right (owner 2026-12-02).
+        $manager = \App\Models\User::factory()->create(['name' => 'Taukir']);
+        $manager->roles()->attach($this->role(['orders.reassign'], [], 'Manager for calls')->id);
+        app(\App\Services\PermissionService::class)->bump();
+        $this->assertFalse($manager->can('calls.manage'));
+        $this->actingAs($manager)->get(route('calls.proof', $call->id))->assertOk();
         $this->actingAs($this->owner)->get(route('calls.lists.show', $list))->assertOk()->assertSee('Overview')->assertSee('Box crushed')->assertSee('Rakin');
         $this->get(route('calls.proof', $call->id))->assertOk();
 

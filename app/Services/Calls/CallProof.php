@@ -99,7 +99,7 @@ class CallProof
     {
         $by = self::TABLES[$table];
         $call = DB::table($table)->find($id, [$by.' as by', 'proof_path', 'proof_drive_id']);
-        if (! $call?->proof_path || ((int) $call->by !== $user->id && ! $user->can('calls.manage'))) {
+        if (! $call?->proof_path || ! self::mayHear($user, (int) $call->by)) {
             return null;
         }
         $drive = $call->proof_drive_id && $call->proof_drive_id !== \App\Console\Commands\MoveCallProofsToDrive::MISSING ? $call->proof_drive_id : null;
@@ -110,9 +110,21 @@ class CallProof
         return (object) ['path' => $call->proof_path, 'drive_id' => $drive];
     }
 
+    /**
+     * Who may hear or see a call's proof: whoever made the call, and those who look after the team (owner 2026-12-02:
+     * managers listen to their moderators' calls): the ones who see everyone's orders (orders.reassign) or run call lists.
+     */
+    public static function mayHear(\App\Models\User $user, int $madeBy): bool
+    {
+        return $madeBy === $user->id || $user->can('orders.reassign') || $user->can('calls.manage');
+    }
+
     /** The file itself: its own type only, never sniffed, nothing in it can run; from Drive through IQS (nothing in Drive is shared). */
     public function response(string $table, int $id, \App\Models\User $user): \Symfony\Component\HttpFoundation\Response
     {
+        // Not allowed is said as such (403), so the player does not blame Google Drive for it.
+        $by = DB::table($table)->where('id', $id)->whereNotNull('proof_path')->value(self::TABLES[$table]);
+        abort_if($by !== null && ! self::mayHear($user, (int) $by), 403, __('You are not allowed to listen to this recording.'));
         $file = $this->find($table, $id, $user) ?? abort(404);
         $headers = [
             'Content-Type' => CallListService::proofMime($file->path),

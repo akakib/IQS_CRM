@@ -1,9 +1,12 @@
 {{-- The call player popup (once per page, in the layout). Opened by <x-play-call> through a "play-call" event.
      Plays the recording on the same page (speed 1x, 1.5x, 2x), or shows the screenshot. --}}
 <div x-data="{
-        open: false, d: {}, kind: 'audio', speed: 1, failed: false, loading: true,
+        open: false, d: {}, kind: 'audio', speed: 1, failed: false, loading: true, denied: false,
+        init() { this.$watch('failed', v => v && this.why()) },
+        // Why it did not open: not allowed (403) is told apart from a file Drive did not give back.
+        why() { fetch(this.d.url, { method: 'HEAD', credentials: 'same-origin' }).then(r => { this.denied = r.status === 403 }).catch(() => {}) },
         show(detail) {
-            this.d = detail; this.kind = detail.kind === 'image' ? 'image' : 'audio'; this.failed = false; this.loading = true; this.open = true;
+            this.d = detail; this.kind = detail.kind === 'image' ? 'image' : 'audio'; this.failed = false; this.denied = false; this.loading = true; this.open = true;
             this.$nextTick(() => {
                 const a = this.$refs.audio;
                 if (this.kind === 'audio' && a) { a.src = detail.url; a.playbackRate = this.speed; a.play().catch(() => {}) }
@@ -44,7 +47,8 @@
                 <img :src="d.url" alt="{{ __('Call screenshot') }}" class="max-h-[60vh] w-full rounded-lg border border-gray-200 object-contain" x-on:error="failed = true">
             </a>
         </template>
-        <p x-show="failed" x-cloak class="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{{ __('The file did not open. It may be in Google Drive while Drive is not connected; try again in a minute.') }}</p>
+        <p x-show="failed && ! denied" x-cloak class="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{{ __('The file did not open. It may be in Google Drive while Drive is not connected; try again in a minute.') }}</p>
+        <p x-show="failed && denied" x-cloak class="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{{ __('You are not allowed to listen to this recording. Ask the owner for access.') }}</p>
 
         <div class="mt-4 space-y-1 border-t border-gray-100 pt-3 text-xs text-gray-500">
             <p x-show="d.picked" class="break-all">{{ __('Picked on the phone:') }} <span class="text-gray-700" x-text="d.picked"></span></p>

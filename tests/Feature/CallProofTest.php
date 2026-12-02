@@ -64,7 +64,7 @@ class CallProofTest extends TestCase
 
         // Opens for who made the call and managers only.
         $this->get(route('calls.proof', $call->id))->assertOk()->assertHeader('X-Content-Type-Options', 'nosniff');
-        $this->actingAs(User::factory()->create())->get(route('calls.proof', $call->id))->assertNotFound();
+        $this->actingAs(User::factory()->create())->get(route('calls.proof', $call->id))->assertForbidden();
         $this->actingAs($owner)->get(route('calls-report.index'))->assertSee('Earlier file')->assertSee('Call recording 20261012_1140.m4a');
     }
 
@@ -94,6 +94,6 @@ class CallProofTest extends TestCase
         $call = DB::table('rider_calls')->latest('id')->first();
         $this->assertSame('01899999999 call.m4a', $call->proof_name);
         $this->get(route('rider-calls.proof', $call->id))->assertOk();
-        $this->actingAs(User::factory()->create())->get(route('rider-calls.proof', $call->id))->assertNotFound();
+        $this->actingAs(User::factory()->create())->get(route('rider-calls.proof', $call->id))->assertForbidden(); // not theirs: said as not allowed, not as a missing file
     }
 }

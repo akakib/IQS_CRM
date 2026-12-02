@@ -108,6 +108,8 @@ class OrderConfigSeeder extends Seeder
         ['return', 'Courier failed', 'courier', 'courier_failed', 'manual'],
         ['return', 'Returned, reason not set yet', 'none', 'unclassified', 'manual'],
         ['status', 'Reopened by mistake', 'none', 'reopen', 'manual'],
+        ['status', 'Customer called back, wants it', 'customer', 'reopen_customer', 'manual'],
+        ['status', 'Cancelled by wrong person', 'sales', 'reopen_wrong_person', 'manual'],
         ['reassign', 'Moderator on leave or off shift', 'none', 'on_leave', 'manual'],
         ['reassign', 'Moderator could not handle it', 'sales', 'moderator_error', 'manual'],
         ['reassign', 'Workload balance', 'none', 'workload', 'manual'],

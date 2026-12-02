@@ -370,6 +370,8 @@ class PackagingTest extends TestCase
             $st = collect($this->postJson(route('packaging.station-batch'), ['batch' => $id])->json('stickers'))->keyBy('order_no');
             $this->assertSame($a->order_no.'-2', $st[$a->order_no]['barcode']);
             $this->assertSame($keep, $st[$b->order_no]['barcode']);
+            $this->assertTrue($st[$a->order_no]['renewed']);
+            $this->assertFalse($st[$b->order_no]['renewed']);
         }
         $this->assertSame(1, DB::table('shipment_labels')->where('order_id', $a->id)->whereNull('voided_at')->count());
         $this->assertSame(2, DB::table('shipment_labels')->where('order_id', $a->id)->count());

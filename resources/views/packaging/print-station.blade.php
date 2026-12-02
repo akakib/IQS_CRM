@@ -100,7 +100,7 @@
             <div x-show="open === b.id" x-cloak class="border-t border-gray-100 bg-gray-50 px-4 py-2">
                 <template x-for="s in (orders[b.id] || [])" :key="s.order_no">
                     <div class="flex items-center justify-between py-1">
-                        <span class="min-w-0 text-sm"><b class="font-mono" x-text="s.barcode"></b> <span class="text-gray-800" x-text="s.name"></span> <span class="text-gray-500" x-show="s.cn" x-text="'CN ' + s.cn"></span></span>
+                        <span class="min-w-0 text-sm"><b class="font-mono" x-text="s.barcode"></b> <span x-show="s.renewed" class="rounded-full bg-orange-100 px-2 py-0.5 text-xs font-semibold text-orange-800">{{ __('New label · order changed') }}</span> <span class="text-gray-800" x-text="s.name"></span> <span class="text-gray-500" x-show="s.cn" x-text="'CN ' + s.cn"></span></span>
                         {{-- A phone that cannot reach the printer: the tap itself saves this one label as a PDF. --}}
                         <button type="button" @click="pdfMode ? onePdf(s) : printOne(s)" :disabled="busy" class="h-8 shrink-0 rounded-lg border border-blue-600 px-3 text-xs font-semibold text-blue-700" x-text="pdfMode ? @js(__('Label PDF')) : @js(__('Print label'))"></button>
                     </div>

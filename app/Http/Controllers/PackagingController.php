@@ -509,15 +509,18 @@ class PackagingController extends Controller
         $todayTotal = DB::table('orders')->whereIn('batch_id', DB::table('batches')->whereDate('created_at', $day)->where('id', '<=', $b->id)->pluck('id'))->count();
 
         $full = DB::table('orders')->whereIn('id', $orders->pluck('id'))->get(['id', 'ship_name', 'ship_address', 'ship_thana', 'ship_district', 'cod_amount'])->keyBy('id');
-        $labels = DB::table('shipment_labels')->whereIn('order_id', $orders->pluck('id'))->whereNull('voided_at')->orderBy('id')->get(['order_id', 'barcode', 'cod_on_label'])->keyBy('order_id');
+        $labels = DB::table('shipment_labels')->whereIn('order_id', $orders->pluck('id'))->whereNull('voided_at')->orderBy('id')->get(['order_id', 'barcode', 'cod_on_label', 'order_version'])->keyBy('order_id');
+        // Orders whose label was replaced because the order was edited: the reprint list tags them "New label" (owner 2026-12-02).
+        $renewed = DB::table('shipment_labels')->whereIn('order_id', $orders->pluck('id'))->whereNotNull('voided_at')->pluck('order_version', 'order_id');
         // No sticker for an order without a live label (taken back or cancelled after the batch was made): its barcode
         // would be the bare order number, which never scans (owner 2026-11-30).
-        $stickers = $orders->filter(fn ($o) => isset($labels[$o->id]))->values()->map(function ($o) use ($full, $labels, $cn, $b) {
+        $stickers = $orders->filter(fn ($o) => isset($labels[$o->id]))->values()->map(function ($o) use ($full, $labels, $cn, $b, $renewed) {
             $f = $full[$o->id]; $l = $labels[$o->id] ?? null;
 
             return ['order_no' => $o->order_no, 'barcode' => $l->barcode ?? $o->order_no, 'cn' => $cn[$o->active_shipment_id] ?? '', 'cod' => number_format((float) ($l->cod_on_label ?? $f->cod_amount)),
                 'name' => $f->ship_name, 'address' => \App\Support\LabelAddress::of($f), 'batch' => $b->batch_no,
-                'bars' => \App\Support\Barcode\Code128::widths($l->barcode ?? $o->order_no)];
+                'bars' => \App\Support\Barcode\Code128::widths($l->barcode ?? $o->order_no),
+                'renewed' => isset($renewed[$o->id]) && (int) $renewed[$o->id] < (int) $l->order_version];
         })->values();
 
         $at = \Illuminate\Support\Carbon::parse($b->released_at ?? $b->created_at);

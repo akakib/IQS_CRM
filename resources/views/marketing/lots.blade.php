@@ -5,7 +5,7 @@
     $vendorOptions = $vendors->where('is_active', true)->pluck('name', 'id')->all();
     // Vendor phone box hidden for now (owner 2026-12-02): set true to show it again. A saved phone is kept as it is.
     $vendorPhone = false;
-    $typeLabel = ['lot' => __('Bought dollars'), 'paid' => __('Paid vendor'), 'received' => __('Got refund')];
+    $typeLabel = ['lot' => __('Buy USD'), 'paid' => __('Pay BDT'), 'received' => __('BDT back')];
     $statusBadge = ['paid' => ['green', __('Paid')], 'part' => ['amber', __('Part paid')], 'due' => ['red', __('Not paid')]];
     $editOpen = $errors->any() ? (int) old('_vendor') : 0;
     // Each vendor's own accounts, for "which of their accounts" (the add and the edit popups).
@@ -313,13 +313,13 @@
         <div x-data="{ type: @js($txType) }" class="space-y-3">
             <p class="text-xs font-medium text-gray-600">{{ __('What happened?') }}</p>
             <div class="grid grid-cols-3 gap-1.5">
-                @foreach (['lot' => __('Bought dollars'), 'paid' => __('Paid vendor'), 'received' => __('Got refund')] as $k => $label)
+                @foreach (['lot' => __('Buy USD'), 'paid' => __('Pay BDT'), 'received' => __('BDT back')] as $k => $label)
                     <button type="button" @click="type = @js($k)" class="whitespace-nowrap rounded-lg border px-1 py-2.5 text-[13px] font-medium sm:px-3 sm:text-sm" :class="type === @js($k) ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-700 hover:bg-gray-50'">{{ $label }}</button>
                 @endforeach
             </div>
-            <p class="text-xs text-gray-500" x-show="type === 'lot'">{{ __('Dollars bought from a vendor and loaded for ads.') }}</p>
-            <p class="text-xs text-gray-500" x-show="type === 'paid'" x-cloak>{{ __('Taka we sent to a vendor.') }}</p>
-            <p class="text-xs text-gray-500" x-show="type === 'received'" x-cloak>{{ __('The vendor gave our taka back, for example an advance we paid and did not use.') }}</p>
+            <p class="text-xs text-gray-500" x-show="type === 'lot'">{{ __('We bought dollars (USD) from a vendor.') }}</p>
+            <p class="text-xs text-gray-500" x-show="type === 'paid'" x-cloak>{{ __('We paid taka (BDT) to a vendor.') }}</p>
+            <p class="text-xs text-gray-500" x-show="type === 'received'" x-cloak>{{ __('The vendor gave our taka (BDT) back, for example an advance we did not use.') }}</p>
 
             <div x-show="type === 'lot'">
                     <form method="POST" action="{{ route('usd-lots.store') }}" class="space-y-2" x-data="{ usd: '', rate: '', paid: '', vendorId: @js((string) (old('_tx') === 'lot' ? old('vendor_id', '') : '')), advances: {{ \Illuminate\Support\Js::from($vendors->mapWithKeys(fn ($v) => [(string) $v->id => round((float) $v->advance, 2)])) }},

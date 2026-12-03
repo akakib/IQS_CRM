@@ -136,8 +136,6 @@ class MarketingTest extends TestCase
         $this->assertEqualsWithDelta(500, $v()->advance, 0.01);
         $this->assertNull(DB::table('usd_lots')->orderByDesc('id')->value('due_date'));
 
-        $take(['usd' => 50, 'rate' => 128])->assertSessionHasErrors('due_date');         // $50 @128 = 6,400; 500 advance; 5,900 open: needs a date
-        $this->assertSame(1, DB::table('usd_lots')->count());
         $take(['usd' => 50, 'rate' => 128, 'due_date' => '2026-11-10'])->assertSessionHasNoErrors();
         $this->assertEqualsWithDelta(5900, $v()->due, 0.01);
         $this->assertSame('2026-11-10', $v()->next_due);
@@ -369,19 +367,22 @@ class MarketingTest extends TestCase
         $this->assertSame(0.0, app(AdCostService::class)->vendorBalances()->first()->due);
     }
 
-    public function test_unpaid_lot_needs_a_due_date(): void
+    public function test_buying_on_credit_needs_no_date_and_a_refusal_is_said_in_words(): void
     {
-        $this->actingAs($this->owner)->post(route('usd-lots.store'), ['purpose_id' => $this->purpose, 'vendor_id' => $this->vendor, 'purchased_on' => today()->toDateString(), 'usd' => 50, 'rate' => 122])
-            ->assertSessionHasErrors('due_date');
+        // Fully on credit with no pay-by date (owner 2026-12-03): saved, owed, but no reminder and nothing overdue.
+        $this->actingAs($this->owner)->post(route('usd-lots.store'), ['purpose_id' => $this->purpose, 'vendor_id' => $this->vendor,
+            'purchased_on' => today()->toDateString(), 'usd' => 430, 'rate' => 127, '_tx' => 'lot'])->assertSessionHasNoErrors();
+        $v = app(AdCostService::class)->vendorBalances()->firstWhere('id', $this->vendor);
+        $this->assertSame([54610.0, null], [(float) $v->due, $v->next_due]);
+        Artisan::call('vendors:due-reminders');
+        $this->assertSame(0, DB::table('app_notifications')->where('title', 'like', 'Pay %')->count());
 
-        // Sent from the popup: it comes back open, with what was typed and the reason said in words.
-        $this->from(route('usd-lots.index'))->followingRedirects()->post(route('usd-lots.store'), ['purpose_id' => $this->purpose, 'vendor_id' => $this->vendor,
+        // A refused entry comes back open, with what was typed and every reason in words.
+        $this->from(route('usd-lots.index'))->followingRedirects()->post(route('usd-lots.store'), ['vendor_id' => $this->vendor,
             'purchased_on' => today()->toDateString(), 'usd' => 430, 'rate' => 127, '_tx' => 'lot'])
-            ->assertOk()->assertSee('is not paid yet: set the date it is due')->assertSee("usd: '430'", false)->assertSee("rate: '127'", false);
-        // With the date, a purchase fully on credit is saved.
-        $this->post(route('usd-lots.store'), ['purpose_id' => $this->purpose, 'vendor_id' => $this->vendor, 'purchased_on' => today()->toDateString(), 'usd' => 430, 'rate' => 127,
-            'due_date' => today()->addDays(7)->toDateString(), '_tx' => 'lot'])->assertSessionHasNoErrors();
-        $this->assertSame(54610.0, (float) app(AdCostService::class)->vendorBalances()->firstWhere('id', $this->vendor)->due);
+            ->assertOk()->assertSee('Not saved. Please fix:')->assertSee('Choose what these dollars are for.')->assertSee("usd: '430'", false)->assertSee("rate: '127'", false);
+        $this->from(route('usd-lots.index'))->followingRedirects()->post(route('usd-lots.payments.store'), ['vendor_id' => $this->vendor, 'amount_bdt' => 1000,
+            'paid_on' => today()->toDateString(), '_tx' => 'paid'])->assertOk()->assertSee('Not saved. Please fix:')->assertSee('payment method id field is required');
     }
 
     public function test_csv_import_pull_and_pages(): void

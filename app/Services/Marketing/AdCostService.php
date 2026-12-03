@@ -26,13 +26,11 @@ class AdCostService
             // Money already with the vendor (paid first, owner 2026-12-02) pays for these dollars before anything is owed:
             // a due date is asked only for the part neither that advance nor the money paid now covers.
             $advance = (float) ($this->vendorBalances()->firstWhere('id', (int) $d['vendor_id'])?->advance ?? 0);
+            // The pay-by date is optional (owner 2026-12-03): without one the purchase is simply owed, with no reminder.
             $owedAfter = round($bdt - $paid - $advance, 2);
-            if ($owedAfter > 0 && empty($d['due_date'])) {
-                throw ValidationException::withMessages(['due_date' => __('৳:a is not paid yet: set the date it is due.', ['a' => number_format($owedAfter)])]);
-            }
             $id = DB::table('usd_lots')->insertGetId([
                 'vendor_id' => $d['vendor_id'], 'purpose_id' => $d['purpose_id'] ?? null, 'purchased_on' => $d['purchased_on'], 'usd' => $d['usd'], 'rate' => $d['rate'],
-                'bdt_total' => $bdt, 'usd_remaining' => $d['usd'], 'due_date' => $owedAfter > 0 ? $d['due_date'] : null,
+                'bdt_total' => $bdt, 'usd_remaining' => $d['usd'], 'due_date' => $owedAfter > 0 ? ($d['due_date'] ?? null) : null,
                 'note' => $d['note'] ?? null, 'created_by' => $by->id, 'created_at' => now(), 'updated_at' => now(),
             ]);
             if ($paid > 0) {
@@ -211,7 +209,7 @@ class AdCostService
                 foreach ($mine as $lot) {
                     $left -= (float) $lot->bdt_total;
                     if ($left < -0.005) {
-                        $v->next_due = $lot->due_date ?? $lot->purchased_on;
+                        $v->next_due = $lot->due_date; // no date set: owed, but no reminder and nothing overdue
                         break;
                     }
                 }

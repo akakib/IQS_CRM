@@ -317,6 +317,8 @@
             <x-modal :id="'edit-tx-'.$key" :title="__('Edit: :t', ['t' => $typeLabel[$t->type].' · '.$t->vendor])" width="max-w-md" :show="$errors->any() && $mine">
                 @if ($t->type === 'lot')
                     <form method="POST" action="{{ route('usd-lots.update', $t->id) }}" class="space-y-2">
+                        @if ($errors->any() && $mine)<div class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"><p class="font-semibold">{{ __('Not saved. Please fix:') }}</p><ul class="mt-0.5 list-disc pl-4">@foreach ($errors->all() as $e)<li>{{ $e }}</li>@endforeach</ul></div>@endif
+
                         @csrf @method('PUT')
                         <input type="hidden" name="_edit" value="{{ $key }}">
                         <x-simple-select name="purpose_id" :options="$purposeLabel" :value="(string) ($mine ? old('purpose_id') : $t->purpose_id)" :placeholder="__('Purpose: what the dollars are for')" full-width class="w-full" />
@@ -327,7 +329,7 @@
                             <input type="number" name="rate" step="0.01" min="50" required value="{{ $mine ? old('rate') : (float) $t->rate }}" placeholder="{{ __('Rate (৳ per $)') }}" class="{{ $input }}">
                         </div>
                         @error('usd')@if ($mine)<p class="text-xs text-red-600">{{ $message }}</p>@endif @enderror
-                        <x-date-input name="due_date" :value="$mine ? old('due_date') : $t->due_date" :placeholder="__('Pay the rest by')" full-width />
+                        <x-date-input name="due_date" :value="$mine ? old('due_date') : $t->due_date" :placeholder="__('Pay the rest by (optional)')" full-width />
                         <input name="note" maxlength="255" value="{{ $mine ? old('note') : $t->note }}" placeholder="{{ __('Note (optional)') }}" class="{{ $input }}">
                         <input name="reason" required minlength="3" maxlength="255" value="{{ $mine ? old('reason') : '' }}" placeholder="{{ __('Why are you changing it? (required)') }}" class="{{ $input }} border-amber-400">
                         @error('reason')@if ($mine)<p class="text-xs text-red-600">{{ $message }}</p>@endif @enderror
@@ -335,6 +337,8 @@
                     </form>
                 @else
                     <form method="POST" action="{{ route('usd-lots.payments.update', $t->id) }}" class="space-y-2">
+                        @if ($errors->any() && $mine)<div class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"><p class="font-semibold">{{ __('Not saved. Please fix:') }}</p><ul class="mt-0.5 list-disc pl-4">@foreach ($errors->all() as $e)<li>{{ $e }}</li>@endforeach</ul></div>@endif
+
                         @csrf @method('PUT')
                         <input type="hidden" name="_edit" value="{{ $key }}">
                         <input type="number" name="amount_bdt" step="0.01" min="1" required value="{{ $mine ? old('amount_bdt') : (float) $t->amount }}" placeholder="{{ __('Amount (৳)') }}" class="{{ $input }}">
@@ -363,6 +367,8 @@
     @endphp
     <x-modal id="add-transaction" :title="__('Add transaction')" width="max-w-xl" :show="$errors->any() && old('_tx')">
         <div x-data="{ type: @js($txType) }" class="space-y-3">
+            {{-- Every reason a save was refused, in words (owner 2026-12-03: an entry must never fail silently). --}}
+            @if ($errors->any() && old('_tx'))<div class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"><p class="font-semibold">{{ __('Not saved. Please fix:') }}</p><ul class="mt-0.5 list-disc pl-4">@foreach ($errors->all() as $e)<li>{{ $e }}</li>@endforeach</ul></div>@endif
             <p class="text-xs font-medium text-gray-600">{{ __('What happened?') }}</p>
             <div class="grid grid-cols-3 gap-1.5">
                 @foreach (['lot' => __('Buy USD'), 'paid' => __('Pay BDT'), 'received' => __('BDT back')] as $k => $label)
@@ -390,7 +396,6 @@
                             @endforeach
                             <p x-show="! ptype" class="flex items-center text-xs text-gray-500">{{ __('Choose the type first.') }}</p>
                         </div>
-                        @error('purpose_id')<p class="text-xs text-red-600">{{ $message }}</p>@enderror
                         <p x-show="adv > 0" x-cloak class="rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-800">{{ __('This vendor holds our advance') }} ৳<span x-text="adv.toLocaleString()"></span>{{ __(': it pays for these dollars first.') }}</p>
                         <x-date-input name="purchased_on" :value="old('purchased_on', today()->toDateString())" :max="today()->toDateString()" :clearable="false" full-width />
                         <div class="grid grid-cols-2 gap-2">
@@ -409,16 +414,12 @@
                                     <div><x-simple-select name="vendor_account_id" :options="$opts" :value="$defaultAccount[$vid] ?? null" :placeholder="__('Paid to which of their accounts')" full-width class="w-full" /></div>
                                 </template>
                             @endforeach
-                            @error('vendor_account_id')<p class="text-xs text-red-600">{{ $message }}</p>@enderror
                             <input name="transaction_ref" maxlength="100" placeholder="{{ __('Transaction ID') }}" class="{{ $input }}">
                         </div>
                         <div x-show="!(usd && rate) || owed > 0">
-                            <p class="mb-1 text-xs text-gray-600" x-show="!(owed > 0)">{{ __('Not fully paid? The date we must pay the rest by:') }}</p>
-                            <p class="mb-1 text-xs font-medium text-amber-800" x-show="owed > 0" x-cloak>{{ __('Buying on credit: choose the date we must pay') }} ৳<span x-text="owed.toLocaleString()"></span> {{ __('by (required).') }}</p>
-                            <x-date-input name="due_date" :value="$lotOld ? old('due_date') : null" :min="today()->toDateString()" :placeholder="__('Pay the rest by')" full-width />
-                            @if ($lotOld) @error('due_date')<p class="mt-1 rounded-lg bg-red-50 px-3 py-2 text-sm font-medium text-red-700">{{ $message }}</p>@enderror @endif
+                            <p class="mb-1 text-xs text-gray-600">{{ __('Not fully paid? A date to pay the rest by, for a reminder (optional):') }}</p>
+                            <x-date-input name="due_date" :value="$lotOld ? old('due_date') : null" :min="today()->toDateString()" :placeholder="__('Pay the rest by (optional)')" full-width />
                         </div>
-                        @if ($lotOld) @foreach (['usd', 'rate', 'vendor_id', 'purchased_on', 'paid_bdt', 'payment_method_id'] as $f) @error($f)<p class="text-xs text-red-600">{{ $message }}</p>@enderror @endforeach @endif
                         <input name="note" maxlength="255" value="{{ $lotOld ? old('note') : '' }}" placeholder="{{ __('Note (optional)') }}" class="{{ $input }}">
                         <x-button class="w-full">{{ __('Save purchase') }}</x-button>
                     </form>
@@ -438,7 +439,6 @@
                         </template>
                     @endforeach
                     <p x-show="vendorId && ! has.includes(vendorId)" x-cloak class="text-xs text-gray-500">{{ __('This vendor has no account saved. Add one on the Vendors tab (Edit).') }}</p>
-                    @error('vendor_account_id')<p class="text-xs text-red-600">{{ $message }}</p>@enderror
                     <input type="number" name="amount_bdt" step="0.01" min="1" required value="{{ old('amount_bdt') }}" placeholder="{{ __('Amount (৳)') }}" class="{{ $input }}">
                     <x-date-input name="paid_on" :value="old('paid_on', today()->toDateString())" :max="today()->toDateString()" :clearable="false" full-width />
                     <template x-if="type === 'paid'"><div><x-simple-select name="payment_method_id" :options="$methods" :value="old('payment_method_id', $defaultMethod)" :placeholder="__('Paid from (our account)')" full-width class="w-full" /></div></template>
@@ -459,6 +459,7 @@
         <form method="POST" action="{{ route('usd-lots.purposes.store') }}" class="space-y-2" x-data="{ type: @js((string) ($pOld ? old('type') : '')), fresh: false }">
             @csrf
             <input type="hidden" name="_purpose" value="new">
+            @if ($errors->any() && $pOld)<div class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"><p class="font-semibold">{{ __('Not saved. Please fix:') }}</p><ul class="mt-0.5 list-disc pl-4">@foreach ($errors->all() as $e)<li>{{ $e }}</li>@endforeach</ul></div>@endif
             <input type="hidden" name="type" :value="type">
             <div x-show="! fresh" @select-change.stop="type = String($event.detail ?? '')"><x-simple-select :options="$purposeTypes->mapWithKeys(fn ($t) => [$t => $t])->all()" :value="$pOld ? old('type') : null" :placeholder="__('Type')" full-width class="w-full" /></div>
             @if (auth()->user()->isOwner())
@@ -481,6 +482,7 @@
             <form method="POST" action="{{ route('usd-lots.purposes.update', $p->id) }}" class="space-y-2">
                 @csrf @method('PUT')
                 <input type="hidden" name="_purpose" value="{{ $p->id }}">
+                @if ($errors->any() && $pMine)<div class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"><p class="font-semibold">{{ __('Not saved. Please fix:') }}</p><ul class="mt-0.5 list-disc pl-4">@foreach ($errors->all() as $e)<li>{{ $e }}</li>@endforeach</ul></div>@endif
                 <input name="name" required maxlength="120" value="{{ $pMine ? old('name') : $p->name }}" placeholder="{{ __('Name') }}" class="{{ $input }}">
                 @error('name')@if ($pMine)<p class="text-xs text-red-600">{{ $message }}</p>@endif @enderror
                 <label class="flex items-center gap-2 text-sm text-gray-700"><input type="checkbox" name="is_active" value="1" @checked($p->is_active) class="rounded border-gray-300 text-primary"> {{ __('In use (shows when adding a transaction)') }}</label>
@@ -495,6 +497,7 @@
         <form method="POST" action="{{ route('usd-lots.vendors.store') }}" class="space-y-2">
             @csrf
             <input type="hidden" name="_vendor" value="new">
+            @if ($errors->any() && old('_vendor') === 'new')<div class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"><p class="font-semibold">{{ __('Not saved. Please fix:') }}</p><ul class="mt-0.5 list-disc pl-4">@foreach ($errors->all() as $e)<li>{{ $e }}</li>@endforeach</ul></div>@endif
             <input name="name" required maxlength="120" value="{{ old('_vendor') === 'new' ? old('name') : '' }}" placeholder="{{ __('Vendor name') }}" class="{{ $input }}">
             @if ($vendorPhone)<input name="phone" inputmode="tel" placeholder="{{ __('Phone (optional)') }}" class="{{ $input }}">@endif
                     <div x-data="{ side: @js('due') }" class="space-y-1.5">
@@ -519,6 +522,7 @@
             <form method="POST" action="{{ route('usd-lots.vendors.update', $v->id) }}" class="space-y-2">
                 @csrf @method('PUT')
                 <input type="hidden" name="_vendor" value="{{ $v->id }}">
+                @if ($errors->any() && $editOpen === $v->id)<div class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"><p class="font-semibold">{{ __('Not saved. Please fix:') }}</p><ul class="mt-0.5 list-disc pl-4">@foreach ($errors->all() as $e)<li>{{ $e }}</li>@endforeach</ul></div>@endif
                 <input name="name" value="{{ $v->name }}" maxlength="120" required placeholder="{{ __('Vendor name') }}" class="{{ $input }}">
                 @if ($vendorPhone)<input name="phone" value="{{ $v->phone }}" inputmode="tel" placeholder="{{ __('Phone (optional)') }}" class="{{ $input }}">@endif
                     <div x-data="{ side: @js($v->opening < 0 ? 'advance' : 'due') }" class="space-y-1.5">

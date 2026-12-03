@@ -20,6 +20,8 @@ class StockIssueService
 
     public function report(int $variantId, ?int $orderId, ?int $batchId, ?User $by, ?string $note = null): int
     {
+        // Already asked about this item and not decided yet: one ask to the managers is enough (this order still joins it).
+        $asked = DB::table('stock_issue_reports')->where('variant_id', $variantId)->where('status', 'open')->exists();
         $id = DB::table('stock_issue_reports')->insertGetId([
             'order_id' => $orderId, 'batch_id' => $batchId, 'variant_id' => $variantId, 'reported_by' => $by?->id,
             'note' => $note, 'status' => 'open', 'created_at' => now(),
@@ -33,6 +35,9 @@ class StockIssueService
             $this->orders->note($order, 'system', __('Packer could not find an item. Skipped in packaging until Admin decides.'), $by);
         }
 
+        if ($asked) {
+            return $id;
+        }
         $row = DB::table('product_variants as v')->join('products as p', 'p.id', '=', 'v.product_id')->where('v.id', $variantId)
             ->first(['p.name as product', 'v.name as variant']);
         $name = $row ? $row->product.($row->variant !== 'Default' ? ' · '.$row->variant : '') : null;
@@ -54,7 +59,8 @@ class StockIssueService
             if ($decision !== 'dismiss') {
                 $this->products->setAvailability([$report->variant_id], $decision, $by->id, $expectedDate, __('From packer report'));
             }
-            DB::table('stock_issue_reports')->where('id', $report->id)->update([
+            // Every open ask about this item is answered by the one decision (two packers may have told it).
+            DB::table('stock_issue_reports')->where('variant_id', $report->variant_id)->where('status', 'open')->update([
                 'status' => ['out_of_stock' => 'marked_out_of_stock', 'backorder' => 'marked_pre_order', 'dismiss' => 'dismissed'][$decision],
                 'resolved_by' => $by->id, 'resolved_at' => now(),
             ]);

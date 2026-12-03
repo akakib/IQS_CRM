@@ -89,7 +89,7 @@
                         <template x-for="(it, i) in items" :key="it.variant_id">
                             <div class="grid grid-cols-12 items-end gap-2 rounded-lg border border-gray-100 p-2 text-sm">
                                 <input type="hidden" :name="`items[${i}][variant_id]`" :value="it.variant_id">
-                                <div class="col-span-12 flex items-center gap-2 self-center md:col-span-5"><x-product-thumb x-src="it.image" /><div class="min-w-0"><p class="font-medium text-gray-800" x-text="it.label"></p><p class="text-xs text-gray-400" x-text="it.sub + ' · ' + money(it.price)"></p></div></div>
+                                <div class="col-span-12 flex items-center gap-2 self-center md:col-span-5"><x-product-thumb x-src="it.image" /><div class="min-w-0"><p class="font-medium text-gray-800" x-text="IqsCustom.name(it)"></p><p class="text-xs text-gray-400" x-text="it.custom ? IqsCustom.sub(it) : it.sub + ' · ' + money(it.price)"></p></div></div>
                                 <label x-show="!it.custom" class="col-span-4 text-xs text-gray-500 md:col-span-2"><span x-text="({ g: @js(__('Grams')), kg: @js(__('KG')), ml: @js(__('ML')), l: @js(__('Litres')), packet: @js(__('Packets')), box: @js(__('Boxes')) })[it.unit] || @js(__('Qty'))"></span>
                                     <input type="number" step="any" min="0.001" :name="`items[${i}][qty]`" x-model.number="it.qty" @input="recharge()" class="{{ $input }} mt-0.5 px-2 py-1"></label>
                                 <label x-show="!it.custom" class="col-span-4 text-xs text-gray-500 md:col-span-2">{{ __('Discount') }}

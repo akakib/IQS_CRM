@@ -250,8 +250,18 @@ class PackagingTest extends TestCase
 
         // Hold with a reason, no scan needed: on hold, out of Ongoing and To pack, the moderator and managers told.
         $reason = DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', 'item_not_found')->value('id');
-        $this->post(route('packaging.hold', $a->id), ['reason_id' => $reason, 'note' => 'Dates not on the shelf'])->assertSessionHasNoErrors();
+        // Item not found asks which item (owner 2026-12-03): without one it is refused in words, the popup comes back.
+        $this->post(route('packaging.hold', $a->id), ['reason_id' => $reason, 'note' => 'Dates not on the shelf', '_hold_no' => $a->order_no, '_hold_url' => route('packaging.hold', $a->id), '_hold_items' => '[]'])
+            ->assertSessionHasErrors('variant_ids');
+        $this->assertSame('ready_for_packaging', $this->key($a));
+        $this->followingRedirects()->post(route('packaging.hold', $a->id), ['reason_id' => $reason, '_hold_no' => $a->order_no, '_hold_url' => route('packaging.hold', $a->id), '_hold_items' => '[]'])
+            ->assertSee('Not saved. Please fix:')->assertSee('Tick the item that is missing.');
+        $this->post(route('packaging.hold', $a->id), ['reason_id' => $reason, 'variant_ids' => [$this->nuts->id]])->assertSessionHasErrors('variant_ids.0'); // not in this order
+        $this->post(route('packaging.hold', $a->id), ['reason_id' => $reason, 'note' => 'Dates not on the shelf', 'variant_ids' => [$this->dates->id]])->assertSessionHasNoErrors();
         $this->assertSame('hold', $this->key($a));
+        $this->assertDatabaseHas('stock_issue_reports', ['order_id' => $a->id, 'variant_id' => $this->dates->id, 'status' => 'open']);
+        $this->assertDatabaseHas('app_notifications', ['title' => 'Item not found: '.$this->dates->product->name.($this->dates->name !== 'Default' ? ' · '.$this->dates->name : '')]);
+        $this->get('/packaging?show=hold')->assertSee('Missing')->assertSee('Waiting for manager');
         $this->get('/packaging?show=ongoing')->assertSee('Nothing in hand.');
         $this->get('/packaging?show=all')->assertDontSee($a->order_no.'</span>', false);
         $this->assertDatabaseHas('app_notifications', ['title' => $a->order_no.' held by packer Packer']);
@@ -542,10 +552,39 @@ class PackagingTest extends TestCase
         $this->assertStringNotContainsString('Karim', $msg['text']);
     }
 
+    public function test_a_missing_item_goes_out_of_stock_on_the_website_only_after_a_manager_says_yes(): void
+    {
+        \Illuminate\Support\Facades\Artisan::call('notifications:sync');
+        DB::table('channel_product_links')->insert(['variant_id' => $this->dates->id, 'channel' => 'woocommerce', 'external_product_id' => '77', 'created_at' => now(), 'updated_at' => now()]);
+        $a = $this->booked('01811111112', [['variant_id' => $this->dates->id, 'qty' => 2], ['variant_id' => $this->nuts->id, 'qty' => 1]]);
+        $b = $this->booked('01811111113', [['variant_id' => $this->dates->id, 'qty' => 1]]);
+        $this->actingAs($this->packer)->post(route('packaging.next-batch'));
+        $reason = DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', 'item_not_found')->value('id');
+
+        // The packer sees the price beside each size, and in Hold ticks which item is missing.
+        $this->get('/packaging?show=ongoing')->assertSee('Which item is missing?')->assertSee(' each)');
+        $this->post(route('packaging.hold', $a->id), ['reason_id' => $reason, 'variant_ids' => [$this->dates->id]])->assertSessionHasNoErrors();
+        $this->post(route('packaging.hold', $b->id), ['reason_id' => $reason, 'variant_ids' => [$this->dates->id]])->assertSessionHasNoErrors();
+        // Nothing on the website yet: the item is still in stock, nothing sent.
+        $this->assertSame('in_stock', $this->dates->fresh()->availability_status);
+        $this->assertDatabaseMissing('channel_sync_jobs', ['variant_id' => $this->dates->id]);
+        // The managers are asked once for the item, one card naming both orders.
+        $this->assertSame(1, DB::table('app_notifications')->where('title', 'like', 'Item not found:%')->distinct()->count('subject_id'));
+        $this->actingAs($this->desk)->get(route('packaging.issues'))->assertOk()->assertSee($a->order_no.', '.$b->order_no);
+
+        // The manager says Out of stock: both asks answered, the item out of stock, the website told.
+        $id = DB::table('stock_issue_reports')->where('order_id', $a->id)->value('id');
+        $this->post(route('packaging.issues.resolve', $id), ['decision' => 'out_of_stock'])->assertSessionHasNoErrors();
+        $this->assertSame(0, DB::table('stock_issue_reports')->where('status', 'open')->count());
+        $this->assertSame('out_of_stock', $this->dates->fresh()->availability_status);
+        $this->assertDatabaseHas('channel_sync_jobs', ['variant_id' => $this->dates->id, 'channel' => 'woocommerce', 'status' => 'queued']);
+        $this->actingAs($this->packer)->get('/packaging?show=hold')->assertSee('Out of stock')->assertDontSee('Waiting for manager');
+    }
+
     public function test_a_packer_holds_only_the_order_in_their_hands(): void
     {
         $order = $this->booked('01712345641', [['variant_id' => $this->dates->id, 'qty' => 1]]);
-        $reason = DB::table('status_reasons')->where('reason_type', 'hold')->value('id');
+        $reason = DB::table('status_reasons')->where('reason_type', 'hold')->whereNotIn('system_key', ['item_not_found', 'stock_out'])->value('id');
         // Another packer is on it: not theirs to hold (one nobody took, any packer may hold: the packer page needs no scan).
         $other = User::factory()->create();
         $other->roles()->attach(DB::table('roles')->where('system_key', 'packaging')->value('id'));

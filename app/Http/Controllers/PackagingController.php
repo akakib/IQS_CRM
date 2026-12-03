@@ -159,6 +159,9 @@ class PackagingController extends Controller
             ->orderBy('o.created_at')->orderBy('o.id')->limit(100)
             ->get(['o.id', 'o.order_no', 'o.ship_district', 'o.hold_note', 'o.hold_expected_date', 'o.updated_at', 'r.label_en as reason', 'm.name as moderator',
                 DB::raw('(SELECT barcode FROM shipment_labels l WHERE l.order_id = o.id AND l.voided_at IS NULL ORDER BY l.id DESC LIMIT 1) as label')]);
+        // On hold: the items the packer said are missing (owner 2026-12-03), and whether a manager has decided yet.
+        $missingOf = $held->isEmpty() ? collect() : DB::table('stock_issue_reports as r')->join('product_variants as v', 'v.id', '=', 'r.variant_id')->join('products as p', 'p.id', '=', 'v.product_id')
+            ->whereIn('r.order_id', $held->pluck('id'))->orderBy('r.id')->get(['r.order_id', 'r.status', 'p.name as product', 'v.name as variant'])->groupBy('order_id');
         $queue = DB::table('orders as o')
             ->leftJoin('users as m', 'm.id', '=', 'o.moderator_id')->leftJoin('users as p', 'p.id', '=', 'o.packer_id')
             ->whereRaw($inQueue)->when(in_array($filter, ['today', 'packed'], true), fn ($q) => $q->whereRaw('0 = 1'))
@@ -191,13 +194,16 @@ class PackagingController extends Controller
                 'changed' => $ids->isEmpty() ? collect() : DB::table('order_notes')->whereIn('order_id', $ids)->where('note_type', 'amendment')
                     ->orderBy('id')->pluck('body', 'order_id'),
                 'items' => $ids->isEmpty() ? collect() : DB::table('order_items as i')->leftJoin('product_variants as v', 'v.id', '=', 'i.variant_id')->leftJoin('products as pr', 'pr.id', '=', 'v.product_id')
-                    ->whereIn('i.order_id', $ids)->orderBy('i.id')->get(['i.order_id', 'i.name_snapshot', 'i.qty', 'i.unit', 'i.custom_qty', 'i.custom_unit', 'v.size_qty', 'v.size_unit', 'v.name as variant_name', 'pr.image_url'])->groupBy('order_id'),
+                    ->whereIn('i.order_id', $ids)->orderBy('i.id')->get(['i.order_id', 'i.variant_id', 'i.name_snapshot', 'i.qty', 'i.unit', 'i.unit_price', 'i.line_total', 'i.custom_qty', 'i.custom_unit', 'v.size_qty', 'v.size_unit', 'v.name as variant_name', 'pr.image_url'])->groupBy('order_id'),
                 'labels' => $ids->isEmpty() ? collect() : DB::table('shipment_labels')->whereIn('order_id', $ids)->whereNull('voided_at')->orderBy('id')->get(['order_id', 'barcode', 'printed_at', 'order_version'])->keyBy('order_id'),
                 'versions' => $ids->isEmpty() ? collect() : DB::table('orders')->whereIn('id', $ids)->get(['id', 'label_version', 'current_version', 'cod_amount'])->keyBy('id'),
                 // A packer's reasons only (not the moderator's: advance, a date, the customer waits).
                 'cns' => $ids->isEmpty() ? collect() : DB::table('orders as o')->join('shipments as s', 's.id', '=', 'o.active_shipment_id')->whereIn('o.id', $ids)->pluck('s.consignment_id', 'o.id'),
                 'holdReasons' => DB::table('status_reasons')->where('reason_type', 'hold')->where('is_active', true)
                     ->whereIn('system_key', ['item_not_found', 'item_damaged', 'stock_out'])->orderBy('sort_order')->pluck('label_en', 'id')->all() ?: StatusReason::options('hold'),
+                // The reasons that ask which item is missing (owner 2026-12-03): each item picked goes to the managers to approve as out of stock.
+                'missingReasons' => DB::table('status_reasons')->where('reason_type', 'hold')->whereIn('system_key', ['item_not_found', 'stock_out'])->pluck('id')->map(fn ($id) => (int) $id)->all(),
+                'missingOf' => $missingOf,
             ]);
         }
 
@@ -215,6 +221,7 @@ class PackagingController extends Controller
             'sheet' => $filter === 'today' ? $this->todaySheet() : null,
             'canUndo' => $this->canUndo($user),
             'heldInShop' => $held,
+            'missingOf' => $missingOf,
             'myDay' => [
                 'packed' => $mine->count(),
                 'avg' => $mine->count() ? (int) round($mine->avg(fn ($o) => $o->packaging_started_at ? max(0, strtotime($o->packed_at) - strtotime($o->packaging_started_at)) : 0) / 60) : null,
@@ -346,10 +353,20 @@ class PackagingController extends Controller
         $data = $request->validate([
             'reason_id' => ['required', Rule::exists('status_reasons', 'id')->where('reason_type', 'hold')],
             'note' => ['nullable', 'string', 'max:255'],
-        ]);
-        $scans->hold($order, (int) $data['reason_id'], $data['note'] ?? null, $request->user());
+            // Item missing / stock out: which item (owner 2026-12-03), at least one, from this order.
+            'variant_ids' => [Rule::requiredIf(fn () => DB::table('status_reasons')->where('id', $request->input('reason_id'))->whereIn('system_key', ['item_not_found', 'stock_out'])->exists()), 'array', 'max:50'],
+            'variant_ids.*' => ['integer', Rule::in($order->items()->pluck('variant_id')->filter()->all())],
+        ], ['variant_ids.required' => __('Tick the item that is missing.'), 'variant_ids.*.in' => __('That item is not in this order.')]);
+        DB::transaction(function () use ($order, $data, $request, $scans) {
+            $scans->hold($order, (int) $data['reason_id'], $data['note'] ?? null, $request->user());
+            foreach (array_unique(array_map('intval', $data['variant_ids'] ?? [])) as $variantId) {
+                app(StockIssueService::class)->report($variantId, $order->id, null, $request->user(), $data['note'] ?? null);
+            }
+        });
 
-        return back()->with('success', __(':no is on hold. The moderator and admin were told.', ['no' => $order->order_no]));
+        return back()->with('success', ($data['variant_ids'] ?? [])
+            ? __(':no is on hold. The managers were asked to mark the missing item out of stock.', ['no' => $order->order_no])
+            : __(':no is on hold. The moderator and admin were told.', ['no' => $order->order_no]));
     }
 
     /** Print every label in the queue that has not been printed yet. */
@@ -733,7 +750,16 @@ class PackagingController extends Controller
                 ->join('products as p', 'p.id', '=', 'v.product_id')->leftJoin('users as u', 'u.id', '=', 'r.reported_by')
                 ->leftJoin('orders as o', 'o.id', '=', 'r.order_id')
                 ->where('r.status', 'open')->orderBy('r.id')
-                ->get(['r.*', 'p.name as product', 'p.image_url', 'v.name as variant', 'v.sku', 'v.shelf_code', 'u.name as reporter', 'o.order_no']),
+                ->get(['r.*', 'p.name as product', 'p.image_url', 'v.name as variant', 'v.sku', 'v.shelf_code', 'u.name as reporter', 'o.order_no'])
+                // One card per item: every order it was missing from is named on it (one decision answers them all).
+                ->groupBy('variant_id')->map(function ($rows) {
+                    $first = clone $rows->first();
+                    $first->order_no = $rows->pluck('order_no')->filter()->unique()->join(', ') ?: null;
+                    $first->reporter = $rows->pluck('reporter')->filter()->unique()->join(', ') ?: null;
+                    $first->note = $rows->pluck('note')->filter()->unique()->join(' · ') ?: null;
+
+                    return $first;
+                })->values(),
         ]);
     }
 

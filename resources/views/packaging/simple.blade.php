@@ -15,12 +15,23 @@
 
         return trim(($s ? $s.' ' : '').\App\Support\Units::qty($i->qty, $i->unit));
     };
+    // Beside the size (owner 2026-12-03): the price, so the packer can tell two sizes of one item apart. More than one
+    // piece: the line and one piece.
+    $taka = fn ($n) => '৳'.number_format((float) $n, fmod((float) $n, 1) == 0 ? 0 : 2);
+    $price = function ($i) use ($taka) {
+        $each = ! ($i->custom_unit ?? null) && ! \App\Support\Units::measured($i->unit) && (float) $i->qty > 1;
+
+        return $taka($i->line_total).($each ? ' ('.__(':p each', ['p' => $taka($i->unit_price)]).')' : '');
+    };
     $day = fn ($d) => route('packaging.index', ['show' => 'packed', 'from' => $d, 'to' => $d]);
+    // Hold, reopened after a refused save with what was picked (never fails silently).
+    $holdOld = $errors->any() && old('_hold_no') ? ['no' => old('_hold_no'), 'url' => old('_hold_url'), 'items' => json_decode((string) old('_hold_items'), true) ?: [],
+        'reason' => old('reason_id'), 'picked' => array_map('intval', (array) old('variant_ids', [])), 'note' => old('note')] : null;
 @endphp
 
 <x-layouts.app :heading="__('Packaging')">
 <div class="mx-auto max-w-2xl lg:max-w-none"><x-packaging-tabs active="packaging" /></div>
-<div class="mx-auto max-w-2xl lg:max-w-none" x-data="{ pop: null, hold: null,
+<div class="mx-auto max-w-2xl lg:max-w-none" x-data="{ pop: null, hold: @js($holdOld), missing: @js($missingReasons ?? []),
         // Done = scan the label on the box first: only this order's label lets the yes through (the server checks it again).
         check(c) {
             const code = String(c || '').trim().toUpperCase(), ok = !!this.pop && code === this.pop.label;
@@ -133,7 +144,7 @@
                             {{-- Who prepared the order (left) and when it was placed (right), owner 2026-11-29. --}}
                             <p class="flex justify-between gap-2 text-xs text-gray-500"><span>@if ($o->moderator ?? null){{ __('Prepared by') }} {{ $o->moderator }}@endif</span><span>{{ __('Placed') }} {{ \Illuminate\Support\Carbon::parse($o->created_at)->format('d M, g:i A') }}</span></p>
                             @foreach ($its as $i)
-                                <div class="flex items-center gap-3 rounded-xl border border-gray-200 px-2 py-1.5 text-sm text-gray-800"><x-product-thumb :src="$i->image_url" /><span class="min-w-0 flex-1">{{ $i->name_snapshot }}<b class="block text-base text-gray-900">{{ $pack($i) }}</b></span></div>
+                                <div class="flex items-center gap-3 rounded-xl border border-gray-200 px-2 py-1.5 text-sm text-gray-800"><x-product-thumb :src="$i->image_url" /><span class="min-w-0 flex-1">{{ $i->name_snapshot }}<span class="block"><b class="text-base text-gray-900">{{ $pack($i) }}</b> <span class="font-medium text-gray-600">· {{ $price($i) }}</span></span></span></div>
                             @endforeach
                         </div>
                     </div>
@@ -162,7 +173,8 @@
                     // Edited after its label was printed, not packed yet; or the label printed is an old one (made before an edit,
                     // owner 2026-12-02): either way the card is red and says so, instead of Done just turning into Print label.
                     $stale = ! $repack && ((bool) ($o->is_stale ?? false) || ($label && $label->printed_at && ! $printed));
-                    $popItems = $its->map(fn ($i) => ['name' => $i->name_snapshot, 'pack' => $pack($i), 'image' => $i->image_url])->values();
+                    $popItems = $its->map(fn ($i) => ['name' => $i->name_snapshot, 'pack' => $pack($i), 'price' => $price($i), 'image' => $i->image_url])->values();
+                    $holdItems = $its->filter(fn ($i) => $i->variant_id)->unique('variant_id')->map(fn ($i) => ['id' => (int) $i->variant_id, 'name' => $i->name_snapshot, 'pack' => $pack($i), 'image' => $i->image_url])->values();
                 @endphp
                 <div @class(['rounded-2xl border bg-white p-4', 'border-red-400 bg-red-50' => $repack || $stale, 'border-gray-200' => ! $repack && ! $stale])>
                     <div class="flex items-start justify-between gap-3">
@@ -181,7 +193,7 @@
                     </div>
                     <div class="mt-3 flex flex-wrap gap-2">
                         @foreach ($its as $i)
-                            <span class="flex w-full items-center gap-2 rounded-xl border border-gray-200 bg-white py-1 pl-1 pr-3 text-sm text-gray-800"><x-product-thumb :src="$i->image_url" /><span class="min-w-0 flex-1">{{ $i->name_snapshot }}<b class="block text-base text-gray-900">{{ $pack($i) }}</b></span></span>
+                            <span class="flex w-full items-center gap-2 rounded-xl border border-gray-200 bg-white py-1 pl-1 pr-3 text-sm text-gray-800"><x-product-thumb :src="$i->image_url" /><span class="min-w-0 flex-1">{{ $i->name_snapshot }}<span class="block"><b class="text-base text-gray-900">{{ $pack($i) }}</b> <span class="font-medium text-gray-600">· {{ $price($i) }}</span></span></span></span>
                         @endforeach
                     </div>
                     <div class="mt-3">
@@ -199,7 +211,7 @@
                         @endif
                         @if ($filter === 'ongoing')
                             {{-- A problem (item missing, damaged): Hold with a reason. It leaves the packer's lists; the moderator and managers are told and send it back. --}}
-                            <button type="button" @click="hold = { no: @js($o->order_no), url: @js(route('packaging.hold', $o->id)) }" class="mt-2 h-10 w-full rounded-xl border border-amber-400 bg-white text-sm font-semibold text-amber-800 lg:mt-0 lg:h-12 lg:w-48 lg:shrink-0">{{ __('Hold') }}</button>
+                            <button type="button" @click="hold = { no: @js($o->order_no), url: @js(route('packaging.hold', $o->id)), items: @js($holdItems), reason: null, picked: [], note: '' }" class="mt-2 h-10 w-full rounded-xl border border-amber-400 bg-white text-sm font-semibold text-amber-800 lg:mt-0 lg:h-12 lg:w-48 lg:shrink-0">{{ __('Hold') }}</button>
                         @endif
                         </div>
                     </div>
@@ -214,24 +226,46 @@
     {{-- Hold: why (one tap), a note if needed. --}}
     <div x-show="hold" x-cloak class="fixed inset-0 z-[70] flex items-end justify-center bg-black/40 sm:items-center sm:p-4">
         <div class="absolute inset-0" @click="hold = null"></div>
-        <form method="POST" :action="hold?.url" class="relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-2xl bg-white p-5 shadow-xl sm:rounded-2xl" x-data="{ reason: null }">
+        <template x-if="hold">
+        <form method="POST" :action="hold.url" class="relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-2xl bg-white p-5 shadow-xl sm:rounded-2xl">
             @csrf
-            <p class="font-mono text-2xl font-bold text-gray-900" x-text="hold?.no"></p>
+            <input type="hidden" name="_hold_no" :value="hold.no"><input type="hidden" name="_hold_url" :value="hold.url"><input type="hidden" name="_hold_items" :value="JSON.stringify(hold.items || [])">
+            <p class="font-mono text-2xl font-bold text-gray-900" x-text="hold.no"></p>
+            @if ($errors->any())
+                <div class="mt-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"><p class="font-semibold">{{ __('Not saved. Please fix:') }}</p><ul class="mt-0.5 list-disc pl-4">@foreach ($errors->all() as $e)<li>{{ $e }}</li>@endforeach</ul></div>
+            @endif
             <p class="mt-1 text-sm text-gray-600">{{ __('Why can it not be packed?') }}</p>
             <div class="mt-3 grid gap-2">
                 @foreach ($holdReasons as $id => $label)
-                    <label class="flex cursor-pointer items-center gap-3 rounded-xl border px-4 py-3 text-base" :class="reason == {{ $id }} ? 'border-amber-500 bg-amber-50 font-semibold text-amber-900' : 'border-gray-200 text-gray-800'">
-                        <input type="radio" name="reason_id" value="{{ $id }}" x-model="reason" class="h-5 w-5 text-amber-600" required> {{ __($label) }}
+                    <label class="flex cursor-pointer items-center gap-3 rounded-xl border px-4 py-3 text-base" :class="hold.reason == {{ $id }} ? 'border-amber-500 bg-amber-50 font-semibold text-amber-900' : 'border-gray-200 text-gray-800'">
+                        <input type="radio" name="reason_id" value="{{ $id }}" x-model="hold.reason" class="h-5 w-5 text-amber-600" required> {{ __($label) }}
                     </label>
                 @endforeach
             </div>
-            <input name="note" maxlength="255" placeholder="{{ __('Note (optional)') }}" class="mt-3 h-11 w-full rounded-xl border border-gray-300 px-3 text-sm focus:border-primary focus:outline-none">
+            {{-- Item missing / stock out: which one (owner 2026-12-03). The managers are asked to mark it out of stock; once they
+                 say yes, the website shows it out of stock too. --}}
+            <div x-show="missing.includes(Number(hold.reason))" class="mt-3">
+                <p class="text-sm font-semibold text-gray-800">{{ __('Which item is missing?') }}</p>
+                <div class="mt-2 grid gap-2">
+                    <template x-for="i in hold.items" :key="i.id">
+                        <label class="flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2 text-sm" :class="hold.picked.includes(i.id) ? 'border-red-400 bg-red-50 text-red-900' : 'border-gray-200 text-gray-800'">
+                            <input type="checkbox" name="variant_ids[]" :value="i.id" x-model.number="hold.picked" :disabled="!missing.includes(Number(hold.reason))" class="h-5 w-5 shrink-0 rounded border-gray-300 text-red-600">
+                            <x-product-thumb x-src="i.image" />
+                            <span class="min-w-0 flex-1"><span x-text="i.name"></span><b class="block text-gray-900" x-text="i.pack"></b></span>
+                        </label>
+                    </template>
+                </div>
+                <p class="mt-2 text-xs text-gray-500">{{ __('A manager is asked to mark it out of stock. After their yes it shows out of stock on the website too.') }}</p>
+            </div>
+            <input name="note" maxlength="255" x-model="hold.note" placeholder="{{ __('Note (optional)') }}" class="mt-3 h-11 w-full rounded-xl border border-gray-300 px-3 text-sm focus:border-primary focus:outline-none">
             <p class="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900">{{ __('Set the box aside with its label. Do not send it.') }}</p>
+            <p x-show="missing.includes(Number(hold.reason)) && !hold.picked.length" class="mt-2 text-sm font-medium text-red-600">{{ __('Tick the item that is missing.') }}</p>
             <div class="mt-4 grid grid-cols-2 gap-2">
                 <button type="button" @click="hold = null" class="h-12 rounded-xl border border-gray-300 text-base text-gray-700">{{ __('Cancel') }}</button>
-                <button :disabled="!reason" class="lockable h-12 rounded-xl bg-amber-600 text-base font-semibold text-white disabled:opacity-50">{{ __('Put on hold') }}</button>
+                <button :disabled="!hold.reason || (missing.includes(Number(hold.reason)) && !hold.picked.length)" class="lockable h-12 rounded-xl bg-amber-600 text-base font-semibold text-white disabled:opacity-50">{{ __('Put on hold') }}</button>
             </div>
         </form>
+        </template>
     </div>
 
     {{-- Done: the items to see and the label to match, one yes. --}}
@@ -258,7 +292,7 @@
                         <template x-for="(i, n) in pop.items" :key="n">
                             <div class="flex items-center gap-3 px-3 py-2 text-base">
                                 <x-product-thumb x-src="i.image" size="lg" />
-                                <span class="min-w-0 flex-1 text-gray-800"><span x-text="i.name"></span><b class="block text-lg text-gray-900" x-text="i.pack"></b></span>
+                                <span class="min-w-0 flex-1 text-gray-800"><span x-text="i.name"></span><span class="block"><b class="text-lg text-gray-900" x-text="i.pack"></b> <span class="font-medium text-gray-600" x-text="'· ' + i.price"></span></span></span>
                             </div>
                         </template>
                     </div>

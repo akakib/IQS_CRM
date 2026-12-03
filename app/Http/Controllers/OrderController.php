@@ -458,7 +458,7 @@ class OrderController extends Controller
     {
         $this->authorizeWork($order, $request->user());
         abort_if(OrderStatus::map()[$order->status_id]['edit_policy'] === 'locked', 403, __('This order can no longer be edited.'));
-        $order->load('items.variant:id,unit,weight_g');
+        $order->load('items.variant:id,product_id,name,unit,weight_g', 'items.variant.product:id,name');
 
         return view('orders.edit', [
             'order' => $order,
@@ -500,7 +500,9 @@ class OrderController extends Controller
         // A custom line shows the item as listed (its name without the custom amount, today's listed price), so the
         // amount and price boxes under it are the one place that says what was sold.
         $line = fn ($i) => [
-            'variant_id' => $i->variant_id, 'label' => $i->custom_unit ? preg_replace('/ · [^·]+ \(custom\)$/u', '', $i->name_snapshot) : $i->name_snapshot,
+            'variant_id' => $i->variant_id, 'label' => ! $i->custom_unit ? $i->name_snapshot : ($i->variant?->product
+                ? $i->variant->product->name.($i->variant->name !== 'Default' ? ' · '.$i->variant->name : '') // the listed size, left out of a custom line's name
+                : preg_replace('/ · [^·]+ \(custom\)$/u', '', $i->name_snapshot)),
             'image' => $images[$i->variant_id] ?? null, 'sub' => $i->sku_snapshot, 'price' => $i->custom_unit ? (float) ($custom((int) $i->variant_id)['list'] ?? $i->unit_price) : (float) $i->unit_price,
             'unit' => $i->unit, 'weight_g' => (int) ($i->variant?->weight_g ?? 0), 'qty' => (float) $i->qty, 'line_discount' => $i->custom_unit ? 0.0 : (float) $i->line_discount,
             'custom' => (bool) $i->custom_unit, 'custom_qty' => $i->custom_unit ? (float) $i->custom_qty : '', 'custom_unit' => $i->custom_unit, 'custom_price' => $i->custom_unit ? (float) $i->line_total : '',

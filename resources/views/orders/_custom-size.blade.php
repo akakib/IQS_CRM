@@ -51,6 +51,23 @@ window.IqsCustom = {
     low(it) { const l = this.listed(it); return l !== null && it.custom_price !== '' && it.custom_price !== null && it.custom_price !== undefined && Number(it.custom_price) < l - 0.5; },
     hint(it) { const l = this.listed(it); return l === null ? '' : @js(__('At the listed price this amount is')) + ' ৳' + l.toLocaleString('en-IN', { maximumFractionDigits: 2 }); },
     price(it) { return Number(it.custom_price) || 0; },
+    // The line's name as it will be saved (OrderService::customItem): the custom amount takes the place of a variant that
+    // is only a size, so "Dates · 1kg" with 250 g typed reads "Dates · 250 g (custom)" while typing.
+    sizeRe: /\d+(?:[.,]\d+)?\s*(?:kgs?|kilo|gms?|grams?|g|ml|ltrs?|litres?|liters?|l|কেজি|গ্রাম|মিলি|লিটার)(?![a-z])/iu,
+    name(it) {
+        const amount = Number(it.custom_qty) || 0, label = String(it.label || '');
+        if (!it.custom || !(amount > 0) || !it.custom_unit) return label;
+        const parts = label.split(' · ');
+        if (parts.length > 1 && this.sizeRe.test(parts[parts.length - 1])) parts.pop();
+        const u = this.units.find(x => x.key === it.custom_unit);
+        return parts.join(' · ') + ' · ' + (Math.round(amount * 1000) / 1000) + ' ' + (u ? u.label : it.custom_unit) + ' (' + @js(__('custom')) + ')';
+    },
+    // Under the name: the SKU and the price this line is sold at (the typed price once there is one).
+    sub(it) {
+        const sku = String(it.sub || '').split(' · ')[0];
+        const p = it.custom_price === '' || it.custom_price === null || it.custom_price === undefined ? null : Number(it.custom_price);
+        return p === null ? sku : sku + ' · ৳' + p.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+    },
     // Weight for the delivery charge, in grams.
     weight(it) { const q = this.qty(it); if (q === null) return 0; return this.per[it.unit] ? q * this.per[it.unit] : (Number(it.weight_g) || 0) * q; },
     // Ticked for the first time: a unit that fits the item, and what the product already knows about its packs.

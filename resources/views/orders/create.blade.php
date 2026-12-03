@@ -290,8 +290,8 @@
                                 <div class="col-span-12 flex items-center gap-2 self-center md:col-span-5">
                                     <x-product-thumb x-src="it.image" />
                                     <div class="min-w-0">
-                                    <p class="font-medium text-gray-800" x-text="it.label"></p>
-                                    <p class="text-xs" :class="it.preorder ? 'text-amber-700' : 'text-gray-400'" x-text="it.preorder ? @js(__('Pre-order: order will wait on Hold')) : it.sub"></p>
+                                    <p class="font-medium text-gray-800" x-text="IqsCustom.name(it)"></p>
+                                    <p class="text-xs" :class="it.preorder ? 'text-amber-700' : 'text-gray-400'" x-text="it.preorder ? @js(__('Pre-order: order will wait on Hold')) : (it.custom ? IqsCustom.sub(it) : it.sub)"></p>
                                     </div>
                                 </div>
                                 <label x-show="!it.custom" class="col-span-4 text-xs text-gray-500 md:col-span-2"><span x-text="({ g: @js(__('Grams')), kg: @js(__('KG')), ml: @js(__('ML')), l: @js(__('Litres')), packet: @js(__('Packets')), box: @js(__('Boxes')) })[it.unit] || @js(__('Qty'))"></span>

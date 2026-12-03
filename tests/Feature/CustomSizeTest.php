@@ -117,6 +117,28 @@ class CustomSizeTest extends TestCase
         $l = $this->line($o, $this->dates);
         $this->assertSame([12.0, 2000.0, 'pcs', 3.0, 'kg', $this->agent->id], [(float) $l->qty, (float) $l->line_total, $l->unit, (float) $l->custom_qty, $l->custom_unit, (int) $l->custom_by]);
         $this->assertSame('Dates 250g · 3 kg (custom)', $l->name_snapshot);
+        $this->assertEqualsWithDelta(2000.0, round((float) $l->qty * (float) $l->unit_price - (float) $l->line_discount, 2), 0.001);
+    }
+
+    public function test_a_size_variant_gives_its_place_in_the_name_to_the_custom_amount(): void
+    {
+        // A variant that is only a size (owner 2026-12-03, "Jordan Special Dates · 1kg · 250 g"): the custom amount takes its
+        // place. A variant that is not a size stays. The edit form still shows the item as listed (with its size).
+        DB::table('product_variants')->where('id', $this->dates->id)->update(['name' => '1kg']);
+        $this->store([['variant_id' => $this->dates->id, 'qty' => 1, 'custom' => 1, 'custom_qty' => 250, 'custom_unit' => 'g', 'custom_price' => 300]])->assertSessionHasNoErrors();
+        $sized = $this->last();
+        $this->assertSame('Dates 250g · 250 g (custom)', $this->line($sized, $this->dates)->name_snapshot);
+        $this->actingAs($this->agent)->get(route('orders.edit', $sized))->assertOk()->assertSee('1kg', false); // only the listed item's label carries it
+        DB::table('product_variants')->where('id', $this->dates->id)->update(['name' => 'Ajwa']);
+        $this->store([['variant_id' => $this->dates->id, 'qty' => 1, 'custom' => 1, 'custom_qty' => 250, 'custom_unit' => 'g', 'custom_price' => 300]])->assertSessionHasNoErrors();
+        $this->assertSame('Dates 250g · Ajwa · 250 g (custom)', $this->line($this->last(), $this->dates)->name_snapshot);
+    }
+
+    public function test_a_custom_line_adds_up_reports_and_stock(): void
+    {
+        $this->store([['variant_id' => $this->dates->id, 'qty' => 1, 'custom' => 1, 'custom_qty' => 3, 'custom_unit' => 'kg', 'custom_price' => 2000]])->assertSessionHasNoErrors()->assertRedirect();
+        $o = $this->last();
+        $l = $this->line($o, $this->dates);
         $this->assertEqualsWithDelta(2000.0, round((float) $l->qty * (float) $l->unit_price - (float) $l->line_discount, 2), 0.001); // the line adds up to the paisa
         $this->assertSame(12 * 260, (int) $l->weight_g);                           // 12 packs of 260 g for the delivery charge
         $this->assertSame(2000.0, (float) $o->subtotal - (float) $o->discount_total);

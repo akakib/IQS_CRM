@@ -646,10 +646,13 @@ class OrderService
         // The price is of the whole line. A price per item cannot always say it to the paisa (1000 / 3), so it is
         // rounded up and the few paisa over are taken off as the line's discount: the line total is what was typed.
         $price = ceil(round($total / $qty, 6) * 100) / 100;
+        // The listed size is not what is sold (owner 2026-12-03: "1kg · 250 g" read as both): a variant that is only a size
+        // ("1kg", "500 gm") is left out of the name, the custom amount takes its place. A variant that is not a size stays.
+        $variant = $v->name !== 'Default' && ! \App\Support\Units::sizeFromName($v->name) ? ' · '.$v->name : '';
 
         return [
             'variant_id' => $v->id,
-            'name_snapshot' => mb_substr($v->product->name.($v->name !== 'Default' ? ' · '.$v->name : ''), 0, 200).' · '.\App\Support\Units::customLabel($amount, $unit).' ('.__('custom').')',
+            'name_snapshot' => mb_substr($v->product->name.$variant, 0, 200).' · '.\App\Support\Units::customLabel($amount, $unit).' ('.__('custom').')',
             'sku_snapshot' => $v->sku,
             'unit' => $v->unit,
             'qty' => $qty,

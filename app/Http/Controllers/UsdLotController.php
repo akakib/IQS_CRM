@@ -17,6 +17,9 @@ class UsdLotController extends Controller
 
     private const MOBILE_KINDS = ['bkash', 'nagad', 'rocket', 'upay'];
 
+    /** The one purpose type the ad cost depends on: its names are the ad accounts. It cannot be renamed or removed. */
+    public const AD_TYPE = 'Ad account';
+
     public function __construct(private AdCostService $costs, private ActivityLogger $logger) {}
 
     /** "bKash · 01712345678", "Bank · City Bank · 1234567890 · Karim". */
@@ -29,9 +32,17 @@ class UsdLotController extends Controller
     {
         $perPage = in_array((int) $request->query('per_page'), [25, 50, 100], true) ? (int) $request->query('per_page') : 25;
         $vendor = $request->integer('vendor') ?: null;
+        $purpose = $request->integer('purpose') ?: null;
+        $this->adoptAdAccounts();
+        $purposes = DB::table('dollar_purposes as p')->leftJoin('ad_accounts as a', 'a.id', '=', 'p.ad_account_id')
+            ->orderByRaw('p.type = ? desc', [self::AD_TYPE])->orderBy('p.type')->orderBy('p.id')->get(['p.*', 'a.platform']);
+        $month = today()->startOfMonth()->toDateString();
+        $sums = DB::table('usd_lots')->groupBy('purpose_id')->selectRaw('purpose_id, COUNT(*) as n, SUM(usd) as usd, SUM(usd_remaining) as usd_left, SUM(bdt_total) as bdt,
+            SUM(CASE WHEN purchased_on >= ? THEN usd ELSE 0 END) as usd_month, SUM(CASE WHEN purchased_on >= ? THEN bdt_total ELSE 0 END) as bdt_month', [$month, $month])->get()->keyBy(fn ($r) => (int) $r->purpose_id);
 
         $lots = DB::table('usd_lots as l')->join('ad_vendors as v', 'v.id', '=', 'l.vendor_id')
             ->when($vendor, fn ($q) => $q->where('l.vendor_id', $vendor))
+            ->when($purpose, fn ($q) => $q->where('l.purpose_id', $purpose))
             ->when($request->query('open') === '1', fn ($q) => $q->where('l.usd_remaining', '>', 0))
             ->orderByDesc('l.purchased_on')->orderByDesc('l.id')
             ->select('l.*', 'v.name as vendor')->paginate($perPage)->withQueryString();
@@ -39,16 +50,16 @@ class UsdLotController extends Controller
         $accounts = DB::table('ad_vendor_accounts')->where('is_active', true)->orderBy('id')->get()->groupBy('vendor_id');
 
         // Transactions (owner 2026-12-02): every dollar purchase, payment and money paid back in one list, with filters.
-        $tf = ['vendor' => $request->integer('t_vendor') ?: null, 'type' => in_array($request->query('t_type'), ['lot', 'paid', 'received'], true) ? $request->query('t_type') : null,
+        $tf = ['vendor' => $request->integer('t_vendor') ?: null, 'purpose' => $request->integer('t_purpose') ?: null, 'type' => in_array($request->query('t_type'), ['lot', 'paid', 'received'], true) ? $request->query('t_type') : null,
             'from' => $this->day($request->query('t_from')), 'to' => $this->day($request->query('t_to'))];
         $lotRows = DB::table('usd_lots as l')->select([DB::raw("'lot' as type"), 'l.id', 'l.vendor_id', 'l.purchased_on as on_date', 'l.usd', 'l.rate', 'l.bdt_total as amount',
-            DB::raw('NULL as method_id'), DB::raw('NULL as ref'), DB::raw('NULL as account_id'), 'l.note', 'l.usd_remaining', 'l.due_date', 'l.created_by', 'l.created_at']);
+            DB::raw('NULL as method_id'), DB::raw('NULL as ref'), DB::raw('NULL as account_id'), 'l.note', 'l.purpose_id', 'l.usd_remaining', 'l.due_date', 'l.created_by', 'l.created_at']);
         $payRows = DB::table('vendor_payments as p')->select([DB::raw("CASE WHEN p.amount_bdt < 0 THEN 'received' ELSE 'paid' END as type"), 'p.id', 'p.vendor_id', 'p.paid_on as on_date',
-            DB::raw('NULL as usd'), DB::raw('NULL as rate'), DB::raw('ABS(p.amount_bdt) as amount'), 'p.payment_method_id as method_id', 'p.transaction_ref as ref', 'p.vendor_account_id as account_id', 'p.note',
+            DB::raw('NULL as usd'), DB::raw('NULL as rate'), DB::raw('ABS(p.amount_bdt) as amount'), 'p.payment_method_id as method_id', 'p.transaction_ref as ref', 'p.vendor_account_id as account_id', 'p.note', DB::raw('NULL as purpose_id'),
             DB::raw('NULL as usd_remaining'), DB::raw('NULL as due_date'), 'p.created_by', 'p.created_at']);
         $transactions = DB::query()->fromSub($lotRows->unionAll($payRows), 't')
             ->leftJoin('ad_vendors as v', 'v.id', '=', 't.vendor_id')->leftJoin('payment_methods as m', 'm.id', '=', 't.method_id')->leftJoin('ad_vendor_accounts as a', 'a.id', '=', 't.account_id')
-            ->when($tf['vendor'], fn ($q) => $q->where('t.vendor_id', $tf['vendor']))->when($tf['type'], fn ($q) => $q->where('t.type', $tf['type']))
+            ->when($tf['vendor'], fn ($q) => $q->where('t.vendor_id', $tf['vendor']))->when($tf['type'], fn ($q) => $q->where('t.type', $tf['type']))->when($tf['purpose'], fn ($q) => $q->where('t.purpose_id', $tf['purpose']))
             ->when($tf['from'], fn ($q) => $q->where('t.on_date', '>=', $tf['from']))->when($tf['to'], fn ($q) => $q->where('t.on_date', '<=', $tf['to']))
             ->orderByDesc('t.on_date')->orderByDesc('t.created_at')
             ->select('t.*', 'v.name as vendor', 'm.name as method', 'a.kind', 'a.account_no', 'a.bank_name', 'a.branch_name', 'a.holder_name')
@@ -74,13 +85,17 @@ class UsdLotController extends Controller
             'payments' => DB::table('vendor_payments as p')->join('ad_vendors as v', 'v.id', '=', 'p.vendor_id')
                 ->leftJoin('payment_methods as m', 'm.id', '=', 'p.payment_method_id')->leftJoin('ad_vendor_accounts as a', 'a.id', '=', 'p.vendor_account_id')
                 ->orderByDesc('p.id')->limit(10)->get(['p.*', 'v.name as vendor', 'm.name as method', 'a.kind as to_kind', 'a.account_no as to_no', 'a.bank_name as to_bank', 'a.holder_name as to_holder']),
-            'filters' => ['vendor' => $vendor, 'open' => $request->query('open') === '1'],
+            'filters' => ['vendor' => $vendor, 'purpose' => $purpose, 'open' => $request->query('open') === '1'],
+            'purposes' => $purposes->each(fn ($p) => $p->sum = $sums->get($p->id)),
+            'noPurpose' => (int) ($sums->get(0)->n ?? 0),
+            // Dollars of each purchase that ads already used: such a purchase cannot be deleted.
+            'adUsed' => DB::table('usd_lot_allocations')->groupBy('lot_id')->selectRaw('lot_id, SUM(usd) as u')->pluck('u', 'lot_id'),
             'transactions' => $transactions, 'tf' => $tf,
             'history' => $this->history($transactions->getCollection()),
             'people' => DB::table('users')->pluck('name', 'id'),
             'trash' => DB::table('ad_dollar_trash as t')->leftJoin('ad_vendors as v', 'v.id', '=', 't.vendor_id')->leftJoin('users as u', 'u.id', '=', 't.deleted_by')
                 ->orderByDesc('t.id')->limit(200)->get(['t.*', 'v.name as vendor', 'u.name as by']),
-            'log' => \App\Models\ActivityLog::query()->where(fn ($q) => $q->where('action', 'like', 'usd_lot.%')->orWhere('action', 'like', 'vendor_payment.%')->orWhere('action', 'like', 'ad_vendor.%'))
+            'log' => \App\Models\ActivityLog::query()->where(fn ($q) => $q->where('action', 'like', 'usd_lot.%')->orWhere('action', 'like', 'vendor_payment.%')->orWhere('action', 'like', 'ad_vendor.%')->orWhere('action', 'like', 'dollar_purpose.%'))
                 ->with('actor:id,name')->orderByDesc('id')->paginate(30, ['*'], 'l_page')->withQueryString()->fragment('log'),
             'lotStatus' => $this->costs->lotStatuses(),
             'perPage' => $perPage,
@@ -118,7 +133,7 @@ class UsdLotController extends Controller
         $what = ['created' => __('Added'), 'updated' => __('Edited'), 'deleted' => __('Deleted'), 'restored' => __('Put back'), 'purged' => __('Deleted for good')][\Illuminate\Support\Str::after($l->action, '.')] ?? $l->action;
         $names = ['purchased_on' => __('Date'), 'usd' => 'USD', 'rate' => __('Rate'), 'bdt_total' => __('Taka'), 'due_date' => __('Due date'), 'note' => __('Note'), 'amount_bdt' => __('Amount'),
             'paid_on' => __('Date'), 'payment_method_id' => __('Our account'), 'vendor_account_id' => __('Their account'), 'transaction_ref' => __('Transaction ID'), 'name' => __('Name'), 'phone' => __('Phone'),
-            'opening_balance' => __('Old balance'), 'opening_on' => __('Balance date')];
+            'opening_balance' => __('Old balance'), 'opening_on' => __('Balance date'), 'purpose_id' => __('Purpose'), 'type' => __('Type'), 'is_active' => __('In use')];
         $changes = [];
         if (str_ends_with($l->action, '.updated') && is_array($l->before)) {
             foreach ($l->before as $k => $old) {
@@ -139,6 +154,8 @@ class UsdLotController extends Controller
         }
 
         return match ($key) {
+            'purpose_id' => ($p = DB::table('dollar_purposes')->where('id', $v)->first()) ? $p->type.' · '.$p->name : '#'.$v,
+            'is_active' => $v ? __('Yes') : __('No'),
             'payment_method_id' => (string) (DB::table('payment_methods')->where('id', $v)->value('name') ?? '#'.$v),
             'vendor_account_id' => ($a = DB::table('ad_vendor_accounts')->where('id', $v)->first()) ? self::accountLabel($a) : '#'.$v,
             'amount_bdt', 'bdt_total', 'opening_balance' => '৳'.number_format(abs((float) $v), 2),
@@ -255,6 +272,7 @@ class UsdLotController extends Controller
     {
         $data = $request->validate([
             'vendor_id' => ['required', 'integer', 'exists:ad_vendors,id'],
+            'purpose_id' => ['required', 'integer', \Illuminate\Validation\Rule::exists('dollar_purposes', 'id')->where('is_active', true)],
             'purchased_on' => ['required', 'date', 'before_or_equal:today'],
             'usd' => ['required', 'numeric', 'min:1', 'max:1000000'],
             'rate' => ['required', 'numeric', 'min:50', 'max:500'],
@@ -264,7 +282,7 @@ class UsdLotController extends Controller
             'vendor_account_id' => ['nullable', 'integer'],
             'transaction_ref' => ['nullable', 'string', 'max:100'],
             'note' => ['nullable', 'string', 'max:255'],
-        ]);
+        ], ['purpose_id.required' => __('Choose what these dollars are for.')]);
         if ((float) ($data['paid_bdt'] ?? 0) > 0 && empty($data['payment_method_id'])) {
             return back()->withInput()->withErrors(['payment_method_id' => __('Choose how it was paid.')]);
         }
@@ -325,6 +343,7 @@ class UsdLotController extends Controller
     public function updateLot(Request $request, int $lot): RedirectResponse
     {
         $data = $request->validate([
+            'purpose_id' => ['required', 'integer', 'exists:dollar_purposes,id'],
             'purchased_on' => ['required', 'date', 'before_or_equal:today'],
             'usd' => ['required', 'numeric', 'min:1', 'max:1000000'],
             'rate' => ['required', 'numeric', 'min:50', 'max:500'],
@@ -335,6 +354,79 @@ class UsdLotController extends Controller
         $this->costs->updateLot($lot, $data, $data['reason']);
 
         return back()->with('success', __('Purchase saved. Its history keeps what changed.'));
+    }
+
+    /** An ad account added on the Ad spend page gets its purpose here, so the two lists never differ. */
+    private function adoptAdAccounts(): void
+    {
+        $missing = DB::table('ad_accounts as a')->leftJoin('dollar_purposes as p', 'p.ad_account_id', '=', 'a.id')->whereNull('p.id')->get(['a.id', 'a.name', 'a.is_active']);
+        foreach ($missing as $a) {
+            $name = $a->name;
+            for ($i = 2; DB::table('dollar_purposes')->where('type', self::AD_TYPE)->where('name', $name)->exists(); $i++) {
+                $name = $a->name.' ('.$i.')';
+            }
+            DB::table('dollar_purposes')->insert(['type' => self::AD_TYPE, 'name' => $name, 'ad_account_id' => $a->id, 'is_active' => $a->is_active, 'created_at' => now(), 'updated_at' => now()]);
+        }
+    }
+
+    /**
+     * A purpose added (owner 2026-12-03): a name under a type. A new type is the owner's to add; a name under an
+     * existing type, anyone who enters transactions. An "Ad account" one is also put on the ad account list.
+     */
+    public function storePurpose(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'type' => ['required', 'string', 'max:40'],
+            'name' => ['required', 'string', 'max:120'],
+            'platform' => ['nullable', 'in:meta,google'],
+        ]);
+        $data['type'] = trim($data['type']);
+        $data['name'] = trim($data['name']);
+        $known = DB::table('dollar_purposes')->pluck('type')->push(self::AD_TYPE)->unique();
+        $same = $known->first(fn ($t) => mb_strtolower($t) === mb_strtolower($data['type']));
+        if ($same === null && ! $request->user()->isOwner()) {
+            return back()->withInput()->withErrors(['type' => __('Only the owner can add a new type. Choose one from the list.')]);
+        }
+        $data['type'] = $same ?? $data['type'];
+        if (DB::table('dollar_purposes')->where('type', $data['type'])->whereRaw('LOWER(name) = ?', [mb_strtolower($data['name'])])->exists()) {
+            return back()->withInput()->withErrors(['name' => __('":n" is already on the list under :t.', ['n' => $data['name'], 't' => $data['type']])]);
+        }
+        $ad = $data['type'] === self::AD_TYPE;
+        if ($ad && empty($data['platform'])) {
+            return back()->withInput()->withErrors(['platform' => __('Choose Meta or Google for the ad account.')]);
+        }
+        $id = DB::transaction(function () use ($data, $ad) {
+            $account = $ad ? DB::table('ad_accounts')->insertGetId(['platform' => $data['platform'], 'name' => $data['name'], 'timezone' => 'Asia/Dhaka', 'is_active' => true, 'created_at' => now(), 'updated_at' => now()]) : null;
+
+            return DB::table('dollar_purposes')->insertGetId(['type' => $data['type'], 'name' => $data['name'], 'ad_account_id' => $account, 'is_active' => true, 'created_at' => now(), 'updated_at' => now()]);
+        });
+        $this->logger->log('dollar_purpose.created', ['dollar_purpose', $id], null, ['type' => $data['type'], 'name' => $data['name']]);
+
+        return back()->with('success', __('Purpose added.'));
+    }
+
+    /** A purpose renamed or put out of use. Old purchases keep pointing at it, so they show the new name. */
+    public function updatePurpose(Request $request, int $purpose): RedirectResponse
+    {
+        $row = DB::table('dollar_purposes')->where('id', $purpose)->first() ?? abort(404);
+        $data = $request->validate(['name' => ['required', 'string', 'max:120'], 'is_active' => ['nullable', 'boolean']]);
+        $new = ['name' => trim($data['name']), 'is_active' => (int) $request->boolean('is_active')];
+        if (DB::table('dollar_purposes')->where('type', $row->type)->where('id', '!=', $purpose)->whereRaw('LOWER(name) = ?', [mb_strtolower($new['name'])])->exists()) {
+            return back()->withInput()->withErrors(['name' => __('":n" is already on the list under :t.', ['n' => $new['name'], 't' => $row->type])]);
+        }
+        $before = array_filter(['name' => $row->name, 'is_active' => (int) $row->is_active], fn ($v, $k) => $v !== $new[$k], ARRAY_FILTER_USE_BOTH);
+        if ($before === []) {
+            return back();
+        }
+        DB::transaction(function () use ($row, $new) {
+            DB::table('dollar_purposes')->where('id', $row->id)->update($new + ['updated_at' => now()]);
+            if ($row->ad_account_id) {
+                DB::table('ad_accounts')->where('id', $row->ad_account_id)->update(['name' => $new['name'], 'is_active' => $new['is_active'], 'updated_at' => now()]);
+            }
+        });
+        $this->logger->log('dollar_purpose.updated', ['dollar_purpose', $purpose], $before, array_intersect_key($new, $before));
+
+        return back()->with('success', __('Purpose saved.'));
     }
 
     /** A payment or money paid back corrected, with the reason. */

@@ -414,6 +414,8 @@ Route::middleware('auth')->group(function () {
         Route::post('/usd-lots', [UsdLotController::class, 'storeLot'])->name('usd-lots.store');
         Route::post('/usd-lots/vendors', [UsdLotController::class, 'storeVendor'])->name('usd-lots.vendors.store');
         Route::post('/usd-lots/payments', [UsdLotController::class, 'storePayment'])->name('usd-lots.payments.store');
+        Route::post('/usd-lots/purposes', [UsdLotController::class, 'storePurpose'])->name('usd-lots.purposes.store');
+        Route::put('/usd-lots/purposes/{purpose}', [UsdLotController::class, 'updatePurpose'])->whereNumber('purpose')->name('usd-lots.purposes.update');
         Route::put('/usd-lots/vendors/{vendor}', [UsdLotController::class, 'updateVendor'])->whereNumber('vendor')->name('usd-lots.vendors.update');
         Route::put('/usd-lots/{lot}', [UsdLotController::class, 'updateLot'])->whereNumber('lot')->name('usd-lots.update');
         Route::put('/usd-lots/payments/{payment}', [UsdLotController::class, 'updatePayment'])->whereNumber('payment')->name('usd-lots.payments.update');

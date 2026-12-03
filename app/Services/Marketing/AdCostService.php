@@ -31,7 +31,7 @@ class AdCostService
                 throw ValidationException::withMessages(['due_date' => __('৳:a is not paid yet: set the date it is due.', ['a' => number_format($owedAfter)])]);
             }
             $id = DB::table('usd_lots')->insertGetId([
-                'vendor_id' => $d['vendor_id'], 'purchased_on' => $d['purchased_on'], 'usd' => $d['usd'], 'rate' => $d['rate'],
+                'vendor_id' => $d['vendor_id'], 'purpose_id' => $d['purpose_id'] ?? null, 'purchased_on' => $d['purchased_on'], 'usd' => $d['usd'], 'rate' => $d['rate'],
                 'bdt_total' => $bdt, 'usd_remaining' => $d['usd'], 'due_date' => $owedAfter > 0 ? $d['due_date'] : null,
                 'note' => $d['note'] ?? null, 'created_by' => $by->id, 'created_at' => now(), 'updated_at' => now(),
             ]);
@@ -64,12 +64,19 @@ class AdCostService
     {
         DB::transaction(function () use ($id, $d, $reason) {
             $lot = DB::table('usd_lots')->where('id', $id)->lockForUpdate()->first() ?? abort(404);
-            $used = round((float) $lot->usd - (float) $lot->usd_remaining, 2);
+            $used = $this->adUsed($id);
             if ((float) $d['usd'] < $used - 0.004) {
                 throw ValidationException::withMessages(['usd' => __('Ads already used $:u of this purchase: it cannot be less than that.', ['u' => number_format($used, 2)])]);
             }
             $new = ['purchased_on' => $d['purchased_on'], 'usd' => round((float) $d['usd'], 2), 'rate' => round((float) $d['rate'], 4),
                 'bdt_total' => round((float) $d['usd'] * (float) $d['rate'], 2), 'due_date' => $d['due_date'] ?? null, 'note' => $d['note'] ?? null];
+            // What the dollars are for can be corrected too (owner 2026-12-03), but not once ads were paid from them.
+            if (array_key_exists('purpose_id', $d)) {
+                $new['purpose_id'] = $d['purpose_id'] ? (int) $d['purpose_id'] : null;
+                if ($used > 0.004 && (int) $lot->purpose_id !== (int) $new['purpose_id'] && $lot->purpose_id) {
+                    throw ValidationException::withMessages(['purpose_id' => __('Ads already used $:u of this purchase, so what it is for cannot change.', ['u' => number_format($used, 2)])]);
+                }
+            }
             [$before, $after] = $this->changed((array) $lot, $new);
             if ($after === []) {
                 return;
@@ -122,7 +129,7 @@ class AdCostService
         DB::transaction(function () use ($kind, $id, $by) {
             $table = $kind === 'lot' ? 'usd_lots' : 'vendor_payments';
             $row = DB::table($table)->where('id', $id)->lockForUpdate()->first() ?? abort(404);
-            if ($kind === 'lot' && (float) $row->usd_remaining < (float) $row->usd - 0.004) {
+            if ($kind === 'lot' && $this->adUsed($id) > 0.004) {
                 throw ValidationException::withMessages(['lot' => __('Some dollars of this purchase already paid for ads, so it cannot be deleted.')]);
             }
             DB::table('ad_dollar_trash')->insert(['kind' => $kind, 'original_id' => $id, 'vendor_id' => $row->vendor_id, 'data' => json_encode((array) $row), 'deleted_by' => $by->id, 'deleted_at' => now()]);
@@ -132,6 +139,12 @@ class AdCostService
                 $this->rebuild();
             }
         });
+    }
+
+    /** Dollars of one purchase that ads already used. (What is left says nothing here: dollars bought for another purpose are spent at once.) */
+    public function adUsed(int $lotId): float
+    {
+        return round((float) DB::table('usd_lot_allocations')->where('lot_id', $lotId)->sum('usd'), 2);
     }
 
     /** Put a deleted entry back as it was (same number, so its history stays with it). */
@@ -284,26 +297,37 @@ class AdCostService
             DB::table('usd_lot_allocations')->delete();
             DB::table('usd_lots')->update(['usd_remaining' => DB::raw('usd')]);
 
-            $lots = DB::table('usd_lots')->orderBy('purchased_on')->orderBy('id')->get(['id', 'usd', 'rate'])
-                ->map(fn ($l) => (object) ['id' => $l->id, 'left' => (float) $l->usd, 'rate' => (float) $l->rate])->all();
-            $i = 0;
+            // Each ad account spends the dollars loaded into it, oldest first (owner 2026-12-03). Dollars bought for another
+            // purpose (a subscription, a domain) are spent the day they are bought and never pay for ads. A purchase with
+            // no purpose yet (entered before purposes) can pay for any account, after that account's own dollars.
+            $lots = DB::table('usd_lots as l')->leftJoin('dollar_purposes as p', 'p.id', '=', 'l.purpose_id')
+                ->orderBy('l.purchased_on')->orderBy('l.id')->get(['l.id', 'l.usd', 'l.rate', 'l.purpose_id', 'p.ad_account_id'])
+                ->map(fn ($l) => (object) ['id' => $l->id, 'rate' => (float) $l->rate, 'pool' => $l->purpose_id === null ? 0 : (int) $l->ad_account_id,
+                    'left' => $l->purpose_id !== null && ! $l->ad_account_id ? 0.0 : (float) $l->usd])->all();
+            $pools = [];
+            foreach ($lots as $l) {
+                $pools[$l->pool][] = $l;
+            }
+            unset($pools[-1]);
             $lastRate = (float) settings('marketing.fallback_rate');
             $rows = [];
 
-            foreach (DB::table('ad_spend_daily')->orderBy('spend_date')->orderBy('id')->get(['id', 'spend_usd']) as $s) {
+            foreach (DB::table('ad_spend_daily')->orderBy('spend_date')->orderBy('id')->get(['id', 'spend_usd', 'ad_account_id']) as $s) {
                 $need = (float) $s->spend_usd;
                 $bdt = 0.0;
-                while ($need > 0.004 && $i < count($lots)) {
-                    $take = min($need, $lots[$i]->left);
-                    if ($take > 0) {
-                        $rows[] = ['spend_id' => $s->id, 'lot_id' => $lots[$i]->id, 'usd' => round($take, 2), 'bdt' => round($take * $lots[$i]->rate, 2)];
-                        $bdt += $take * $lots[$i]->rate;
-                        $lots[$i]->left -= $take;
-                        $need -= $take;
-                        $lastRate = $lots[$i]->rate;
-                    }
-                    if ($lots[$i]->left <= 0.004) {
-                        $i++;
+                foreach ([(int) $s->ad_account_id, 0] as $pool) {
+                    foreach ($pools[$pool] ?? [] as $lot) {
+                        if ($need <= 0.004) {
+                            break 2;
+                        }
+                        $take = min($need, $lot->left);
+                        if ($take > 0.004) {
+                            $rows[] = ['spend_id' => $s->id, 'lot_id' => $lot->id, 'usd' => round($take, 2), 'bdt' => round($take * $lot->rate, 2)];
+                            $bdt += $take * $lot->rate;
+                            $lot->left -= $take;
+                            $need -= $take;
+                            $lastRate = $lot->rate;
+                        }
                     }
                 }
                 // No dollars left: cost it at the latest rate and show it as unfunded.

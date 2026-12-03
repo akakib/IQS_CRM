@@ -24,6 +24,8 @@ class MarketingTest extends TestCase
 
     private int $account;
 
+    private int $purpose;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -35,11 +37,12 @@ class MarketingTest extends TestCase
         $this->owner = $this->owner();
         $this->vendor = DB::table('ad_vendors')->insertGetId(['name' => 'Dollar Bhai', 'is_active' => true]);
         $this->account = DB::table('ad_accounts')->insertGetId(['platform' => 'meta', 'name' => 'Main', 'timezone' => 'Asia/Dhaka', 'is_active' => true]);
+        $this->purpose = DB::table('dollar_purposes')->insertGetId(['type' => 'Ad account', 'name' => 'Main', 'ad_account_id' => $this->account, 'is_active' => true]);
     }
 
     private function lot(float $usd, float $rate, string $date, float $paid = 0, ?string $due = '2026-12-31'): void
     {
-        app(AdCostService::class)->addLot(['vendor_id' => $this->vendor, 'purchased_on' => $date, 'usd' => $usd, 'rate' => $rate,
+        app(AdCostService::class)->addLot(['vendor_id' => $this->vendor, 'purpose_id' => $this->purpose, 'purchased_on' => $date, 'usd' => $usd, 'rate' => $rate,
             'paid_bdt' => $paid, 'due_date' => $due, 'payment_method_id' => DB::table('payment_methods')->value('id')], $this->owner);
     }
 
@@ -125,7 +128,7 @@ class MarketingTest extends TestCase
         $m = DB::table('payment_methods')->value('id');
         $v = fn () => app(AdCostService::class)->vendorBalances()->firstWhere('id', $this->vendor);
         $pay = fn (float $a, string $dir = 'out', string $on = '2026-11-01') => $this->post(route('usd-lots.payments.store'), ['vendor_id' => $this->vendor, 'amount_bdt' => $a, 'direction' => $dir, 'paid_on' => $on, 'payment_method_id' => $m]);
-        $take = fn (array $d) => $this->post(route('usd-lots.store'), $d + ['vendor_id' => $this->vendor, 'purchased_on' => '2026-11-02', '_tx' => 'lot']);
+        $take = fn (array $d) => $this->post(route('usd-lots.store'), $d + ['purpose_id' => $this->purpose, 'vendor_id' => $this->vendor, 'purchased_on' => '2026-11-02', '_tx' => 'lot']);
 
         $pay(13000)->assertSessionHasNoErrors();                                         // paid first
         $this->assertEqualsWithDelta(13000, $v()->advance, 0.01);
@@ -207,16 +210,16 @@ class MarketingTest extends TestCase
 
         // The keeper (a manager given the role) enters a purchase and a payment.
         $this->actingAs($keeper);
-        $this->post(route('usd-lots.store'), ['vendor_id' => $this->vendor, 'purchased_on' => '2026-11-02', 'usd' => 100, 'rate' => 125, 'due_date' => '2026-12-20', '_tx' => 'lot'])->assertSessionHasNoErrors();
+        $this->post(route('usd-lots.store'), ['purpose_id' => $this->purpose, 'vendor_id' => $this->vendor, 'purchased_on' => '2026-11-02', 'usd' => 100, 'rate' => 125, 'due_date' => '2026-12-20', '_tx' => 'lot'])->assertSessionHasNoErrors();
         $this->post(route('usd-lots.payments.store'), ['vendor_id' => $this->vendor, 'amount_bdt' => 5000, 'direction' => 'out', 'paid_on' => '2026-11-03', 'payment_method_id' => $m])->assertSessionHasNoErrors();
         $lot = DB::table('usd_lots')->value('id');
         $pay = DB::table('vendor_payments')->value('id');
         $this->assertEqualsWithDelta(7500, $v()->due, 0.01);
 
         // Edit needs a reason; without one nothing changes.
-        $this->put(route('usd-lots.update', $lot), ['purchased_on' => '2026-11-02', 'usd' => 100, 'rate' => 126])->assertSessionHasErrors('reason');
+        $this->put(route('usd-lots.update', $lot), ['purpose_id' => $this->purpose, 'purchased_on' => '2026-11-02', 'usd' => 100, 'rate' => 126])->assertSessionHasErrors('reason');
         $this->assertSame(125.0, (float) DB::table('usd_lots')->value('rate'));
-        $this->put(route('usd-lots.update', $lot), ['purchased_on' => '2026-11-02', 'usd' => 100, 'rate' => 126, 'due_date' => '2026-12-20', 'reason' => 'Rate was typed wrong'])->assertSessionHasNoErrors();
+        $this->put(route('usd-lots.update', $lot), ['purpose_id' => $this->purpose, 'purchased_on' => '2026-11-02', 'usd' => 100, 'rate' => 126, 'due_date' => '2026-12-20', 'reason' => 'Rate was typed wrong'])->assertSessionHasNoErrors();
         $this->assertSame(12600.0, (float) DB::table('usd_lots')->value('bdt_total'));
         $this->assertEqualsWithDelta(7600, $v()->due, 0.01);
         $this->put(route('usd-lots.payments.update', $pay), ['amount_bdt' => 5500, 'paid_on' => '2026-11-03', 'payment_method_id' => $m, 'reason' => 'bKash showed 5,500'])->assertSessionHasNoErrors();
@@ -238,8 +241,8 @@ class MarketingTest extends TestCase
         // Fewer dollars than ads already used: refused.
         app(AdCostService::class)->saveSpend($this->account, '2026-11-05', ['spend_usd' => 60], 'manual');
         app(AdCostService::class)->rebuild();
-        $this->put(route('usd-lots.update', $lot), ['purchased_on' => '2026-11-02', 'usd' => 50, 'rate' => 126, 'reason' => 'less'])->assertSessionHasErrors('usd');
-        $this->put(route('usd-lots.update', $lot), ['purchased_on' => '2026-11-02', 'usd' => 80, 'rate' => 126, 'reason' => 'Only 80 came'])->assertSessionHasNoErrors();
+        $this->put(route('usd-lots.update', $lot), ['purpose_id' => $this->purpose, 'purchased_on' => '2026-11-02', 'usd' => 50, 'rate' => 126, 'reason' => 'less'])->assertSessionHasErrors('usd');
+        $this->put(route('usd-lots.update', $lot), ['purpose_id' => $this->purpose, 'purchased_on' => '2026-11-02', 'usd' => 80, 'rate' => 126, 'reason' => 'Only 80 came'])->assertSessionHasNoErrors();
         $this->assertSame(20.0, (float) DB::table('usd_lots')->value('usd_remaining'));
 
         // Delete: the payment moves to Deleted and is no longer counted; a purchase used for ads cannot go.
@@ -280,7 +283,7 @@ class MarketingTest extends TestCase
         $viewer->roles()->attach($this->role(['marketing.view'], [], 'Viewer')->id);
         app(\App\Services\PermissionService::class)->bump();
         $this->actingAs($viewer)->get(route('usd-lots.index'))->assertOk()->assertDontSee('Add transaction')->assertDontSee('Save changes');
-        $this->put(route('usd-lots.update', $lot), ['purchased_on' => '2026-11-02', 'usd' => 80, 'rate' => 130, 'reason' => 'x y z'])->assertForbidden();
+        $this->put(route('usd-lots.update', $lot), ['purpose_id' => $this->purpose, 'purchased_on' => '2026-11-02', 'usd' => 80, 'rate' => 130, 'reason' => 'x y z'])->assertForbidden();
         $this->delete(route('usd-lots.destroy', $lot))->assertForbidden();
     }
 
@@ -305,7 +308,7 @@ class MarketingTest extends TestCase
         $this->post(route('usd-lots.vendors.store'), ['name' => 'Bad Routing', 'accounts' => [['kind' => 'bank', 'account_no' => '1', 'bank_name' => 'B', 'routing_no' => 'abc']]])->assertSessionHasErrors('accounts.0.routing_no');
 
         // Bought dollars and paid part now, to their bank account: the payment names it.
-        $this->post(route('usd-lots.store'), ['vendor_id' => $v, 'purchased_on' => '2026-11-02', 'usd' => 100, 'rate' => 125, 'paid_bdt' => 5000, 'payment_method_id' => $m,
+        $this->post(route('usd-lots.store'), ['purpose_id' => $this->purpose, 'vendor_id' => $v, 'purchased_on' => '2026-11-02', 'usd' => 100, 'rate' => 125, 'paid_bdt' => 5000, 'payment_method_id' => $m,
             'vendor_account_id' => $bank->id, 'due_date' => '2026-12-20', '_tx' => 'lot'])->assertSessionHasNoErrors();
         $this->assertSame($bank->id, (int) DB::table('vendor_payments')->where('vendor_id', $v)->value('vendor_account_id'));
         $this->get(route('usd-lots.index'))->assertSee('to Bank · City Bank · Gulshan · 1234567890 · Sayem');
@@ -318,7 +321,7 @@ class MarketingTest extends TestCase
         $this->assertSame((string) $bkash->id, $this->get(route('usd-lots.index'))->viewData('defaultAccount')[$v]);
         // Another vendor's account on a purchase: refused, nothing saved. No money paid now: no account kept.
         $other = DB::table('ad_vendor_accounts')->insertGetId(['vendor_id' => $this->vendor, 'kind' => 'rocket', 'account_no' => '01811111111', 'is_active' => true]);
-        $this->post(route('usd-lots.store'), ['vendor_id' => $v, 'purchased_on' => '2026-11-03', 'usd' => 10, 'rate' => 125, 'paid_bdt' => 1250, 'payment_method_id' => $m, 'vendor_account_id' => $other, '_tx' => 'lot'])->assertSessionHasErrors('vendor_account_id');
+        $this->post(route('usd-lots.store'), ['purpose_id' => $this->purpose, 'vendor_id' => $v, 'purchased_on' => '2026-11-03', 'usd' => 10, 'rate' => 125, 'paid_bdt' => 1250, 'payment_method_id' => $m, 'vendor_account_id' => $other, '_tx' => 'lot'])->assertSessionHasErrors('vendor_account_id');
         $this->assertSame(1, DB::table('usd_lots')->where('vendor_id', $v)->count());
     }
 
@@ -368,7 +371,7 @@ class MarketingTest extends TestCase
 
     public function test_unpaid_lot_needs_a_due_date(): void
     {
-        $this->actingAs($this->owner)->post(route('usd-lots.store'), ['vendor_id' => $this->vendor, 'purchased_on' => today()->toDateString(), 'usd' => 50, 'rate' => 122])
+        $this->actingAs($this->owner)->post(route('usd-lots.store'), ['purpose_id' => $this->purpose, 'vendor_id' => $this->vendor, 'purchased_on' => today()->toDateString(), 'usd' => 50, 'rate' => 122])
             ->assertSessionHasErrors('due_date');
     }
 
@@ -425,7 +428,7 @@ class MarketingTest extends TestCase
         $this->assertSame(-5000.0, (float) DB::table('ad_vendors')->where('id', $v)->value('opening_balance'));
 
         // 100 dollars at 122 = 12,200; the advance covers 5,000, so 7,200 is owed by the lot's due date.
-        $this->post(route('usd-lots.store'), ['vendor_id' => $v, 'purchased_on' => '2026-09-05', 'usd' => 100, 'rate' => 122, 'due_date' => '2026-09-20']);
+        $this->post(route('usd-lots.store'), ['purpose_id' => $this->purpose, 'vendor_id' => $v, 'purchased_on' => '2026-09-05', 'usd' => 100, 'rate' => 122, 'due_date' => '2026-09-20']);
         $bal = fn () => app(AdCostService::class)->vendorBalances()->firstWhere('id', $v);
         $this->assertSame([7200.0, 0.0, '2026-09-20'], [$bal()->due, $bal()->advance, $bal()->next_due]);
 
@@ -474,8 +477,8 @@ class MarketingTest extends TestCase
         $this->actingAs($this->owner);
         // Opening advance 10,000; lot 1 8,000 due 5 Oct is covered, lot 2 12,000 due 20 Oct is the next due.
         DB::table('ad_vendors')->where('id', $this->vendor)->update(['opening_balance' => -10000, 'opening_on' => '2026-09-01']);
-        $this->post(route('usd-lots.store'), ['vendor_id' => $this->vendor, 'purchased_on' => '2026-09-02', 'usd' => 80, 'rate' => 100, 'due_date' => '2026-10-05']);
-        $this->post(route('usd-lots.store'), ['vendor_id' => $this->vendor, 'purchased_on' => '2026-09-03', 'usd' => 120, 'rate' => 100, 'due_date' => '2026-10-20']);
+        $this->post(route('usd-lots.store'), ['purpose_id' => $this->purpose, 'vendor_id' => $this->vendor, 'purchased_on' => '2026-09-02', 'usd' => 80, 'rate' => 100, 'due_date' => '2026-10-05']);
+        $this->post(route('usd-lots.store'), ['purpose_id' => $this->purpose, 'vendor_id' => $this->vendor, 'purchased_on' => '2026-09-03', 'usd' => 120, 'rate' => 100, 'due_date' => '2026-10-20']);
         $v = app(AdCostService::class)->vendorBalances()->firstWhere('id', $this->vendor);
         $this->assertSame([10000.0, '2026-10-20'], [$v->due, $v->next_due]);
 
@@ -503,5 +506,87 @@ class MarketingTest extends TestCase
         $this->post(route('marketing.import'), ['ad_account_id' => $this->account, 'file' => UploadedFile::fake()->createWithContent('m.csv', $month)])
             ->assertSessionHas('error');
         $this->assertNull(DB::table('ad_spend_daily')->where('spend_date', '2026-09-01')->value('spend_usd'));
+    }
+    public function test_dollars_go_to_a_purpose_and_each_ad_account_spends_its_own(): void
+    {
+        $this->actingAs($this->owner);
+        $base = ['vendor_id' => $this->vendor, 'purchased_on' => '2026-11-02', 'due_date' => '2026-12-20', '_tx' => 'lot'];
+
+        // No purpose: refused. A purpose out of use: refused.
+        $this->post(route('usd-lots.store'), $base + ['usd' => 100, 'rate' => 120])->assertSessionHasErrors('purpose_id');
+        $this->assertSame(0, DB::table('usd_lots')->count());
+
+        // A second ad account and a subscription, added from the page. The ad account also lands on the ad account list.
+        $this->post(route('usd-lots.purposes.store'), ['type' => 'Ad account', 'name' => 'T5 TEST 2', '_purpose' => 'new'])->assertSessionHasErrors('platform');
+        $this->post(route('usd-lots.purposes.store'), ['type' => 'Ad account', 'name' => 'T5 TEST 2', 'platform' => 'meta', '_purpose' => 'new'])->assertSessionHasNoErrors();
+        $this->post(route('usd-lots.purposes.store'), ['type' => 'ad account', 'name' => 't5 test 2', 'platform' => 'meta', '_purpose' => 'new'])->assertSessionHasErrors('name'); // same name twice
+        $two = DB::table('dollar_purposes')->where('name', 'T5 TEST 2')->first();
+        $this->assertSame('T5 TEST 2', DB::table('ad_accounts')->where('id', $two->ad_account_id)->value('name'));
+        $sub = DB::table('dollar_purposes')->where('name', 'Meta subscription')->value('id');
+
+        // Account Main gets $100 @120, account two $100 @130, the subscription $40 @125.
+        $this->post(route('usd-lots.store'), $base + ['purpose_id' => $this->purpose, 'usd' => 100, 'rate' => 120])->assertSessionHasNoErrors();
+        $this->post(route('usd-lots.store'), $base + ['purpose_id' => $two->id, 'usd' => 100, 'rate' => 130])->assertSessionHasNoErrors();
+        $this->post(route('usd-lots.store'), $base + ['purpose_id' => $sub, 'usd' => 40, 'rate' => 125])->assertSessionHasNoErrors();
+        [$a, $b, $c] = DB::table('usd_lots')->orderBy('id')->pluck('id')->all();
+
+        // The subscription dollars are spent at once and are not "dollars left"; the vendor is still owed for all three.
+        $this->assertSame(0.0, (float) DB::table('usd_lots')->where('id', $c)->value('usd_remaining'));
+        $this->assertSame(200.0, (float) DB::table('usd_lots')->sum('usd_remaining'));
+        $this->assertSame(30000.0, (float) app(AdCostService::class)->vendorBalances()->firstWhere('id', $this->vendor)->due);
+
+        // Account two spends $30: it comes from its own dollars at 130, not from the older ones of Main.
+        app(AdCostService::class)->saveSpend($two->ad_account_id, '2026-11-03', ['spend_usd' => 30], 'manual');
+        app(AdCostService::class)->rebuild();
+        $this->assertSame(3900.0, (float) DB::table('ad_spend_daily')->where('ad_account_id', $two->ad_account_id)->value('bdt_cost'));
+        $this->assertSame([100.0, 70.0, 0.0], DB::table('usd_lots')->orderBy('id')->pluck('usd_remaining')->map(fn ($v) => (float) $v)->all());
+
+        // More than the account holds: the rest is unfunded, the other account's dollars are not touched.
+        app(AdCostService::class)->saveSpend($two->ad_account_id, '2026-11-04', ['spend_usd' => 90], 'manual');
+        app(AdCostService::class)->rebuild();
+        $this->assertSame(20.0, (float) DB::table('ad_spend_daily')->where('spend_date', '2026-11-04')->value('unfunded_usd'));
+        $this->assertSame(100.0, (float) DB::table('usd_lots')->where('id', $a)->value('usd_remaining'));
+
+        // Bought = ad accounts + other purposes, to the cent.
+        $this->assertSame((float) DB::table('usd_lots')->sum('usd'), 100.0 + 100.0 + 40.0);
+
+        // A purchase ads already used cannot change its purpose or be deleted; an untouched one can, with the reason logged.
+        $edit = ['purchased_on' => '2026-11-02', 'due_date' => '2026-12-20', 'reason' => 'Wrong purpose picked'];
+        $this->put(route('usd-lots.update', $b), $edit + ['purpose_id' => $this->purpose, 'usd' => 100, 'rate' => 130, '_edit' => 'lot:'.$b])->assertSessionHasErrors('purpose_id');
+        $this->delete(route('usd-lots.destroy', $b))->assertSessionHas('error');
+        $this->put(route('usd-lots.update', $c), $edit + ['purpose_id' => $this->purpose, 'usd' => 40, 'rate' => 125, '_edit' => 'lot:'.$c])->assertSessionHasNoErrors();
+        $this->assertSame(40.0, (float) DB::table('usd_lots')->where('id', $c)->value('usd_remaining')); // now ad dollars of Main
+        $log = \App\Models\ActivityLog::where('action', 'usd_lot.updated')->where('subject_id', $c)->latest('id')->first();
+        $this->assertSame($sub, (int) $log->before['purpose_id']);
+        $this->assertSame('Wrong purpose picked', $log->after['reason']);
+        $this->put(route('usd-lots.update', $c), $edit + ['purpose_id' => $sub, 'usd' => 40, 'rate' => 125])->assertSessionHasNoErrors();
+
+        // Delete and put back: the purpose comes back with it, and a subscription purchase is deletable though nothing is "left".
+        $this->delete(route('usd-lots.destroy', $c))->assertSessionHas('success');
+        $this->post(route('usd-lots.trash.restore', DB::table('ad_dollar_trash')->value('id')))->assertSessionHas('success');
+        $this->assertSame($sub, (int) DB::table('usd_lots')->where('id', $c)->value('purpose_id'));
+        $this->assertSame(0.0, (float) DB::table('usd_lots')->where('id', $c)->value('usd_remaining'));
+
+        // Rename: old purchases show the new name, the ad account list follows. Out of use: no new purchase, old ones stay.
+        $this->put(route('usd-lots.purposes.update', $two->id), ['name' => 'T5 TEST renamed', 'is_active' => 1])->assertSessionHasNoErrors();
+        $this->assertSame('T5 TEST renamed', DB::table('ad_accounts')->where('id', $two->ad_account_id)->value('name'));
+        $this->get(route('usd-lots.index'))->assertOk()->assertSee('T5 TEST renamed')->assertSee('Purposes')->assertSee('Meta subscription')->assertDontSee('no purpose yet');
+        $this->put(route('usd-lots.purposes.update', $sub), ['name' => 'Meta subscription'])->assertSessionHasNoErrors();
+        $this->post(route('usd-lots.store'), $base + ['purpose_id' => $sub, 'usd' => 10, 'rate' => 125])->assertSessionHasErrors('purpose_id');
+        $this->get(route('usd-lots.index', ['purpose' => $sub]))->assertOk()->assertSee('$40.00');
+
+        // A purchase from before purposes: counted, flagged on the page, and it can pay for any account after that account's own.
+        DB::table('usd_lots')->insert(['vendor_id' => $this->vendor, 'purchased_on' => '2026-10-01', 'usd' => 50, 'rate' => 110, 'bdt_total' => 5500, 'usd_remaining' => 50, 'created_at' => now(), 'updated_at' => now()]);
+        app(AdCostService::class)->rebuild();
+        $this->assertSame(0.0, (float) DB::table('ad_spend_daily')->where('spend_date', '2026-11-04')->value('unfunded_usd')); // the $20 found its dollars
+        $this->get(route('usd-lots.index'))->assertSee('1 purchase has no purpose yet');
+
+        // A new type is the owner's to add; a name under a known type is not.
+        $keeper = User::factory()->create();
+        $keeper->roles()->attach($this->role(['marketing.view', 'marketing.create'], [], 'T5 TEST keeper')->id);
+        app(\App\Services\PermissionService::class)->bump();
+        $this->actingAs($keeper)->post(route('usd-lots.purposes.store'), ['type' => 'Hosting', 'name' => 'T5 TEST host', '_purpose' => 'new'])->assertSessionHasErrors('type');
+        $this->actingAs($keeper)->post(route('usd-lots.purposes.store'), ['type' => 'Subscription', 'name' => 'T5 TEST tool', '_purpose' => 'new'])->assertSessionHasNoErrors();
+        $this->actingAs($this->owner)->post(route('usd-lots.purposes.store'), ['type' => 'Hosting', 'name' => 'T5 TEST host', '_purpose' => 'new'])->assertSessionHasNoErrors();
     }
 }

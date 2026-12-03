@@ -373,6 +373,15 @@ class MarketingTest extends TestCase
     {
         $this->actingAs($this->owner)->post(route('usd-lots.store'), ['purpose_id' => $this->purpose, 'vendor_id' => $this->vendor, 'purchased_on' => today()->toDateString(), 'usd' => 50, 'rate' => 122])
             ->assertSessionHasErrors('due_date');
+
+        // Sent from the popup: it comes back open, with what was typed and the reason said in words.
+        $this->from(route('usd-lots.index'))->followingRedirects()->post(route('usd-lots.store'), ['purpose_id' => $this->purpose, 'vendor_id' => $this->vendor,
+            'purchased_on' => today()->toDateString(), 'usd' => 430, 'rate' => 127, '_tx' => 'lot'])
+            ->assertOk()->assertSee('is not paid yet: set the date it is due')->assertSee("usd: '430'", false)->assertSee("rate: '127'", false);
+        // With the date, a purchase fully on credit is saved.
+        $this->post(route('usd-lots.store'), ['purpose_id' => $this->purpose, 'vendor_id' => $this->vendor, 'purchased_on' => today()->toDateString(), 'usd' => 430, 'rate' => 127,
+            'due_date' => today()->addDays(7)->toDateString(), '_tx' => 'lot'])->assertSessionHasNoErrors();
+        $this->assertSame(54610.0, (float) app(AdCostService::class)->vendorBalances()->firstWhere('id', $this->vendor)->due);
     }
 
     public function test_csv_import_pull_and_pages(): void

@@ -358,6 +358,8 @@
     @php
 
         $txType = in_array(old('_tx'), ['lot', 'paid', 'received'], true) ? old('_tx') : 'lot';
+        // A refused purchase comes back with everything that was typed and the reason it was refused.
+        $lotOld = old('_tx') === 'lot';
     @endphp
     <x-modal id="add-transaction" :title="__('Add transaction')" width="max-w-xl" :show="$errors->any() && old('_tx')">
         <div x-data="{ type: @js($txType) }" class="space-y-3">
@@ -372,7 +374,7 @@
             <p class="text-xs text-gray-500" x-show="type === 'received'" x-cloak>{{ __('The vendor gave our taka (BDT) back, for example an advance we did not use.') }}</p>
 
             <div x-show="type === 'lot'">
-                    <form method="POST" action="{{ route('usd-lots.store') }}" class="space-y-2" x-data="{ usd: '', rate: '', paid: '', ptype: @js((string) (old('_tx') === 'lot' ? $oldPurposeType : '')), vendorId: @js((string) (old('_tx') === 'lot' ? old('vendor_id', '') : '')), advances: {{ \Illuminate\Support\Js::from($vendors->mapWithKeys(fn ($v) => [(string) $v->id => round((float) $v->advance, 2)])) }},
+                    <form method="POST" action="{{ route('usd-lots.store') }}" class="space-y-2" x-data="{ usd: @js((string) ($lotOld ? old('usd', '') : '')), rate: @js((string) ($lotOld ? old('rate', '') : '')), paid: @js((string) ($lotOld ? old('paid_bdt', '') : '')), ptype: @js((string) (old('_tx') === 'lot' ? $oldPurposeType : '')), vendorId: @js((string) (old('_tx') === 'lot' ? old('vendor_id', '') : '')), advances: {{ \Illuminate\Support\Js::from($vendors->mapWithKeys(fn ($v) => [(string) $v->id => round((float) $v->advance, 2)])) }},
                         get total() { return Math.round((+this.usd || 0) * (+this.rate || 0) * 100) / 100 }, get adv() { return this.advances[this.vendorId] || 0 },
                         get owed() { return Math.max(0, Math.round((this.total - (+this.paid || 0) - this.adv) * 100) / 100) } }">
                         <input type="hidden" name="_tx" value="lot">
@@ -411,10 +413,13 @@
                             <input name="transaction_ref" maxlength="100" placeholder="{{ __('Transaction ID') }}" class="{{ $input }}">
                         </div>
                         <div x-show="!(usd && rate) || owed > 0">
-                            <p class="mb-1 text-xs text-gray-600">{{ __('Not fully paid? The date we must pay the rest by:') }}</p>
-                            <x-date-input name="due_date" :value="old('due_date')" :min="today()->toDateString()" :placeholder="__('Pay the rest by')" full-width />
+                            <p class="mb-1 text-xs text-gray-600" x-show="!(owed > 0)">{{ __('Not fully paid? The date we must pay the rest by:') }}</p>
+                            <p class="mb-1 text-xs font-medium text-amber-800" x-show="owed > 0" x-cloak>{{ __('Buying on credit: choose the date we must pay') }} ৳<span x-text="owed.toLocaleString()"></span> {{ __('by (required).') }}</p>
+                            <x-date-input name="due_date" :value="$lotOld ? old('due_date') : null" :min="today()->toDateString()" :placeholder="__('Pay the rest by')" full-width />
+                            @if ($lotOld) @error('due_date')<p class="mt-1 rounded-lg bg-red-50 px-3 py-2 text-sm font-medium text-red-700">{{ $message }}</p>@enderror @endif
                         </div>
-                        <input name="note" maxlength="255" placeholder="{{ __('Note (optional)') }}" class="{{ $input }}">
+                        @if ($lotOld) @foreach (['usd', 'rate', 'vendor_id', 'purchased_on', 'paid_bdt', 'payment_method_id'] as $f) @error($f)<p class="text-xs text-red-600">{{ $message }}</p>@enderror @endforeach @endif
+                        <input name="note" maxlength="255" value="{{ $lotOld ? old('note') : '' }}" placeholder="{{ __('Note (optional)') }}" class="{{ $input }}">
                         <x-button class="w-full">{{ __('Save purchase') }}</x-button>
                     </form>
             </div>

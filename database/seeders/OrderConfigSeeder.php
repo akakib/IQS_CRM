@@ -87,6 +87,7 @@ class OrderConfigSeeder extends Seeder
         ['hold', 'Item not found while packaging', 'none', 'item_not_found', 'manual'],
         ['hold', 'In godown or shop', 'none', 'in_godown', 'manual'],
         ['hold', 'Damaged or wrong item on the shelf', 'none', 'item_damaged', 'manual'],
+        ['hold', 'Reported as fake', 'none', 'fake_check', 'manual'],
         ['cancel', 'Customer cancelled', 'customer', 'customer_cancelled', 'manual'],
         ['cancel', 'Fake or prank order', 'customer', 'fake_order', 'manual'],
         ['cancel', 'Duplicate order', 'none', 'duplicate', 'manual'],

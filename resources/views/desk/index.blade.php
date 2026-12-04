@@ -860,6 +860,13 @@
                                 </div>
                             @else
                                 <input name="note" maxlength="500" placeholder="{{ __('Note (optional)') }}" class="{{ $input }} mt-3">
+                                {{-- Report as fake (owner 2026-12-04): a manager or owner decides; if fake it is cancelled and nobody loses points. --}}
+                                @if (in_array(\App\Models\OrderStatus::map()[$order->status_id]['key'], \App\Http\Controllers\FakeReportController::FROM, true) && ! $order->active_shipment_id)
+                                    <div class="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                                        <p class="text-xs text-amber-900">{{ __('Looks fake? Send it to a manager. If they agree, it is cancelled and no points are cut. The note above goes with it.') }}</p>
+                                        <button type="submit" formaction="{{ route('fake-reports.ask', $order) }}" formnovalidate class="mt-2 w-full rounded-lg border border-amber-400 bg-white px-4 py-2 text-sm font-medium text-amber-900 hover:bg-amber-100">{{ __('Report as fake') }}</button>
+                                    </div>
+                                @endif
                             @endif
                             <div class="mt-4 flex gap-2">
                                 <button type="button" @click="reasonMode = null" class="rounded-lg border border-gray-300 px-4 py-2 text-sm text-gray-600 hover:bg-gray-50">{{ __('Back') }}</button>

@@ -24,7 +24,12 @@ class PointHooks
 
     public function transition(Order $order, array $from, array $to, ?User $actor): void
     {
-        if ($trigger = self::STATUS_TRIGGERS[$to['key']] ?? null) {
+        $trigger = self::STATUS_TRIGGERS[$to['key']] ?? null;
+        // Report as fake (owner 2026-12-04): a manager approved it as fake, so the cancel cuts nobody's points.
+        if ($trigger === 'order_cancelled' && DB::table('fake_order_reports')->where('order_id', $order->id)->where('status', 'approved')->exists()) {
+            $trigger = null;
+        }
+        if ($trigger) {
             $this->engine->fire($trigger, $order, $this->context($trigger, $order, $actor), $this->people($trigger, $order, $actor));
             if ($trigger === 'order_confirmed') {
                 $this->flagFastConfirm($order, $actor);

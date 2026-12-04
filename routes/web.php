@@ -132,6 +132,10 @@ Route::middleware('auth')->group(function () {
     Route::get('/upsell', \App\Http\Controllers\UpsellReportController::class)->middleware('can:orders.edit')->name('upsell.index');
     Route::get('/hold-limits', [\App\Http\Controllers\HoldLimitController::class, 'index'])->middleware('can:orders.approve')->name('hold-limits.index');
     Route::post('/hold-limits/{id}', [\App\Http\Controllers\HoldLimitController::class, 'decide'])->whereNumber('id')->middleware('can:orders.approve')->name('hold-limits.decide');
+    // Report as fake (owner 2026-12-04): a moderator reports, a manager or owner decides (FakeReportController).
+    Route::post('/desk/orders/{order}/fake', [\App\Http\Controllers\FakeReportController::class, 'ask'])->middleware(['can:orders.edit', 'throttle:10,1'])->name('fake-reports.ask');
+    Route::get('/fake-reports', [\App\Http\Controllers\FakeReportController::class, 'index'])->middleware('can:orders.approve')->name('fake-reports.index');
+    Route::post('/fake-reports/{id}', [\App\Http\Controllers\FakeReportController::class, 'decide'])->whereNumber('id')->middleware('can:orders.approve')->name('fake-reports.decide');
     Route::post('/desk/next', [DeskController::class, 'takeNext'])->middleware('can:orders.take')->name('desk.next');
     Route::get('/desk/notice/{order}', [DeskController::class, 'fromNotice'])->whereNumber('order')->name('desk.notice');
     Route::get('/desk/pulse', [DeskController::class, 'pulse'])->middleware('can:orders.take')->name('desk.pulse');

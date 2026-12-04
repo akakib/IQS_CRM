@@ -93,6 +93,15 @@ class Units
         return $qty;
     }
 
+    /**
+     * The listed size a custom line was cut from ("1kg"), when its name no longer says it (OrderService::customItem
+     * leaves a size variant out). Shown faint to managers and moderators only, never to the packers (owner 2026-12-04).
+     */
+    public static function customFrom(?string $customUnit, ?string $variantName): ?string
+    {
+        return $customUnit && $variantName && $variantName !== 'Default' && self::sizeFromName($variantName) ? $variantName : null;
+    }
+
     /** @return list<string> */
     public static function keys(): array
     {

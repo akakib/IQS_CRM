@@ -581,6 +581,23 @@ class PackagingTest extends TestCase
         $this->actingAs($this->packer)->get('/packaging?show=hold')->assertSee('Out of stock')->assertDontSee('Waiting for manager');
     }
 
+    public function test_a_custom_line_shows_the_amount_to_the_packer_and_the_listed_size_faint_to_managers_only(): void
+    {
+        DB::table('product_variants')->where('id', $this->dates->id)->update(['name' => '1kg', 'size_qty' => 1000, 'size_unit' => 'g']);
+        $a = $this->booked('01811111114', [['variant_id' => $this->dates->id, 'qty' => 1, 'custom' => 1, 'custom_qty' => 3, 'custom_unit' => 'kg', 'custom_price' => 1500]]);
+        $this->actingAs($this->packer)->post(route('packaging.next-batch'));
+        // The packer: the amount and its price, never the size it is cut from.
+        $this->get('/packaging?show=ongoing')->assertSee('Dates · 3 kg (custom)')->assertSee('৳1,500')->assertDontSee('from 1kg')->assertDontSee('1kg');
+        $reason = DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', 'item_not_found')->value('id');
+        $this->post(route('packaging.hold', $a->id), ['reason_id' => $reason, 'variant_ids' => [$this->dates->id]])->assertSessionHasNoErrors();
+        $this->get('/packaging?show=hold')->assertSee('Missing')->assertSee('Dates · 3 kg (custom)')->assertDontSee('1kg');
+        // Managers: the size it came from, faint; on the missing-item page what this order asked for.
+        $this->actingAs($this->desk)->get('/packaging?show=hold')->assertSee('Dates · 3 kg (custom)')->assertSee('from 1kg');
+        $this->get(route('packaging.issues'))->assertSee('Dates · 1kg')->assertSee($a->order_no.' (3 kg custom)');
+        $this->get(route('orders.show', $a))->assertSee('from 1kg');
+        $this->get('/desk?order='.$a->id)->assertSee('from 1kg');
+    }
+
     public function test_a_packer_holds_only_the_order_in_their_hands(): void
     {
         $order = $this->booked('01712345641', [['variant_id' => $this->dates->id, 'qty' => 1]]);

@@ -174,7 +174,7 @@
                     // owner 2026-12-02): either way the card is red and says so, instead of Done just turning into Print label.
                     $stale = ! $repack && ((bool) ($o->is_stale ?? false) || ($label && $label->printed_at && ! $printed));
                     $popItems = $its->map(fn ($i) => ['name' => $i->name_snapshot, 'pack' => $pack($i), 'price' => $price($i), 'image' => $i->image_url])->values();
-                    $holdItems = $its->filter(fn ($i) => $i->variant_id)->unique('variant_id')->map(fn ($i) => ['id' => (int) $i->variant_id, 'name' => $i->name_snapshot, 'pack' => $pack($i), 'image' => $i->image_url])->values();
+                    $holdItems = $its->filter(fn ($i) => $i->variant_id)->unique('variant_id')->map(fn ($i) => ['id' => (int) $i->variant_id, 'name' => $i->name_snapshot, 'pack' => $pack($i), 'price' => $price($i), 'image' => $i->image_url])->values();
                 @endphp
                 <div @class(['rounded-2xl border bg-white p-4', 'border-red-400 bg-red-50' => $repack || $stale, 'border-gray-200' => ! $repack && ! $stale])>
                     <div class="flex items-start justify-between gap-3">
@@ -251,7 +251,7 @@
                         <label class="flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2 text-sm" :class="hold.picked.includes(i.id) ? 'border-red-400 bg-red-50 text-red-900' : 'border-gray-200 text-gray-800'">
                             <input type="checkbox" name="variant_ids[]" :value="i.id" x-model.number="hold.picked" :disabled="!missing.includes(Number(hold.reason))" class="h-5 w-5 shrink-0 rounded border-gray-300 text-red-600">
                             <x-product-thumb x-src="i.image" />
-                            <span class="min-w-0 flex-1"><span x-text="i.name"></span><b class="block text-gray-900" x-text="i.pack"></b></span>
+                            <span class="min-w-0 flex-1"><span x-text="i.name"></span><span class="block"><b class="text-gray-900" x-text="i.pack"></b> <span class="font-medium text-gray-600" x-text="'· ' + i.price"></span></span></span>
                         </label>
                     </template>
                 </div>

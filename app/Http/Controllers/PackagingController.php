@@ -161,7 +161,9 @@ class PackagingController extends Controller
                 DB::raw('(SELECT barcode FROM shipment_labels l WHERE l.order_id = o.id AND l.voided_at IS NULL ORDER BY l.id DESC LIMIT 1) as label')]);
         // On hold: the items the packer said are missing (owner 2026-12-03), and whether a manager has decided yet.
         $missingOf = $held->isEmpty() ? collect() : DB::table('stock_issue_reports as r')->join('product_variants as v', 'v.id', '=', 'r.variant_id')->join('products as p', 'p.id', '=', 'v.product_id')
-            ->whereIn('r.order_id', $held->pluck('id'))->orderBy('r.id')->get(['r.order_id', 'r.status', 'p.name as product', 'v.name as variant'])->groupBy('order_id');
+            ->leftJoin('order_items as i', fn ($j) => $j->on('i.order_id', '=', 'r.order_id')->on('i.variant_id', '=', 'r.variant_id'))
+            ->whereIn('r.order_id', $held->pluck('id'))->orderBy('r.id')->get(['r.id', 'r.order_id', 'r.status', 'p.name as product', 'v.name as variant', 'i.name_snapshot as line', 'i.custom_unit', 'i.line_total'])
+            ->unique('id')->groupBy('order_id');
         $queue = DB::table('orders as o')
             ->leftJoin('users as m', 'm.id', '=', 'o.moderator_id')->leftJoin('users as p', 'p.id', '=', 'o.packer_id')
             ->whereRaw($inQueue)->when(in_array($filter, ['today', 'packed'], true), fn ($q) => $q->whereRaw('0 = 1'))
@@ -750,7 +752,16 @@ class PackagingController extends Controller
                 ->join('products as p', 'p.id', '=', 'v.product_id')->leftJoin('users as u', 'u.id', '=', 'r.reported_by')
                 ->leftJoin('orders as o', 'o.id', '=', 'r.order_id')
                 ->where('r.status', 'open')->orderBy('r.id')
-                ->get(['r.*', 'p.name as product', 'p.image_url', 'v.name as variant', 'v.sku', 'v.shelf_code', 'u.name as reporter', 'o.order_no'])
+                ->get(['r.*', 'p.name as product', 'p.image_url', 'v.name as variant', 'v.sku', 'v.shelf_code', 'u.name as reporter', 'o.order_no',
+                    // What the order asked for (a custom amount says it: 3 kg out of the 1kg item), so the manager can tell
+                    // "none left" from "not enough for this one" (owner 2026-12-04).
+                    DB::raw('(SELECT i.custom_unit FROM order_items i WHERE i.order_id = r.order_id AND i.variant_id = r.variant_id AND i.custom_unit IS NOT NULL LIMIT 1) as custom_unit'),
+                    DB::raw('(SELECT i.custom_qty FROM order_items i WHERE i.order_id = r.order_id AND i.variant_id = r.variant_id AND i.custom_unit IS NOT NULL LIMIT 1) as custom_qty')])
+                ->map(function ($r) {
+                    $r->order_no = $r->order_no && $r->custom_unit ? $r->order_no.' ('.\App\Support\Units::customLabel($r->custom_qty, $r->custom_unit).' '.__('custom').')' : $r->order_no;
+
+                    return $r;
+                })
                 // One card per item: every order it was missing from is named on it (one decision answers them all).
                 ->groupBy('variant_id')->map(function ($rows) {
                     $first = clone $rows->first();

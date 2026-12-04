@@ -76,6 +76,12 @@ class StockIssueService
                 }
             }
             $this->notifications->markActed('stock_issue', $report->id);
+            // "In stock" (owner 2026-12-04): the item is there, so it is the same as stock coming in. Marked in stock if
+            // anyone had it out, and the orders held for it go back on their own (packer-held ones to packing).
+            if ($decision === 'dismiss') {
+                $this->products->setAvailability([$report->variant_id], 'in_stock', $by->id, null, __('From packer report: it is there'));
+                app(\App\Services\Orders\AvailabilityEffects::class)->release((int) $report->variant_id);
+            }
         });
     }
 }

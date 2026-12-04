@@ -58,9 +58,9 @@ class AvailabilityEffects
         }
     }
 
-    private function release(int $variantId): void
+    public function release(int $variantId): void
     {
-        $awaiting = DB::table('status_reasons')->where('reason_type', 'hold')->whereIn('system_key', ['awaiting_stock', 'stock_out'])->pluck('id');
+        $awaiting = DB::table('status_reasons')->where('reason_type', 'hold')->whereIn('system_key', ['awaiting_stock', 'stock_out', 'item_not_found'])->pluck('id');
         $orders = Order::where('status_id', OrderStatus::idFor('hold'))->whereIn('hold_reason_id', $awaiting)
             ->whereIn('id', DB::table('order_items')->select('order_id')->where('variant_id', $variantId))
             ->orderBy('id')->get();
@@ -73,6 +73,20 @@ class AvailabilityEffects
                 continue;
             }
             try {
+                // Held by a packer (booked, labelled, the box set aside): straight back to packing with its label and
+                // booking, the packers and its moderator told (owner 2026-12-04). The packer's ask is answered by the stock.
+                if ($order->packaging_sent_at && $order->active_shipment_id) {
+                    $this->machine->transition($order, 'ready_for_packaging', null, 'system', null, __('Stock arrived: back to packing.'));
+                    DB::table('stock_issue_reports')->where('order_id', $order->id)->where('status', 'open')->update(['status' => 'dismissed', 'resolved_at' => now()]);
+                    DB::table('orders')->where('id', $order->id)->update(['stock_issue_flag' => false]);
+                    $this->notifications->send('order_held_for_stock', __(':no: stock arrived, back to packing', ['no' => $order->order_no]), null, [
+                        'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'only' => true,
+                        'user_ids' => array_values(array_unique(array_filter(array_merge([$order->moderator_id], $this->packerIds())))),
+                    ]);
+                    $released[] = $order->id;
+
+                    continue;
+                }
                 if ($this->orders->resumeTarget($order) === 'confirmed') {
                     $this->machine->transition($order, 'confirmed', null, 'system', null, __('Stock arrived: released (first come, first served).'));
                 } else {
@@ -91,5 +105,12 @@ class AvailabilityEffects
                 'remaining_waiting_qty' => null, 'user_id' => auth()->id(), 'created_at' => now(),
             ]);
         }
+    }
+
+    /** @return list<int> the active packers */
+    private function packerIds(): array
+    {
+        return DB::table('user_roles as ur')->join('roles as r', 'r.id', '=', 'ur.role_id')->join('users as u', 'u.id', '=', 'ur.user_id')
+            ->where('r.system_key', 'packaging')->whereNull('r.deleted_at')->where('u.is_active', true)->distinct()->pluck('ur.user_id')->map(fn ($id) => (int) $id)->all();
     }
 }

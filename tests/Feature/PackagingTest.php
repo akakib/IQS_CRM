@@ -634,6 +634,67 @@ class PackagingTest extends TestCase
         $this->post(route('packaging.brought', $a->id))->assertSessionHas('error'); // twice: refused, said in words
     }
 
+    public function test_stock_coming_in_sends_packer_held_orders_back_to_packing_and_tells_packers_and_moderators(): void
+    {
+        \Illuminate\Support\Facades\Artisan::call('notifications:sync');
+        $a = $this->booked('01811111118', [['variant_id' => $this->dates->id, 'qty' => 1]]);
+        $b = $this->booked('01811111119', [['variant_id' => $this->dates->id, 'qty' => 1], ['variant_id' => $this->nuts->id, 'qty' => 1]]);
+        $c = $this->booked('01811111120', [['variant_id' => $this->nuts->id, 'qty' => 1]]);
+        $this->actingAs($this->packer)->post(route('packaging.next-batch'));
+        $stock = DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', 'stock_out')->value('id');
+        foreach ([$a, $b] as $o) {
+            $this->post(route('packaging.hold', $o->id), ['reason_id' => $stock, 'variant_ids' => [$this->dates->id]])->assertSessionHasNoErrors();
+        }
+        $this->post(route('packaging.hold', $c->id), ['reason_id' => $stock, 'variant_ids' => [$this->nuts->id]])->assertSessionHasNoErrors();
+        $label = DB::table('shipment_labels')->where('order_id', $a->id)->whereNull('voided_at')->value('barcode');
+
+        // The manager marks dates out of stock, nuts too; then dates come back in.
+        $products = app(\App\Services\Catalog\ProductService::class);
+        $products->setAvailability([$this->dates->id, $this->nuts->id], 'out_of_stock', $this->desk->id);
+        $products->setAvailability([$this->dates->id], 'in_stock', $this->desk->id);
+        // A: only dates, back to packing with its label and booking. B: nuts still out, stays on hold. C: nuts, stays.
+        $this->assertSame(['ready_for_packaging', 'hold', 'hold'], [$this->key($a), $this->key($b), $this->key($c)]);
+        $this->assertSame($label, DB::table('shipment_labels')->where('order_id', $a->id)->whereNull('voided_at')->value('barcode'));
+        $this->assertFalse((bool) $a->fresh()->stock_issue_flag);
+        foreach ([$this->packer->id, $a->moderator_id] as $id) {
+            $this->assertDatabaseHas('app_notifications', ['user_id' => $id, 'title' => $a->order_no.': stock arrived, back to packing']);
+        }
+        $this->actingAs($this->packer)->get('/packaging?show=ongoing')->assertSee($a->order_no);
+
+        // The manager's "In stock" on the packer's report does the same: nuts were there all along.
+        $products->setAvailability([$this->nuts->id], 'in_stock', $this->desk->id); // B and C now free by stock as well
+        $this->assertSame(['ready_for_packaging', 'ready_for_packaging'], [$this->key($b), $this->key($c)]);
+    }
+
+    public function test_the_managers_in_stock_answer_sends_the_held_order_back_to_packing(): void
+    {
+        $a = $this->booked('01811111121', [['variant_id' => $this->nuts->id, 'qty' => 1]]);
+        $this->actingAs($this->packer)->post(route('packaging.next-batch'));
+        $stock = DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', 'stock_out')->value('id');
+        $this->post(route('packaging.hold', $a->id), ['reason_id' => $stock, 'variant_ids' => [$this->nuts->id]])->assertSessionHasNoErrors();
+        $this->actingAs($this->desk)->get(route('packaging.issues'))->assertSee('In stock')->assertDontSee('dismiss)');
+        $id = DB::table('stock_issue_reports')->where('order_id', $a->id)->value('id');
+        $this->post(route('packaging.issues.resolve', $id), ['decision' => 'dismiss'])->assertSessionHasNoErrors();
+        $this->assertSame('ready_for_packaging', $this->key($a));
+        $this->assertSame('in_stock', $this->nuts->fresh()->availability_status);
+    }
+
+    public function test_on_hold_says_for_how_long_and_turns_red_after_three_days(): void
+    {
+        $a = $this->booked('01811111122', [['variant_id' => $this->nuts->id, 'qty' => 1]]);
+        $this->actingAs($this->packer)->post(route('packaging.next-batch'));
+        $damaged = DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', 'item_damaged')->value('id');
+        $this->post(route('packaging.hold', $a->id), ['reason_id' => $damaged])->assertSessionHasNoErrors();
+        $event = DB::table('order_events')->where('order_id', $a->id)->where('to_status_id', \App\Models\OrderStatus::idFor('hold'))->value('id');
+        $at = fn ($t) => DB::table('order_events')->where('id', $event)->update(['created_at' => $t]);
+        $at(now()->subHours(5));
+        $this->get('/packaging?show=hold')->assertSee('On hold 5 h')->assertDontSee('bg-red-600 text-white">On hold', false);
+        $at(now()->subDays(3)->addHour());
+        $this->get('/packaging?show=hold')->assertSee('On hold 2 days')->assertDontSee('bg-red-600 text-white">On hold', false);
+        $at(now()->subDays(3)->subHour());
+        $this->get('/packaging?show=hold')->assertSee('bg-red-600 text-white">On hold 3 days', false)->assertSee('border-2 border-red-500 bg-red-100', false);
+    }
+
     public function test_a_packer_holds_only_the_order_in_their_hands(): void
     {
         $order = $this->booked('01712345641', [['variant_id' => $this->dates->id, 'qty' => 1]]);

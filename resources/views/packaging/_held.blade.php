@@ -1,8 +1,18 @@
 {{-- Orders on hold in the shop (reached the packers, then held): the full page and the packer's page. --}}
             @forelse ($heldInShop as $h)
-                @php $godown = ($h->reason_key ?? null) === 'in_godown'; @endphp
+                @php
+                    $godown = ($h->reason_key ?? null) === 'in_godown';
+                    // How long on hold (owner 2026-12-04): minutes, hours, then days; more than 3 days turns the card red.
+                    $mins = ($h->hold_since ?? null) ? (int) \Illuminate\Support\Carbon::parse($h->hold_since)->diffInMinutes(now(), true) : null;
+                    $late = $mins !== null && $mins > 3 * 24 * 60;
+                    $since = $mins === null ? null : match (true) {
+                        $mins < 60 => __(':n min', ['n' => max(1, $mins)]),
+                        $mins < 24 * 60 => __(':n h', ['n' => intdiv($mins, 60)]),
+                        default => trans_choice(':count day|:count days', intdiv($mins, 24 * 60), ['count' => intdiv($mins, 24 * 60)]),
+                    };
+                @endphp
                 {{-- In godown or shop (owner 2026-12-04): on top, blue (in stock, only to be brought), with the one button. --}}
-                <div @class(['rounded-xl border p-4', 'border-blue-300 bg-blue-50' => $godown, 'border-amber-300 bg-amber-50' => ! $godown])>
+                <div @class(['rounded-xl border p-4', 'border-2 border-red-500 bg-red-100' => $late, 'border-blue-300 bg-blue-50' => $godown && ! $late, 'border-amber-300 bg-amber-50' => ! $godown && ! $late])>
                     <div class="flex flex-wrap items-start justify-between gap-2">
                         <div class="min-w-0">
                             <p class="font-mono text-base font-bold text-gray-900">{{ $h->order_no }} @if ($h->label)<span class="text-sm font-medium text-gray-600">· {{ __('Label :l', ['l' => $h->label]) }}</span>@endif</p>
@@ -11,10 +21,10 @@
                             {{-- The item the packer said is missing, and where the manager's decision stands. --}}
                             @foreach (($missingOf ?? collect())->get($h->id, collect()) as $m)
                                 <p class="mt-1 text-sm text-gray-800">@if (in_array($m->status, ['elsewhere'], true))<span class="font-semibold text-blue-800">{{ __('Bring') }}:</span>@else<span class="font-semibold text-red-700">{{ __('Missing') }}:</span>@endif {{ $m->line ?: $m->product.($m->variant !== 'Default' ? ' · '.$m->variant : '') }}@if ($m->line_total !== null) <span class="font-medium text-gray-600">· ৳{{ number_format((float) $m->line_total, fmod((float) $m->line_total, 1) == 0 ? 0 : 2) }}</span>@endif
-                                    @if ($m->status !== 'elsewhere')<span @class(['ml-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium', 'bg-amber-100 text-amber-800' => $m->status === 'open', 'bg-red-100 text-red-800' => $m->status !== 'open' && $m->status !== 'dismissed', 'bg-gray-100 text-gray-700' => $m->status === 'dismissed'])>{{ ['open' => __('Waiting for manager'), 'marked_out_of_stock' => __('Out of stock'), 'marked_pre_order' => __('Pre-order'), 'dismissed' => __('Manager: it is there')][$m->status] ?? $m->status }}</span>@endif</p>
+                                    @if ($m->status !== 'elsewhere')<span @class(['ml-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium', 'bg-amber-100 text-amber-800' => $m->status === 'open', 'bg-red-100 text-red-800' => $m->status !== 'open' && $m->status !== 'dismissed', 'bg-gray-100 text-gray-700' => $m->status === 'dismissed'])>{{ ['open' => __('Waiting for manager'), 'marked_out_of_stock' => __('Out of stock'), 'marked_pre_order' => __('Pre-order'), 'dismissed' => __('In stock')][$m->status] ?? $m->status }}</span>@endif</p>
                             @endforeach
                         </div>
-                        <span class="shrink-0 text-right text-xs text-gray-500">{{ $h->ship_district ?: '-' }}@if ($h->moderator)<br>{{ __('by :n', ['n' => $h->moderator]) }}@endif</span>
+                        <span class="shrink-0 text-right text-xs text-gray-500">@if ($since)<span @class(['mb-0.5 inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold', 'bg-red-600 text-white' => $late, 'bg-white text-gray-700 ring-1 ring-gray-200' => ! $late])>{{ __('On hold :t', ['t' => $since]) }}</span><br>@endif{{ $h->ship_district ?: '-' }}@if ($h->moderator)<br>{{ __('by :n', ['n' => $h->moderator]) }}@endif</span>
                     </div>
                     @if ($godown && auth()->user()->can('packaging.create'))
                         <form method="POST" action="{{ route('packaging.brought', $h->id) }}" class="mt-3">

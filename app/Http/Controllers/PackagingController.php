@@ -161,7 +161,9 @@ class PackagingController extends Controller
             ->orderByRaw("CASE WHEN r.system_key = 'in_godown' THEN 0 ELSE 1 END")
             ->orderBy('o.created_at')->orderBy('o.id')->limit(100)
             ->get(['o.id', 'o.order_no', 'o.ship_district', 'o.hold_note', 'o.hold_expected_date', 'o.updated_at', 'r.label_en as reason', 'r.system_key as reason_key', 'm.name as moderator',
-                DB::raw('(SELECT barcode FROM shipment_labels l WHERE l.order_id = o.id AND l.voided_at IS NULL ORDER BY l.id DESC LIMIT 1) as label')]);
+                DB::raw('(SELECT barcode FROM shipment_labels l WHERE l.order_id = o.id AND l.voided_at IS NULL ORDER BY l.id DESC LIMIT 1) as label'),
+                // Since when (owner 2026-12-04): shown on the card, red after 3 days.
+                DB::raw('(SELECT MAX(e.created_at) FROM order_events e WHERE e.order_id = o.id AND e.to_status_id = '.(int) OrderStatus::idFor('hold').') as hold_since')]);
         // On hold: the items the packer said are missing (owner 2026-12-03), and whether a manager has decided yet.
         $missingOf = $held->isEmpty() ? collect() : DB::table('stock_issue_reports as r')->join('product_variants as v', 'v.id', '=', 'r.variant_id')->join('products as p', 'p.id', '=', 'v.product_id')
             ->leftJoin('order_items as i', fn ($j) => $j->on('i.order_id', '=', 'r.order_id')->on('i.variant_id', '=', 'r.variant_id'))

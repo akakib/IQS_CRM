@@ -27,6 +27,7 @@ class NotificationSeeder extends Seeder
         'return_problem' => [['role', 'manager', true, true]],
         'orders_unassigned' => [['role', 'manager', true, true]],
         'hold_limit_request' => [['role', 'manager', true, false]],
+        'after_sale' => [['role', 'manager', true, false], ['role', 'owner', true, false]],
         'fake_order_report' => [['role', 'manager', true, false], ['role', 'owner', true, false]],
         'order_left_idle' => [['role', 'manager', true, true]],
         'order_held_in_shop' => [['role', 'packaging', true, true]],

@@ -136,6 +136,10 @@ Route::middleware('auth')->group(function () {
     Route::post('/desk/orders/{order}/fake', [\App\Http\Controllers\FakeReportController::class, 'ask'])->middleware(['can:orders.edit', 'throttle:10,1'])->name('fake-reports.ask');
     Route::get('/fake-reports', [\App\Http\Controllers\FakeReportController::class, 'index'])->middleware('can:orders.approve')->name('fake-reports.index');
     Route::post('/fake-reports/{id}', [\App\Http\Controllers\FakeReportController::class, 'decide'])->whereNumber('id')->middleware('can:orders.approve')->name('fake-reports.decide');
+    Route::post('/orders/{order}/after-sale', [\App\Http\Controllers\AfterSaleController::class, 'ask'])->whereNumber('order')->middleware(['can:orders.edit', 'throttle:10,1'])->name('after-sales.ask');
+    Route::get('/exchange-refund', [\App\Http\Controllers\AfterSaleController::class, 'index'])->middleware('can:orders.approve')->name('after-sales.index');
+    Route::post('/exchange-refund/{id}', [\App\Http\Controllers\AfterSaleController::class, 'decide'])->whereNumber('id')->middleware('can:orders.approve')->name('after-sales.decide');
+    Route::post('/exchange-refund/{id}/received', [\App\Http\Controllers\AfterSaleController::class, 'receive'])->whereNumber('id')->middleware('can:orders.approve')->name('after-sales.receive');
     Route::post('/desk/next', [DeskController::class, 'takeNext'])->middleware('can:orders.take')->name('desk.next');
     Route::get('/desk/notice/{order}', [DeskController::class, 'fromNotice'])->whereNumber('order')->name('desk.notice');
     Route::get('/desk/pulse', [DeskController::class, 'pulse'])->middleware('can:orders.take')->name('desk.pulse');

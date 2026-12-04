@@ -22,6 +22,7 @@ use Illuminate\Support\Facades\DB;
  *   returns   the courier's charge for a return (kept on the order) + items that came back
  *             damaged or did not come back (not in the parcel), at cost. Good ones are on the shelf.
  *   refunds   money given back or kept as the customer's credit comes off revenue
+ *   exchange  an exchange order's credit is not revenue; pieces sent back good after delivery come off cogs
  *   credit    an order counts for confirmed_by (who held it when confirmed), not whoever holds it now
  */
 class OrderProfit
@@ -50,6 +51,12 @@ class OrderProfit
         $keptCost = "(SELECT COALESCE(SUM(rk.qty * COALESCE(ik.cost_price_snapshot, 0)), 0) FROM return_items rk JOIN order_items ik ON ik.id = rk.order_item_id
             WHERE rk.order_id = o.id AND rk.`condition` = 'kept')";
         $refunds = "(SELECT COALESCE(SUM(rp.amount), 0) FROM order_payments rp WHERE rp.order_id = o.id AND rp.payment_type = 'refund' AND rp.status = 'verified')";
+        // An exchange order's items are paid by the exchange credit: not new money (the first order has it).
+        $exchangeCredit = "(SELECT COALESCE(SUM(xp.amount), 0) FROM order_payments xp JOIN payment_methods xm ON xm.id = xp.method_id
+            WHERE xp.order_id = o.id AND xm.system_key = 'exchange' AND xp.status = 'verified')";
+        // Pieces the customer sent back after delivery (exchange or refund) that went on the shelf are no longer sold.
+        $goodBack = "(SELECT COALESCE(SUM(ab.good_qty * COALESCE(ib.cost_price_snapshot, 0)), 0) FROM after_sale_items ab JOIN order_items ib ON ib.id = ab.order_item_id
+            WHERE ib.order_id = o.id AND ab.good_qty > 0)";
         $lostItems = "(SELECT COALESCE(SUM(ri.qty * COALESCE(ii.cost_price_snapshot, 0)), 0) FROM return_items ri JOIN order_items ii ON ii.id = ri.order_item_id
             WHERE ri.order_id = o.id AND ri.`condition` IN ('damaged', 'missing'))";
 
@@ -61,9 +68,9 @@ class OrderProfit
             ->when($channel, fn ($q) => $q->where('o.channel', $channel))
             ->selectRaw("o.id, o.order_no, o.channel, o.ad_source, COALESCE(o.confirmed_by, o.moderator_id) as moderator_id, f.final_at,
                 CASE WHEN $isDelivered THEN 1 ELSE 0 END as delivered,
-                (CASE WHEN $isDelivered THEN $collected + o.advance_verified ELSE o.advance_verified END) - $refunds as revenue,
+                (CASE WHEN $isDelivered THEN $collected + o.advance_verified ELSE o.advance_verified END) - $refunds - $exchangeCredit as revenue,
                 COALESCE(o.return_charge, 0) + $lostItems as returns,
-                CASE WHEN NOT $isDelivered THEN 0 WHEN $received THEN $keptCost ELSE $cogs * (CASE WHEN $share < 1 THEN $share ELSE 1 END) END as cogs,
+                CASE WHEN NOT $isDelivered THEN 0 WHEN $received THEN $keptCost ELSE $cogs * (CASE WHEN $share < 1 THEN $share ELSE 1 END) - $goodBack END as cogs,
                 COALESCE(s.payout_charge, s.delivery_charge, o.delivery_charge) as delivery,
                 CASE WHEN $isDelivered THEN $collected * $pct ELSE 0 END as cod_fee,
                 $packaging as packaging,

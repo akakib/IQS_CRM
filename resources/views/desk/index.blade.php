@@ -538,6 +538,7 @@
                                 <p class="text-xs text-gray-500">{{ __('COD :c · delivery :d', ['c' => $money($order->cod_amount), 'd' => $money($order->delivery_charge)]) }}</p>
                                 {{-- Booked by mistake, wider screens: beside Give to someone when that bar shows, else here, under the amount. Phone: in the courier box below. --}}
                                 @unless ($reassign)<x-take-back :order="$order" class="mt-2 flex justify-end text-left" />@endunless
+                                <x-after-sale :order="$order" class="mt-2 text-right" />
                             </div>
                         </div>
 

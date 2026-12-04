@@ -7,7 +7,7 @@
     $routeName = request()->route()?->getName();
     $backUrl = null;
     if ($routeName && ! in_array($routeName, $menuRoutes, true)) {
-        $parent = ['calls.work' => 'calls.mine', 'journey.show' => 'customers.index', 'journey.index' => 'customers.index', 'breaks.reasons' => 'desk.control', 'hold-limits.index' => 'desk.control', 'fake-reports.index' => 'desk.control'][$routeName] ?? null;
+        $parent = ['calls.work' => 'calls.mine', 'journey.show' => 'customers.index', 'journey.index' => 'customers.index', 'breaks.reasons' => 'desk.control', 'hold-limits.index' => 'desk.control', 'fake-reports.index' => 'desk.control', 'after-sales.index' => 'desk.control'][$routeName] ?? null;
         for ($parts = explode('.', $routeName); ! $parent && count($parts) > 1; ) {
             array_pop($parts);
             $base = implode('.', $parts);

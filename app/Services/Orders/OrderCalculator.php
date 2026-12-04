@@ -55,7 +55,9 @@ class OrderCalculator
         $closed = in_array(\App\Models\OrderStatus::map()[$order->status_id]['key'] ?? null, ['cancelled', 'returned'], true);
         $order->advance_verified = round($advance, 2);
         $order->cod_amount = round(max(0, $grand - $advance), 2);
-        $order->refund_due = round(max(0, $checked - ($closed ? 0 : $grand) - $refunded), 2);
+        // A refund a manager approved after delivery (AfterSaleService) is owed too, on top of any overpaid advance.
+        $approved = (float) DB::table('after_sales')->where('order_id', $order->id)->where('kind', 'refund')->where('status', 'approved')->sum('amount');
+        $order->refund_due = round(max(0, max(0, $checked - ($closed ? 0 : $grand)) + $approved - $refunded), 2);
         $order->payment_status = match (true) {
             $order->refund_due > 0 => 'refund_due',
             $closed && $refunded > 0 => 'refunded',

@@ -26,6 +26,10 @@ class PointHooks
     {
         $trigger = self::STATUS_TRIGGERS[$to['key']] ?? null;
         // Report as fake (owner 2026-12-04): a manager approved it as fake, so the cancel cuts nobody's points.
+        // An exchange order (AfterSaleService) is service on a sale already made: no points for it either way.
+        if ($order->exchange_of_id) {
+            $trigger = null;
+        }
         if ($trigger === 'order_cancelled' && DB::table('fake_order_reports')->where('order_id', $order->id)->where('status', 'approved')->exists()) {
             $trigger = null;
         }

@@ -26,6 +26,7 @@ return [
         'orders_unassigned' => ['Orders waiting and nobody is active', 'urgent'],
         'booking_failed' => ['Courier booking failed', 'urgent'],
         'hold_limit_request' => ['More holds asked for, or the answer', 'normal'],
+        'after_sale' => ['Exchange or refund after delivery: asked, or the answer', 'normal'],
         'fake_order_report' => ['Order reported as fake, or the answer', 'urgent'],
         'scan_stopped' => ['A parcel was stopped at handover', 'urgent'],
         'return_problem' => ['Returned parcel: item damaged or missing, or not back in time', 'urgent'],

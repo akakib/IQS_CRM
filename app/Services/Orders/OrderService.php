@@ -54,7 +54,8 @@ class OrderService
                 ]);
             }
 
-            $items = $this->buildItems($data['items'] ?? [], $by, $source === 'webhook');
+            // An exchange (AfterSaleService) keeps the prices the customer paid on the first order.
+            $items = $this->buildItems($data['items'] ?? [], $by, $source === 'webhook' || ! empty($data['keep_prices']));
             $totals = $this->calculator->totals($items, $address->zone_id ?? ($data['zone_id'] ?? null), (float) ($data['order_discount'] ?? 0),
                 isset($data['delivery_charge']) ? (float) $data['delivery_charge'] : null);
 
@@ -96,6 +97,7 @@ class OrderService
                 'ad_source' => $data['ad_source'] ?? ($data['channel'] === 'web'
                     ? Order::sourceFromUtm($data['utm'] ?? null, \App\Services\Customers\CustomerStats::isRepeat($customer)) : null),
                 'ad_code' => isset($data['ad_code']) && trim((string) $data['ad_code']) !== '' ? mb_substr(trim((string) $data['ad_code']), 0, 100) : null,
+                'exchange_of_id' => $data['exchange_of_id'] ?? null,
                 'is_duplicate_flag' => $duplicate,
                 'duplicate_of_no' => $twin?->order_no,
                 'duplicate_items' => $match['items'] ?? null,
@@ -132,7 +134,9 @@ class OrderService
             if (! empty($data['advance']['amount'])) {
                 $this->addPayment($order, $data['advance'] + ['payment_type' => 'advance'], $by);
             }
-            app(RefundService::class)->useCredit($order, $by); // money kept from an earlier order
+            if (empty($data['exchange_of_id'])) {
+                app(RefundService::class)->useCredit($order, $by); // money kept from an earlier order (an exchange is paid by the exchange)
+            }
 
             app(\App\Services\Tracking\TrackingService::class)->handle($order, 'order_created');
 

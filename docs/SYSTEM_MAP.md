@@ -67,6 +67,7 @@ Menu groups are in `config/menu.php` (an item shows only with its permission).
 | Returns | `returns.*`, `returns-report.*` | ReturnController, ReturnReportController | Packaging/ReturnService |
 | Parcel status (was Hotline) / delivery issues | `hotline.*`, `issues.*`, rider calls | HotlineController, RiderCallController | Orders/DeliveryIssueService, Work/RiderCallService |
 | Payments | `payments.*`, `cod.*`, `refunds.*` | PaymentController, CodPayoutController, RefundController | Orders/RefundService, Courier/PayoutImporter |
+| Exchange and refund after delivery | Exchange or refund button on a delivered order, `after-sales.index` (Control room) | AfterSaleController | Orders/AfterSaleService |
 | Customers | `customers.*` (list, one customer page with tabs, edit, merge, fraud check) | CustomerController | Customers/CustomerService, CustomerStats, CustomerJourney, FraudCheckService |
 | Order history import | `customers.history*` (upload CSV/Excel, fix rows, undo) | CustomerImportController | Customers/HistoryImport, ImportedOrders |
 | Call lists | `calls.lists*` (manager), `calls.mine`, `calls.work` (caller), `calls.proof` | CallListController | Calls/CallListService, CallProof |
@@ -120,6 +121,7 @@ Use these; never write a second version.
 | Stock changes | `Catalog/StockService` (a line in `stock_movements` for every change) |
 | Product writes | `Catalog/ProductService` |
 | Activity log | `ActivityLogger::log()` (`activity_log` table) |
+| Exchange or refund after delivery | `Orders/AfterSaleService` (`after_sales`, `after_sale_items`): asked on a delivered order (which pieces, why, who pays delivery, do the old pieces come back), a manager approves (their own request at once). Exchange = a new order `orders.exchange_of_id`, paid by an "Exchange" payment worth the pieces, at Record verified with the person who asked; no points, no ad tracking, the courier note asks the rider to take the old item. Refund = owed in `refund_due` (`OrderCalculator::applyPayments`), paid on Payments > Refunds. Pieces back: Good goes on the shelf. OrderProfit: the exchange credit is not revenue, good pieces back come off cogs |
 | Advance that the COD takes off | `orders.advance_verified`, set by `Orders/OrderCalculator::applyPayments()` (verified + trusted pending); the edit page reads it, never its own sum |
 | Block / unblock a customer (risk level), merge two customers | Managers only (`orders.approve`); `customers.edit` alone keeps the risk as it is |
 

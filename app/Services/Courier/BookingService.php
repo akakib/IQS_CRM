@@ -38,6 +38,8 @@ class BookingService
         // The courier takes each invoice once: after a deleted parcel the order is booked as IQ10007-2.
         $invoices = $orders->mapWithKeys(fn (Order $o) => [$o->order_no => self::invoiceFor($o)]);
         $byInvoice = $invoices->flip();
+        // An exchange whose old pieces come back: the rider is told on the parcel to take them (AfterSaleService).
+        $takeBack = DB::table('after_sales')->whereIn('exchange_order_id', $orders->pluck('id'))->where('item_back', 'back')->pluck('exchange_order_id')->flip();
         $requests = $orders->map(fn (Order $o) => new BookingRequest(
             invoice: $invoices[$o->order_no],
             // A mark ending in "_" joins the name (crm_Name); any other mark is followed by a space (T_CRM Name).
@@ -45,7 +47,7 @@ class BookingService
             recipientPhone: $o->ship_phone,
             recipientAddress: $testAddress !== '' ? $testAddress : collect([$o->ship_address, $o->ship_thana, $o->ship_district])->filter()->join(', '),
             codAmount: (float) $o->cod_amount,
-            note: $hotline ? __('Any problem: call :h', ['h' => $hotline]) : null,
+            note: trim((isset($takeBack[$o->id]) ? __('EXCHANGE: take the old item back from the customer.').' ' : '').($hotline ? __('Any problem: call :h', ['h' => $hotline]) : '')) ?: null,
         ))->values()->all();
 
         if ($requests === []) {

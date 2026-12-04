@@ -9,7 +9,7 @@
 <x-layouts.app :heading="__('Refunds')">
     @include('payments._tabs', ['active' => 'refunds'])
 
-    <p class="mb-4 text-sm text-gray-500">{{ __('Orders cancelled or returned after the customer paid. Give the money back (how, TrxID), or keep it as credit: it is used by itself on their next order.') }}</p>
+    <p class="mb-4 text-sm text-gray-500">{{ __('Orders cancelled or returned after the customer paid, and refunds a manager approved after delivery (Exchange and refund). Give the money back (how, TrxID), or keep it as credit: it is used by itself on their next order.') }}</p>
 
     <x-tabs :tabs="$tabs" :active="$tab" />
 

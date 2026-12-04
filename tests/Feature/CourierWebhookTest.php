@@ -128,6 +128,24 @@ class CourierWebhookTest extends TestCase
         $this->assertSame($n, DB::table('app_notifications')->count());
     }
 
+    public function test_a_parcel_handed_to_a_rider_that_steadfast_calls_unknown_is_urgent_for_the_managers_with_who_took_it(): void
+    {
+        // Owner 2026-12-04 (IQ11535): handed to the rider, then Steadfast said "unknown" while its own app said Returned.
+        $session = DB::table('handover_sessions')->insertGetId(['courier' => 'steadfast', 'pickup_date' => today(), 'rider_name' => 'Manik', 'rider_phone' => '01817179561', 'started_at' => now()]);
+        DB::table('scan_logs')->insert(['station' => 'handover', 'handover_session_id' => $session, 'code' => 'X', 'order_id' => $this->order->id, 'result' => 'ok', 'created_at' => '2026-12-01 22:52:00']);
+        foreach ([1, 2, 3] as $i) {
+            $this->courierSays('unknown');
+        }
+        $text = 'Handed to rider Manik 01817179561 on 01 Dec, 10:52 PM, but Steadfast says unknown. Ask Steadfast support and the rider where the parcel is.';
+        $this->assertSame($text, DB::table('delivery_issues')->where('order_id', $this->order->id)->value('note'));
+        $this->assertDatabaseHas('order_notes', ['order_id' => $this->order->id, 'body' => $text]);
+        $managers = app(\App\Services\Orders\DeskService::class)->managerIds();
+        $this->assertNotEmpty($managers);
+        foreach ($managers as $id) {
+            $this->assertDatabaseHas('app_notifications', ['user_id' => $id, 'title' => $this->order->order_no.': '.$text, 'priority' => 'urgent']);
+        }
+    }
+
     public function test_unknown_twice_then_a_real_answer_starts_the_count_again(): void
     {
         $say = fn (string $st, int $m) => $this->courierSays($st);

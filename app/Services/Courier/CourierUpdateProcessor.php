@@ -127,10 +127,19 @@ class CourierUpdateProcessor
             return 'unknown_waiting';
         }
         if ($target === null) {
-            // "unknown": the courier has no such parcel. Said plainly, with what to check (owner 2026-12-01).
-            $this->openIssue($order, $shipment, self::ISSUE_TYPE[$status] ?? 'other', $status === 'unknown'
-                ? __('The parcel was not found at Steadfast. Check whether it was a test order or a wrong entry.')
-                : __('Courier status: :s', ['s' => str_replace('_', ' ', $status)]));
+            // "unknown": the courier has no such parcel. Said plainly, with what to check (owner 2026-12-01). A parcel we
+            // already handed to a rider is not a test or a wrong entry (owner 2026-12-04, IQ11535): it may be lost between
+            // the rider and Steadfast, so the managers are told who took it and when, as urgent.
+            $handover = $status === 'unknown' ? DB::table('scan_logs as l')->leftJoin('handover_sessions as h', 'h.id', '=', 'l.handover_session_id')
+                ->where('l.order_id', $order->id)->whereNotNull('l.handover_session_id')->whereIn('l.result', ['ok', 'relabel_done'])
+                ->orderByDesc('l.id')->first(['l.created_at', 'h.rider_name', 'h.rider_phone']) : null;
+            $this->openIssue($order, $shipment, self::ISSUE_TYPE[$status] ?? 'other', match (true) {
+                $handover !== null => __('Handed to :r on :d, but Steadfast says unknown. Ask Steadfast support and the rider where the parcel is.', [
+                    'r' => $handover->rider_name ? __('rider :n', ['n' => trim($handover->rider_name.' '.($handover->rider_phone ?? ''))]) : __('the rider'),
+                    'd' => \Illuminate\Support\Carbon::parse($handover->created_at)->format('d M, g:i A')]),
+                $status === 'unknown' => __('The parcel was not found at Steadfast. Check whether it was a test order or a wrong entry.'),
+                default => __('Courier status: :s', ['s' => str_replace('_', ' ', $status)]),
+            }, $handover !== null);
             $this->mark($eventId, null);
 
             return 'issue_opened';
@@ -242,7 +251,7 @@ class CourierUpdateProcessor
         }
     }
 
-    private function openIssue(Order $order, object $shipment, string $type, string $note): void
+    private function openIssue(Order $order, object $shipment, string $type, string $note, bool $urgentToManagers = false): void
     {
         $open = DB::table('delivery_issues')->where('order_id', $order->id)->where('issue_type', $type)->whereNull('resolved_at')->exists();
         if ($open) {
@@ -259,7 +268,8 @@ class CourierUpdateProcessor
         $this->notifications->send('delivery_issue', __(':no: :n', ['no' => $order->order_no, 'n' => $note]), $order->ship_name, [
             'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'order_moderator_id' => $owner,
             'group_key' => 'delivery_issue:'.$order->id,
-        ] + ($owner ? [] : ['user_ids' => app(\App\Services\Orders\DeskService::class)->managerIds()]));
+        ] + ($urgentToManagers ? ['priority' => 'urgent', 'user_ids' => array_values(array_unique(array_filter(array_merge(app(\App\Services\Orders\DeskService::class)->managerIds(), [$owner]))))] : [])
+          + ($owner ? [] : ['user_ids' => app(\App\Services\Orders\DeskService::class)->managerIds()]));
     }
 
     /** Before delivery the courier's COD must be ours; a different one means the parcel was changed outside IQS. */

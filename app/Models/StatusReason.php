@@ -18,7 +18,7 @@ class StatusReason extends Model
      * (Deliver on a date = Customer asked to wait; Stock arriving = Waiting for stock). Still valid on old orders
      * and for the system; not offered when a person holds or cancels an order.
      */
-    public const NOT_PICKED_BY_STAFF = ['awaiting_stock', 'scheduled', 'advance_wait', 'item_not_found', 'item_damaged', 'no_advance', 'website_cancelled'];
+    public const NOT_PICKED_BY_STAFF = ['awaiting_stock', 'scheduled', 'advance_wait', 'item_not_found', 'item_damaged', 'in_godown', 'no_advance', 'website_cancelled'];
 
     /** @return array<int, string> id => label, only the reasons a person picks by hand */
     public static function staffOptions(string $type): array

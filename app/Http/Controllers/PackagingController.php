@@ -7,6 +7,7 @@ use App\Models\OrderStatus;
 use App\Models\StatusReason;
 use App\Models\User;
 use App\Services\ActivityLogger;
+use App\Services\Orders\OrderStateMachine;
 use App\Services\Packaging\BatchService;
 use App\Services\Packaging\LabelPrinter;
 use App\Services\Packaging\PackagingPause;
@@ -156,13 +157,15 @@ class PackagingController extends Controller
         $heldQuery = DB::table('orders as o')->where('o.status_id', OrderStatus::idFor('hold'))->whereNotNull('o.packaging_sent_at')->whereNotNull('o.active_shipment_id');
         $counts['hold'] = (clone $heldQuery)->count();
         $held = $filter !== 'hold' ? collect() : (clone $heldQuery)->leftJoin('status_reasons as r', 'r.id', '=', 'o.hold_reason_id')->leftJoin('users as m', 'm.id', '=', 'o.moderator_id')
+            // In godown or shop first (owner 2026-12-04): the ones the packer can bring and pack.
+            ->orderByRaw("CASE WHEN r.system_key = 'in_godown' THEN 0 ELSE 1 END")
             ->orderBy('o.created_at')->orderBy('o.id')->limit(100)
-            ->get(['o.id', 'o.order_no', 'o.ship_district', 'o.hold_note', 'o.hold_expected_date', 'o.updated_at', 'r.label_en as reason', 'm.name as moderator',
+            ->get(['o.id', 'o.order_no', 'o.ship_district', 'o.hold_note', 'o.hold_expected_date', 'o.updated_at', 'r.label_en as reason', 'r.system_key as reason_key', 'm.name as moderator',
                 DB::raw('(SELECT barcode FROM shipment_labels l WHERE l.order_id = o.id AND l.voided_at IS NULL ORDER BY l.id DESC LIMIT 1) as label')]);
         // On hold: the items the packer said are missing (owner 2026-12-03), and whether a manager has decided yet.
         $missingOf = $held->isEmpty() ? collect() : DB::table('stock_issue_reports as r')->join('product_variants as v', 'v.id', '=', 'r.variant_id')->join('products as p', 'p.id', '=', 'v.product_id')
             ->leftJoin('order_items as i', fn ($j) => $j->on('i.order_id', '=', 'r.order_id')->on('i.variant_id', '=', 'r.variant_id'))
-            ->whereIn('r.order_id', $held->pluck('id'))->orderBy('r.id')->get(['r.id', 'r.order_id', 'r.status', 'p.name as product', 'v.name as variant', 'i.name_snapshot as line', 'i.custom_unit', 'i.line_total'])
+            ->whereIn('r.order_id', $held->pluck('id'))->where('r.status', '!=', 'brought')->orderBy('r.id')->get(['r.id', 'r.order_id', 'r.status', 'p.name as product', 'v.name as variant', 'i.name_snapshot as line', 'i.custom_unit', 'i.line_total'])
             ->unique('id')->groupBy('order_id');
         $queue = DB::table('orders as o')
             ->leftJoin('users as m', 'm.id', '=', 'o.moderator_id')->leftJoin('users as p', 'p.id', '=', 'o.packer_id')
@@ -201,10 +204,14 @@ class PackagingController extends Controller
                 'versions' => $ids->isEmpty() ? collect() : DB::table('orders')->whereIn('id', $ids)->get(['id', 'label_version', 'current_version', 'cod_amount'])->keyBy('id'),
                 // A packer's reasons only (not the moderator's: advance, a date, the customer waits).
                 'cns' => $ids->isEmpty() ? collect() : DB::table('orders as o')->join('shipments as s', 's.id', '=', 'o.active_shipment_id')->whereIn('o.id', $ids)->pluck('s.consignment_id', 'o.id'),
-                'holdReasons' => DB::table('status_reasons')->where('reason_type', 'hold')->where('is_active', true)
-                    ->whereIn('system_key', ['item_not_found', 'item_damaged', 'stock_out'])->orderBy('sort_order')->pluck('label_en', 'id')->all() ?: StatusReason::options('hold'),
-                // The reasons that ask which item is missing (owner 2026-12-03): each item picked goes to the managers to approve as out of stock.
-                'missingReasons' => DB::table('status_reasons')->where('reason_type', 'hold')->whereIn('system_key', ['item_not_found', 'stock_out'])->pluck('id')->map(fn ($id) => (int) $id)->all(),
+                // The packer's three (owner 2026-12-04): Stock out (not anywhere), In godown or shop (there, to be brought),
+                // Damaged or wrong item. "Item not found" is gone: an item is in stock or it is not.
+                'holdReasons' => collect(['stock_out' => __('Stock out'), 'in_godown' => null, 'item_damaged' => null])
+                    ->map(fn ($label, $key) => [$this->packerReason($key), $label])->filter(fn ($r) => $r[0])
+                    ->mapWithKeys(fn ($r) => [$r[0]->id => $r[1] ?? $r[0]->label_en])->all() ?: StatusReason::options('hold'),
+                // Both ask which item: Stock out goes to the managers to approve; In godown or shop only tells them.
+                'missingReasons' => array_values(array_filter([$this->packerReason('stock_out')?->id])),
+                'godownReasons' => array_values(array_filter([$this->packerReason('in_godown')?->id])),
                 'missingOf' => $missingOf,
             ]);
         }
@@ -349,26 +356,63 @@ class PackagingController extends Controller
         return response()->json(['ok' => true, 'message' => $scans->finish($order, $data['items'], $request->user())]);
     }
 
+    private function packerReason(string $key): ?object
+    {
+        return DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', $key)->where('is_active', true)->first(['id', 'label_en']);
+    }
+
     /** The packer cannot finish it: Hold with a reason. */
     public function hold(Order $order, Request $request, ScanService $scans): RedirectResponse
     {
+        $key = DB::table('status_reasons')->where('id', $request->input('reason_id'))->value('system_key');
         $data = $request->validate([
             'reason_id' => ['required', Rule::exists('status_reasons', 'id')->where('reason_type', 'hold')],
             'note' => ['nullable', 'string', 'max:255'],
-            // Item missing / stock out: which item (owner 2026-12-03), at least one, from this order.
-            'variant_ids' => [Rule::requiredIf(fn () => DB::table('status_reasons')->where('id', $request->input('reason_id'))->whereIn('system_key', ['item_not_found', 'stock_out'])->exists()), 'array', 'max:50'],
+            // Stock out / in godown or shop: which item (owner 2026-12-03, 2026-12-04), at least one, from this order.
+            'variant_ids' => [Rule::requiredIf(in_array($key, ['item_not_found', 'stock_out', 'in_godown'], true)), 'array', 'max:50'],
             'variant_ids.*' => ['integer', Rule::in($order->items()->pluck('variant_id')->filter()->all())],
-        ], ['variant_ids.required' => __('Tick the item that is missing.'), 'variant_ids.*.in' => __('That item is not in this order.')]);
-        DB::transaction(function () use ($order, $data, $request, $scans) {
-            $scans->hold($order, (int) $data['reason_id'], $data['note'] ?? null, $request->user());
-            foreach (array_unique(array_map('intval', $data['variant_ids'] ?? [])) as $variantId) {
-                app(StockIssueService::class)->report($variantId, $order->id, null, $request->user(), $data['note'] ?? null);
+        ], ['variant_ids.required' => $key === 'in_godown' ? __('Tick the item to bring.') : __('Tick the item that is missing.'), 'variant_ids.*.in' => __('That item is not in this order.')]);
+        $ids = array_values(array_unique(array_map('intval', $data['variant_ids'] ?? [])));
+        $names = $order->items()->whereIn('variant_id', $ids)->pluck('name_snapshot')->unique()->join(', ');
+        DB::transaction(function () use ($order, $data, $request, $scans, $key, $ids, $names) {
+            $scans->hold($order, (int) $data['reason_id'], $data['note'] ?? null, $request->user(), $names ?: null);
+            foreach ($ids as $variantId) {
+                if ($key === 'in_godown') {
+                    // In stock, not at hand: kept on the order so On hold says what to bring. Not a stock issue: no flag,
+                    // nothing for the managers to decide, stock and website untouched.
+                    DB::table('stock_issue_reports')->insert(['order_id' => $order->id, 'variant_id' => $variantId, 'reported_by' => $request->user()->id,
+                        'note' => $data['note'] ?? null, 'status' => 'elsewhere', 'created_at' => now()]);
+                } else {
+                    app(StockIssueService::class)->report($variantId, $order->id, null, $request->user(), $data['note'] ?? null);
+                }
             }
         });
 
-        return back()->with('success', ($data['variant_ids'] ?? [])
-            ? __(':no is on hold. The managers were asked to mark the missing item out of stock.', ['no' => $order->order_no])
-            : __(':no is on hold. The moderator and admin were told.', ['no' => $order->order_no]));
+        return back()->with('success', match (true) {
+            $key === 'in_godown' => __(':no is on hold. Bring the item, then press Item brought in On hold.', ['no' => $order->order_no]),
+            $ids !== [] => __(':no is on hold. The managers were asked to mark the missing item out of stock.', ['no' => $order->order_no]),
+            default => __(':no is on hold. The moderator and admin were told.', ['no' => $order->order_no]),
+        });
+    }
+
+    /** In godown or shop, brought now (owner 2026-12-04): the packer sends it back to Ongoing; the moderator and managers are told. */
+    public function brought(Order $order, Request $request, OrderStateMachine $machine): RedirectResponse
+    {
+        $godown = $this->packerReason('in_godown')?->id;
+        if (! $godown || (int) $order->hold_reason_id !== (int) $godown || $order->status_id !== OrderStatus::idFor('hold')) {
+            return back()->with('error', __(':no is not waiting for an item from the godown or shop.', ['no' => $order->order_no]));
+        }
+        DB::transaction(function () use ($order, $request, $machine) {
+            $machine->transition($order, 'ready_for_packaging', $request->user(), 'scan', null, __('Item brought from the godown or shop'));
+            DB::table('stock_issue_reports')->where('order_id', $order->id)->where('status', 'elsewhere')->update(['status' => 'brought', 'resolved_by' => $request->user()->id, 'resolved_at' => now()]);
+            app(\App\Services\Orders\OrderService::class)->note($order, 'system', __('Item brought from the godown or shop by :n. Back to packing.', ['n' => $request->user()->name]), $request->user());
+            app(\App\Services\NotificationService::class)->send('order_held_by_packer', __(':no: item brought, back to packing', ['no' => $order->order_no]), __('By :n', ['n' => $request->user()->name]), [
+                'link' => route('orders.show', $order), 'subject' => ['order', $order->id],
+                'user_ids' => array_filter(array_merge([$order->moderator_id], app(\App\Services\Orders\DeskService::class)->managerIds())),
+            ]);
+        });
+
+        return redirect()->route('packaging.index', ['show' => 'ongoing'])->with('success', __(':no is back in Ongoing. Pack it.', ['no' => $order->order_no]));
     }
 
     /** Print every label in the queue that has not been printed yet. */

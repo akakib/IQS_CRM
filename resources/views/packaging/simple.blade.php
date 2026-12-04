@@ -31,7 +31,7 @@
 
 <x-layouts.app :heading="__('Packaging')">
 <div class="mx-auto max-w-2xl lg:max-w-none"><x-packaging-tabs active="packaging" /></div>
-<div class="mx-auto max-w-2xl lg:max-w-none" x-data="{ pop: null, hold: @js($holdOld), missing: @js($missingReasons ?? []),
+<div class="mx-auto max-w-2xl lg:max-w-none" x-data="{ pop: null, hold: @js($holdOld), missing: @js($missingReasons ?? []), godown: @js($godownReasons ?? []), picks(h) { const r = Number(h?.reason); return this.missing.includes(r) || this.godown.includes(r); },
         // Done = scan the label on the box first: only this order's label lets the yes through (the server checks it again).
         check(c) {
             const code = String(c || '').trim().toUpperCase(), ok = !!this.pop && code === this.pop.label;
@@ -242,27 +242,28 @@
                     </label>
                 @endforeach
             </div>
-            {{-- Item missing / stock out: which one (owner 2026-12-03). The managers are asked to mark it out of stock; once they
-                 say yes, the website shows it out of stock too. --}}
-            <div x-show="missing.includes(Number(hold.reason))" class="mt-3">
-                <p class="text-sm font-semibold text-gray-800">{{ __('Which item is missing?') }}</p>
+            {{-- Stock out: which item (owner 2026-12-03); the managers are asked to mark it out of stock, after their yes the
+                 website shows it too. In godown or shop (2026-12-04): which item to bring; stock and website stay as they are. --}}
+            <div x-show="picks(hold)" class="mt-3">
+                <p class="text-sm font-semibold text-gray-800" x-text="godown.includes(Number(hold.reason)) ? @js(__('Which item to bring?')) : @js(__('Which item is missing?'))"></p>
                 <div class="mt-2 grid gap-2">
                     <template x-for="i in hold.items" :key="i.id">
                         <label class="flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2 text-sm" :class="hold.picked.includes(i.id) ? 'border-red-400 bg-red-50 text-red-900' : 'border-gray-200 text-gray-800'">
-                            <input type="checkbox" name="variant_ids[]" :value="i.id" x-model.number="hold.picked" :disabled="!missing.includes(Number(hold.reason))" class="h-5 w-5 shrink-0 rounded border-gray-300 text-red-600">
+                            <input type="checkbox" name="variant_ids[]" :value="i.id" x-model.number="hold.picked" :disabled="!picks(hold)" class="h-5 w-5 shrink-0 rounded border-gray-300 text-red-600">
                             <x-product-thumb x-src="i.image" />
                             <span class="min-w-0 flex-1"><span x-text="i.name"></span><span class="block"><b class="text-gray-900" x-text="i.pack"></b> <span class="font-medium text-gray-600" x-text="'· ' + i.price"></span></span></span>
                         </label>
                     </template>
                 </div>
-                <p class="mt-2 text-xs text-gray-500">{{ __('A manager is asked to mark it out of stock. After their yes it shows out of stock on the website too.') }}</p>
+                <p x-show="missing.includes(Number(hold.reason))" class="mt-2 text-xs text-gray-500">{{ __('A manager is asked to mark it out of stock. After their yes it shows out of stock on the website too.') }}</p>
+                <p x-show="godown.includes(Number(hold.reason))" class="mt-2 text-xs text-gray-500">{{ __('It stays in stock. The order waits at the top of On hold; bring the item, then press Item brought.') }}</p>
             </div>
             <input name="note" maxlength="255" x-model="hold.note" placeholder="{{ __('Note (optional)') }}" class="mt-3 h-11 w-full rounded-xl border border-gray-300 px-3 text-sm focus:border-primary focus:outline-none">
             <p class="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900">{{ __('Set the box aside with its label. Do not send it.') }}</p>
-            <p x-show="missing.includes(Number(hold.reason)) && !hold.picked.length" class="mt-2 text-sm font-medium text-red-600">{{ __('Tick the item that is missing.') }}</p>
+            <p x-show="picks(hold) && !hold.picked.length" class="mt-2 text-sm font-medium text-red-600" x-text="godown.includes(Number(hold.reason)) ? @js(__('Tick the item to bring.')) : @js(__('Tick the item that is missing.'))"></p>
             <div class="mt-4 grid grid-cols-2 gap-2">
                 <button type="button" @click="hold = null" class="h-12 rounded-xl border border-gray-300 text-base text-gray-700">{{ __('Cancel') }}</button>
-                <button :disabled="!hold.reason || (missing.includes(Number(hold.reason)) && !hold.picked.length)" class="lockable h-12 rounded-xl bg-amber-600 text-base font-semibold text-white disabled:opacity-50">{{ __('Put on hold') }}</button>
+                <button :disabled="!hold.reason || (picks(hold) && !hold.picked.length)" class="lockable h-12 rounded-xl bg-amber-600 text-base font-semibold text-white disabled:opacity-50">{{ __('Put on hold') }}</button>
             </div>
         </form>
         </template>

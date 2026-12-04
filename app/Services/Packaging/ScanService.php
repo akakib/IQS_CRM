@@ -162,7 +162,7 @@ class ScanService
     }
 
     /** A packer cannot finish the order (item missing, damaged): Hold with a reason; the moderator and managers are told. */
-    public function hold(Order $order, int $reasonId, ?string $note, User $by): void
+    public function hold(Order $order, int $reasonId, ?string $note, User $by, ?string $items = null): void
     {
         if (! in_array($order->status_id, LabelPrinter::queueStatuses(), true)) {
             throw ValidationException::withMessages(['order' => __('Only an order in packaging can be held here.')]);
@@ -177,7 +177,7 @@ class ScanService
             + (trim((string) $note) !== '' ? ['hold_note' => trim($note), 'hold_note_by' => $by->id, 'hold_note_at' => now()] : []))->save();
 
         $reason = DB::table('status_reasons')->where('id', $reasonId)->value('label_en');
-        app(\App\Services\NotificationService::class)->send('order_held_by_packer', __(':no held by packer :n', ['no' => $order->order_no, 'n' => $by->name]), trim($reason.($note ? ' · '.$note : '')), [
+        app(\App\Services\NotificationService::class)->send('order_held_by_packer', __(':no held by packer :n', ['no' => $order->order_no, 'n' => $by->name]), trim($reason.($items ? ': '.$items : '').($note ? ' · '.$note : '')), [
             'link' => route('orders.show', $order), 'subject' => ['order', $order->id],
             'user_ids' => array_filter(array_merge([$order->moderator_id], app(\App\Services\Orders\DeskService::class)->managerIds())),
         ]);

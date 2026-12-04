@@ -283,6 +283,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/returns/{order}', [\App\Http\Controllers\ReturnController::class, 'receive'])->name('returns.receive');
         Route::post('/packaging/orders/{order}/pack', [PackagingController::class, 'pack'])->name('packaging.pack');
         Route::post('/packaging/orders/{order}/hold', [PackagingController::class, 'hold'])->name('packaging.hold');
+        Route::post('/packaging/orders/{order}/brought', [PackagingController::class, 'brought'])->name('packaging.brought');
         Route::post('/packaging/orders/{order}/unpacked', [PackagingController::class, 'unpacked'])->name('packaging.unpacked');
         Route::get('/packaging/undo-pack-history', [PackagingController::class, 'unpackedHistory'])->name('packaging.undo-history');
         Route::post('/packaging/release', [PackagingController::class, 'release'])->name('packaging.release');

@@ -85,6 +85,7 @@ class OrderConfigSeeder extends Seeder
         ['hold', 'Customer asked to wait', 'customer', 'customer_wait', 'manual'],
         ['hold', 'Waiting for advance payment', 'none', 'advance_wait', 'manual'],
         ['hold', 'Item not found while packaging', 'none', 'item_not_found', 'manual'],
+        ['hold', 'In godown or shop', 'none', 'in_godown', 'manual'],
         ['hold', 'Damaged or wrong item on the shelf', 'none', 'item_damaged', 'manual'],
         ['cancel', 'Customer cancelled', 'customer', 'customer_cancelled', 'manual'],
         ['cancel', 'Fake or prank order', 'customer', 'fake_order', 'manual'],

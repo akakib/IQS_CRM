@@ -500,7 +500,7 @@ class DeskController extends Controller
         $items = DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')->leftJoin('products as p', 'p.id', '=', 'v.product_id')
             ->leftJoin('users as cu', 'cu.id', '=', 'i.custom_by')
             ->where('i.order_id', $order->id)->orderBy('i.id')
-            ->get(['i.name_snapshot', 'i.qty', 'i.unit', 'i.line_total', 'i.custom_unit', 'cu.name as custom_by_name', 'v.name as variant_name', 'v.availability_status', 'v.expected_restock_date', 'p.image_url']);
+            ->get(['i.name_snapshot', 'i.qty', 'i.unit', 'i.line_total', 'i.custom_unit', 'cu.name as custom_by_name','v.availability_status', 'v.expected_restock_date', 'p.image_url']);
 
         $notes = DB::table('order_notes as n')->leftJoin('users as u', 'u.id', '=', 'n.user_id')
             ->where('n.order_id', $order->id)->orderByDesc('n.id')->limit(30)

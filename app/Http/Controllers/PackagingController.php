@@ -753,19 +753,22 @@ class PackagingController extends Controller
                 ->leftJoin('orders as o', 'o.id', '=', 'r.order_id')
                 ->where('r.status', 'open')->orderBy('r.id')
                 ->get(['r.*', 'p.name as product', 'p.image_url', 'v.name as variant', 'v.sku', 'v.shelf_code', 'u.name as reporter', 'o.order_no',
-                    // What the order asked for (a custom amount says it: 3 kg out of the 1kg item), so the manager can tell
-                    // "none left" from "not enough for this one" (owner 2026-12-04).
+                    // A custom line is named by what the order asked for ("Dates · 3 kg (custom)"), never its listed size (owner 2026-12-04).
                     DB::raw('(SELECT i.custom_unit FROM order_items i WHERE i.order_id = r.order_id AND i.variant_id = r.variant_id AND i.custom_unit IS NOT NULL LIMIT 1) as custom_unit'),
                     DB::raw('(SELECT i.custom_qty FROM order_items i WHERE i.order_id = r.order_id AND i.variant_id = r.variant_id AND i.custom_unit IS NOT NULL LIMIT 1) as custom_qty')])
                 ->map(function ($r) {
-                    $r->order_no = $r->order_no && $r->custom_unit ? $r->order_no.' ('.\App\Support\Units::customLabel($r->custom_qty, $r->custom_unit).' '.__('custom').')' : $r->order_no;
+                    $r->ask = $r->custom_unit ? \App\Support\Units::customLabel($r->custom_qty, $r->custom_unit).' ('.__('custom').')' : null;
 
                     return $r;
                 })
                 // One card per item: every order it was missing from is named on it (one decision answers them all).
                 ->groupBy('variant_id')->map(function ($rows) {
                     $first = clone $rows->first();
-                    $first->order_no = $rows->pluck('order_no')->filter()->unique()->join(', ') ?: null;
+                    $asks = $rows->pluck('ask')->unique();
+                    $only = $asks->count() === 1 ? $asks->first() : null;
+                    $first->title = $first->product.($only ? ' · '.$only : ($first->variant !== 'Default' && $asks->filter()->isEmpty() ? ' · '.$first->variant : ''));
+                    // Orders asking different amounts: each order says its own.
+                    $first->order_no = $rows->map(fn ($r) => $r->order_no ? $r->order_no.(! $only && $r->ask ? ' ('.$r->ask.')' : '') : null)->filter()->unique()->join(', ') ?: null;
                     $first->reporter = $rows->pluck('reporter')->filter()->unique()->join(', ') ?: null;
                     $first->note = $rows->pluck('note')->filter()->unique()->join(' · ') ?: null;
 

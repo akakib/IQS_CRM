@@ -47,7 +47,7 @@
                 <div class="divide-y divide-gray-100">
                     @foreach ($order->items as $item)
                         <div class="flex items-center justify-between gap-3 py-2 text-sm">
-                            <div class="flex min-w-0 flex-1 items-center gap-3"><x-product-thumb :src="$item->variant?->product?->image_url" /><div class="min-w-0"><p class="text-gray-800">{{ $item->name_snapshot }}@if ($from = \App\Support\Units::customFrom($item->custom_unit, $item->variant?->name)) <span class="whitespace-nowrap text-xs text-gray-400">{{ __('from :s', ['s' => $from]) }}</span>@endif</p><p class="font-mono text-xs text-gray-400">{{ $item->sku_snapshot }}</p></div></div>
+                            <div class="flex min-w-0 flex-1 items-center gap-3"><x-product-thumb :src="$item->variant?->product?->image_url" /><div class="min-w-0"><p class="text-gray-800">{{ $item->name_snapshot }}</p><p class="font-mono text-xs text-gray-400">{{ $item->sku_snapshot }}</p></div></div>
                             <p class="shrink-0 text-gray-500">@if ($item->custom_unit)<span class="text-orange-700">{{ __('Custom size by :n', ['n' => \Illuminate\Support\Facades\DB::table('users')->where('id', $item->custom_by)->value('name') ?? __('System')]) }}</span>@else{{ \App\Support\Units::qty($item->qty, $item->unit) }} · ৳{{ number_format((float) $item->unit_price, 2) }}@endif</p>
                             <p class="w-24 shrink-0 text-right tabular-nums">৳{{ number_format((float) $item->line_total, 2) }}</p>
                         </div>

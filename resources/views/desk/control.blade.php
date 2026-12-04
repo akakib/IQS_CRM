@@ -20,8 +20,8 @@
         <p class="text-sm text-gray-500">{{ __('Who holds what and where orders are stuck. Tap any number to see those orders.') }}</p>
         <div class="flex gap-2">
             @can('orders.approve')
-                @php($fakeWaiting = \Illuminate\Support\Facades\DB::table('fake_order_reports')->where('status', 'pending')->count())
-                <x-button size="sm" :variant="$fakeWaiting ? 'danger-outline' : 'secondary'" href="{{ route('fake-reports.index') }}">{{ __('Reported as fake') }}@if ($fakeWaiting) ({{ $fakeWaiting }})@endif</x-button>
+                @php $fakeWaiting = \Illuminate\Support\Facades\DB::table('fake_order_reports')->where('status', 'pending')->count(); @endphp
+                <x-button size="sm" :variant="$fakeWaiting ? 'danger-outline' : 'secondary'" href="{{ route('fake-reports.index') }}">{{ __('Reported as fake').($fakeWaiting ? ' ('.$fakeWaiting.')' : '') }}</x-button>
             @endcan
             <x-button size="sm" variant="secondary" type="button" onclick="location.reload()">{{ __('Refresh') }}</x-button>
         </div>

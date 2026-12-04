@@ -86,6 +86,11 @@ class OrderStateMachine
             if ($source === 'user' && $from['key'] === 'hold' && ! in_array($to['key'], $this->holdExits($fresh), true)) {
                 throw ValidationException::withMessages(['status' => __('This order was held after :to. It goes back to where it was, not an earlier step.', ['to' => $to['name']])]);
             }
+            // Fake orders (owner 2026-12-04): a moderator uses Report as fake; only a manager or owner cancels as fake.
+            if ($source === 'user' && $to['key'] === 'cancelled' && $reasonId && ! $user?->can('orders.approve')
+                && DB::table('status_reasons')->where('id', $reasonId)->value('system_key') === 'fake_order') {
+                throw ValidationException::withMessages(['reason_id' => __('A fake order goes to a manager: use Report as fake (no points are cut).')]);
+            }
             if (($rule->requires_reason || $to['requires_reason']) && ! $reasonId) {
                 throw ValidationException::withMessages(['reason_id' => __('Choose a reason.')]);
             }

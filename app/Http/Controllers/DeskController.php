@@ -217,6 +217,8 @@ class DeskController extends Controller
         // Packer-only hold reasons (item not found on the shelf) are not offered to moderators.
         $reasons = DB::table('status_reasons')->whereIn('reason_type', ['hold', 'cancel'])->where('is_active', true)
             ->where(fn ($q) => $q->whereNull('system_key')->orWhereNotIn('system_key', \App\Models\StatusReason::NOT_PICKED_BY_STAFF))
+            // Fake orders (owner 2026-12-04): a moderator uses Report as fake; managers and owners keep the reason.
+            ->when(! $user->can('orders.approve'), fn ($q) => $q->where(fn ($w) => $w->whereNull('system_key')->orWhere('system_key', '!=', 'fake_order')))
             ->orderBy('sort_order')->get(['id', 'reason_type', 'label_en', 'system_key'])->groupBy('reason_type');
 
         $rules = app(\App\Services\Work\DeskRules::class)->for($user->id);

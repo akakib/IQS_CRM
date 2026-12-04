@@ -25,6 +25,8 @@ class StatusReason extends Model
     {
         return self::where('reason_type', $type)->where('is_active', true)
             ->where(fn ($q) => $q->whereNull('system_key')->orWhereNotIn('system_key', self::NOT_PICKED_BY_STAFF))
+            // Fake orders (owner 2026-12-04): a moderator uses Report as fake; managers and owners keep the reason.
+            ->when(! auth()->user()?->can('orders.approve'), fn ($q) => $q->where(fn ($w) => $w->whereNull('system_key')->orWhere('system_key', '!=', 'fake_order')))
             ->orderBy('sort_order')->pluck('label_en', 'id')->all();
     }
 

@@ -144,7 +144,8 @@ class OrderHttpTest extends TestCase
         $this->actingAs($this->agent);
         $this->get("/orders/{$order->id}")->assertSee('Confirmed')->assertSee('No answer');
 
-        $reason = DB::table('status_reasons')->where('reason_type', 'cancel')->where('system_key', 'fake_order')->value('id');
+        // (Fake or prank order is a manager's reason since 2026-12-04: FakeReportTest.)
+        $reason = DB::table('status_reasons')->where('reason_type', 'cancel')->where('system_key', 'customer_cancelled')->value('id');
         $this->post("/orders/{$order->id}/transition", ['to' => 'cancelled', 'reason_id' => $reason, 'lock_version' => $order->lock_version])
             ->assertSessionHas('success');
         $this->assertSame('cancelled', OrderStatus::map()[$order->fresh()->status_id]['key']);

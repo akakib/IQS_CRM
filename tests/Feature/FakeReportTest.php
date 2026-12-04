@@ -132,4 +132,19 @@ class FakeReportTest extends TestCase
         $this->assertSame(0, DB::table('fake_order_reports')->count());
     }
 
+
+    public function test_a_moderator_cannot_cancel_as_fake_but_a_manager_can(): void
+    {
+        $fake = (int) DB::table('status_reasons')->where('reason_type', 'cancel')->where('system_key', 'fake_order')->value('id');
+        $order = $this->order();
+        $this->actingAs($this->agent);
+        $this->assertArrayNotHasKey($fake, \App\Models\StatusReason::staffOptions('cancel'));
+        $this->get(route('desk.index', ['order' => $order->id]))->assertOk()->assertDontSee('Fake or prank order')->assertSee('Report as fake');
+        $this->post(route('desk.act', $order), ['action' => 'cancel', 'lock_version' => $order->lock_version, 'reason_id' => $fake])
+            ->assertSessionHasErrors(['reason_id' => __('A fake order goes to a manager: use Report as fake (no points are cut).')]);
+        $this->assertSame('record_verified', $this->key($order));
+
+        $this->actingAs($this->manager);
+        $this->assertArrayHasKey($fake, \App\Models\StatusReason::staffOptions('cancel'));
+    }
 }

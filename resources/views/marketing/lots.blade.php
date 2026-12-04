@@ -504,8 +504,8 @@
                         <p class="text-xs font-medium text-gray-600">{{ __('Old balance before using the app (optional)') }}</p>
                         <input type="hidden" name="opening_side" :value="side">
                         <div class="flex gap-1.5">
-                            <button type="button" @click="side = 'due'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'due' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('We owe them (taka)') }}</button>
-                            <button type="button" @click="side = 'advance'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'advance' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('We paid in advance') }}</button>
+                            <button type="button" @click="side = 'due'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'due' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('They will get (taka)') }}</button>
+                            <button type="button" @click="side = 'advance'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'advance' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('We will get (advance)') }}</button>
                         </div>
                         <div class="grid grid-cols-2 gap-1.5">
                             <input type="number" name="opening_amount" min="0" step="0.01" value="" placeholder="{{ __('Amount (৳)') }}" class="w-full {{ $input }}">
@@ -529,8 +529,8 @@
                         <p class="text-xs font-medium text-gray-600">{{ __('Old balance before using the app (optional)') }}</p>
                         <input type="hidden" name="opening_side" :value="side">
                         <div class="flex gap-1.5">
-                            <button type="button" @click="side = 'due'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'due' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('We owe them (taka)') }}</button>
-                            <button type="button" @click="side = 'advance'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'advance' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('We paid in advance') }}</button>
+                            <button type="button" @click="side = 'due'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'due' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('They will get (taka)') }}</button>
+                            <button type="button" @click="side = 'advance'" class="flex-1 rounded-full border px-2 py-1 text-xs" :class="side === 'advance' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('We will get (advance)') }}</button>
                         </div>
                         <div class="grid grid-cols-2 gap-1.5">
                             <input type="number" name="opening_amount" min="0" step="0.01" value="{{ abs($v->opening) ?: '' }}" placeholder="{{ __('Amount (৳)') }}" class="w-full {{ $input }}">

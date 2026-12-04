@@ -446,7 +446,7 @@ class MarketingTest extends TestCase
         $this->post(route('usd-lots.payments.store'), ['vendor_id' => $v, 'amount_bdt' => 10000, 'paid_on' => '2026-09-10', 'payment_method_id' => $method]);
         $this->assertSame([0.0, 2800.0, null], [$bal()->due, $bal()->advance, $bal()->next_due]);
 
-        $this->get(route('usd-lots.index'))->assertOk()->assertSee('Advance ৳2,800')->assertSee('We paid in advance');
+        $this->get(route('usd-lots.index'))->assertOk()->assertSee('Advance ৳2,800')->assertSee('We will get')->assertSee('paid in advance');
         $this->get(route('usd-lots.vendor', $v))->assertOk()->assertSee('Opening balance')->assertSee('we owe ৳7,200')->assertSee('advance ৳2,800');
 
         // Editing the name keeps the opening balance (the form sends it back).

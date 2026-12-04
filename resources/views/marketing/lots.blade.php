@@ -26,8 +26,8 @@
 
     {{-- Where we stand with all vendors together. --}}
     <div class="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <div class="rounded-xl border border-gray-200 bg-white p-3"><p class="text-xs text-gray-500">{{ __('We owe vendors') }}</p><p @class(['text-lg font-semibold tabular-nums', 'text-red-700' => $totals['due'] > 0])>{{ $tk($totals['due']) }}</p></div>
-        <div class="rounded-xl border border-gray-200 bg-white p-3"><p class="text-xs text-gray-500">{{ __('We paid in advance') }}</p><p class="text-lg font-semibold tabular-nums text-blue-700">{{ $tk($totals['advance']) }}</p></div>
+        <div class="rounded-xl border border-gray-200 bg-white p-3"><p class="text-xs text-gray-500">{{ __('Vendors will get') }}</p><p @class(['text-lg font-semibold tabular-nums', 'text-red-700' => $totals['due'] > 0])>{{ $tk($totals['due']) }}</p><p class="text-xs text-gray-400">{{ __('from us') }}</p></div>
+        <div class="rounded-xl border border-gray-200 bg-white p-3"><p class="text-xs text-gray-500">{{ __('We will get') }}</p><p class="text-lg font-semibold tabular-nums text-blue-700">{{ $tk($totals['advance']) }}</p><p class="text-xs text-gray-400">{{ __('paid in advance') }}</p></div>
         <div class="rounded-xl border border-gray-200 bg-white p-3"><p class="text-xs text-gray-500">{{ __('Dollars not spent yet') }}</p><p class="text-lg font-semibold tabular-nums">{{ $usd($totals['usd_left']) }}</p></div>
         <div class="rounded-xl border border-gray-200 bg-white p-3"><p class="text-xs text-gray-500">{{ __('Bought this month') }}</p><p class="text-lg font-semibold tabular-nums">{{ $usd($totals['usd_month']) }}</p><p class="text-xs text-gray-500">{{ $tk($totals['bdt_month']) }}</p></div>
     </div>

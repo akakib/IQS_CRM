@@ -261,7 +261,7 @@
             </div>
             <input name="note" maxlength="255" x-model="hold.note" placeholder="{{ __('Note (optional)') }}" class="mt-3 h-11 w-full rounded-xl border border-gray-300 px-3 text-sm focus:border-primary focus:outline-none">
             <p class="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900">{{ __('Set the box aside with its label. Do not send it.') }}</p>
-            <p x-show="picks(hold) && !hold.picked.length" class="mt-2 text-sm font-medium text-red-600" x-text="godown.includes(Number(hold.reason)) ? @js(__('Tick the item to bring.')) : @js(__('Tick the item that is missing.'))"></p>
+            <p x-show="picks(hold) && !hold.picked.length" class="mt-2 text-sm font-medium text-red-600" x-text="godown.includes(Number(hold.reason)) ? @js(__('Tick the item to bring.')) : (damaged.includes(Number(hold.reason)) ? @js(__('Tick the item that is damaged or wrong.')) : @js(__('Tick the item that is missing.')))"></p>
             <div class="mt-4 grid grid-cols-2 gap-2">
                 <button type="button" @click="hold = null" class="h-12 rounded-xl border border-gray-300 text-base text-gray-700">{{ __('Cancel') }}</button>
                 <button :disabled="!hold.reason || (picks(hold) && !hold.picked.length)" class="lockable h-12 rounded-xl bg-amber-600 text-base font-semibold text-white disabled:opacity-50">{{ __('Put on hold') }}</button>

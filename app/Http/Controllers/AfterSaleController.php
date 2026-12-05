@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Order;
+use App\Models\OrderStatus;
 use App\Services\Orders\AfterSaleService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -37,7 +38,7 @@ class AfterSaleController extends Controller
         $case = DB::table('after_sales')->find($id);
         $exchange = $case->exchange_order_id ? Order::find($case->exchange_order_id) : null;
         $message = match (true) {
-            (bool) $exchange => __('Exchange made: new order :x is in your Call list. Confirm it with the customer and send it.', ['x' => $exchange->order_no]),
+            (bool) $exchange => __('Exchange made: :what', ['what' => $this->whereItIs($exchange)]),
             $case->status === 'approved' => __('Refund of ৳:a approved: give it back or keep it as credit on Payments, Refunds.', ['a' => number_format((float) $case->amount)]),
             default => __('Sent to the managers. You will be told when they answer.'),
         };
@@ -75,9 +76,20 @@ class AfterSaleController extends Controller
 
         return back()->with('success', match (true) {
             ! $approve => __('Not approved. The person who asked is told.'),
-            (bool) $exchange => __('Approved: new order :x waits in the Call list of the person who asked.', ['x' => $exchange->order_no]),
+            (bool) $exchange => __('Approved: :what', ['what' => $this->whereItIs($exchange)]),
             default => __('Approved: the refund waits on Payments, Refunds.'),
         });
+    }
+
+    /** Where the new exchange order went on approval, in words: confirmed by itself, waiting to be changed, or on hold. */
+    private function whereItIs(Order $exchange): string
+    {
+        return match (OrderStatus::map()[$exchange->status_id]['key'] ?? null) {
+            'record_verified' => __('new order :x waits in the Call tab of the person who asked: change the item or size on it, then confirm.', ['x' => $exchange->order_no]),
+            'hold' => __('new order :x is confirmed and on hold (:why).', ['x' => $exchange->order_no,
+                'why' => DB::table('status_reasons')->where('id', $exchange->hold_reason_id)->value('label_en') ?? __('see the order')]),
+            default => __('new order :x is confirmed and goes to booking and packaging. No call needed.', ['x' => $exchange->order_no]),
+        };
     }
 
     public function receive(Request $request, int $id): RedirectResponse

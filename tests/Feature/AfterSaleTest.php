@@ -94,6 +94,7 @@ class AfterSaleTest extends TestCase
         $this->post(route('after-sales.decide', $case->id), ['approve' => 1])->assertSessionHas('success');
 
         $new = Order::where('exchange_of_id', $order->id)->firstOrFail();
+        $this->assertSame('Approved: new order '.$new->order_no.' is confirmed and goes to booking and packaging. No call needed.', session('success'));
         // The customer asked for it: no verification, no call. Approved = confirmed, booked and on its way to packaging.
         $this->assertSame('ready_for_packaging', OrderStatus::map()[$new->status_id]['key']);
         $this->assertSame(1, DB::table('order_events')->where('order_id', $new->id)->where('to_status_id', OrderStatus::idFor('confirmed'))->count());
@@ -126,6 +127,7 @@ class AfterSaleTest extends TestCase
         $this->assertEquals((float) $new->delivery_charge, (float) $new->cod_amount);
         // A different item or size is wanted: it waits for the moderator to change it, then confirm.
         $this->assertSame('record_verified', OrderStatus::map()[$new->status_id]['key']);
+        $this->assertStringContainsString('waits in the Call tab', session('success'));
         $this->get(route('orders.show', $order))->assertSee('Customer wants a different item or size');
     }
 

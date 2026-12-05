@@ -391,6 +391,31 @@ class AdvanceHoldTest extends TestCase
         $this->assertSame('hold', $this->key($held));
     }
 
+    /** Owner 2026-12-06: no answer 3 times on the advance goes to No response; reached later, Confirm asks for the advance again. */
+    public function test_three_missed_calls_on_an_advance_hold_go_to_no_response_and_confirm_asks_for_the_advance_again(): void
+    {
+        $held = $this->web(9);
+        app(DeskService::class)->assign($held->id, $this->mod->id, 'claimed');
+        $this->actingAs($this->mod);
+        foreach ([1, 2, 3] as $try) {
+            $this->travelTo(($held->fresh()->next_call_at ?? now())->copy()->addMinute());
+            $this->post("/desk/{$held->id}/act", ['action' => 'no_response', 'lock_version' => $held->fresh()->lock_version])->assertSessionHasNoErrors();
+            $this->assertSame($try < 3 ? 'hold' : 'no_answer', $this->key($held), "try {$try}");
+        }
+        $held->refresh();
+        $this->assertSame(3, (int) $held->no_response_count);
+        $this->assertTrue($held->next_call_at->isFuture()); // called again like any order
+        $this->assertGreaterThan(0, (float) $held->advance_required); // still owed
+
+        // Reached at the return time: Confirm puts it back on the advance hold, never to booking without the advance.
+        $this->travelTo($held->next_call_at->copy()->addMinute());
+        $this->post("/desk/{$held->id}/act", ['action' => 'confirm', 'lock_version' => $held->fresh()->lock_version])->assertSessionHasNoErrors();
+        $this->assertSame('hold', $this->key($held));
+        $this->assertSame((int) app(DeskService::class)->advanceReasonId(), (int) $held->fresh()->hold_reason_id);
+        // And no other way round it to Confirmed.
+        $this->assertFalse(app(\App\Services\Orders\OrderStateMachine::class)->advanceOwed($held->fresh())); // on hold now: the hold's own rule applies
+    }
+
     public function test_no_advance_in_time_reminds_at_half_and_cancels_at_the_end(): void
     {
         app(\App\Services\SettingsService::class)->set(['advance.wait_days' => 2]);

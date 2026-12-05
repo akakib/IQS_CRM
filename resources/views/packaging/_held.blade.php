@@ -15,9 +15,17 @@
                 <div @class(['rounded-xl border p-4', 'border-2 border-red-500 bg-red-100' => $late, 'border-blue-300 bg-blue-50' => $godown && ! $late, 'border-amber-300 bg-amber-50' => ! $godown && ! $late])>
                     <div class="flex flex-wrap items-start justify-between gap-2">
                         <div class="min-w-0">
-                            <p class="font-mono text-base font-bold text-gray-900">{{ $h->order_no }} @if ($h->label)<span class="text-sm font-medium text-gray-600">· {{ __('Label :l', ['l' => $h->label]) }}</span>@endif</p>
+                            <p class="font-mono text-base font-bold text-gray-900">@can('orders.view')<a href="{{ route('orders.show', $h->id) }}" class="underline decoration-dotted underline-offset-4 hover:text-primary">{{ $h->order_no }}</a>@else{{ $h->order_no }}@endcan @if ($h->label)<span class="text-sm font-medium text-gray-600">· {{ __('Label :l', ['l' => $h->label]) }}</span>@endif</p>
                             <p @class(['mt-0.5 text-sm font-medium', 'text-blue-900' => $godown, 'text-amber-900' => ! $godown])>{{ ($h->reason_key ?? null) === 'stock_out' ? __('Stock out') : ($h->reason ? __($h->reason) : __('On hold')) }}@if ($h->hold_expected_date) · {{ __('until :d', ['d' => \Illuminate\Support\Carbon::parse($h->hold_expected_date)->format('d M')]) }}@endif</p>
                             @if ($h->hold_note)<p class="mt-0.5 text-sm text-gray-700">“{{ \App\Support\Phone::hideIn($h->hold_note) }}”</p>@endif
+                            {{-- The whole order (owner 2026-12-06): customer, every item, the amount. --}}
+                            <p class="mt-1 text-sm text-gray-800"><span class="font-medium">{{ $h->ship_name ?: '-' }}</span>@if ($h->ship_thana || $h->ship_district)<span class="text-gray-500"> · {{ collect([$h->ship_thana, $h->ship_district])->filter()->join(', ') }}</span>@endif</p>
+                            <ul class="mt-1 space-y-0.5 text-sm text-gray-700">
+                                @foreach (($itemsOf ?? collect())->get($h->id, collect()) as $it)
+                                    <li>{{ $it->name_snapshot }} <span class="text-gray-500">× {{ (float) $it->qty + 0 }} · ৳{{ number_format((float) $it->line_total) }}</span></li>
+                                @endforeach
+                            </ul>
+                            <p class="mt-0.5 text-xs text-gray-600">{{ __('Total ৳:t · COD ৳:c', ['t' => number_format((float) $h->grand_total), 'c' => number_format((float) $h->cod_amount)]) }}</p>
                             {{-- The item the packer said is missing, and where the manager's decision stands. --}}
                             @foreach (($missingOf ?? collect())->get($h->id, collect()) as $m)
                                 <p class="mt-1 text-sm text-gray-800">@if (in_array($m->status, ['elsewhere'], true))<span class="font-semibold text-blue-800">{{ __('Bring') }}:</span>@else<span class="font-semibold text-red-700">{{ __('Missing') }}:</span>@endif {{ $m->line ?: $m->product.($m->variant !== 'Default' ? ' · '.$m->variant : '') }}@if ($m->line_total !== null) <span class="font-medium text-gray-600">· ৳{{ number_format((float) $m->line_total, fmod((float) $m->line_total, 1) == 0 ? 0 : 2) }}</span>@endif
@@ -30,6 +38,12 @@
                         <form method="POST" action="{{ route('packaging.brought', $h->id) }}" class="mt-3">
                             @csrf
                             <button class="lockable h-12 w-full rounded-xl bg-blue-600 text-base font-semibold text-white hover:bg-blue-700 lg:w-auto lg:px-8">{{ __('Item brought: pack now') }}</button>
+                        </form>
+                    @elseif (auth()->user()->can('orders.approve'))
+                        {{-- A manager (owner 2026-12-06): back to packing for any reason, once the item is there. --}}
+                        <form method="POST" action="{{ route('packaging.resume-held', $h->id) }}" class="mt-3">
+                            @csrf
+                            <button class="lockable h-8 w-full rounded-lg bg-primary px-4 text-sm font-semibold text-white hover:bg-primary/90 lg:w-auto">{{ __('Back to packing') }}</button>
                         </form>
                     @else
                         <p class="mt-2 text-xs font-semibold text-amber-900">{{ __('Set the parcel aside with its label. Do not send it.') }}</p>

@@ -634,6 +634,35 @@ class PackagingTest extends TestCase
         $this->post(route('packaging.brought', $a->id))->assertSessionHas('error'); // twice: refused, said in words
     }
 
+    /** Owner 2026-12-06: an On hold card shows the whole order; a manager (no packing rights) sends it back to packing. */
+    public function test_on_hold_card_shows_the_whole_order_and_a_manager_sends_it_back_to_packing(): void
+    {
+        \Illuminate\Support\Facades\Artisan::call('notifications:sync');
+        $a = $this->booked('01811111131', [['variant_id' => $this->dates->id, 'qty' => 2], ['variant_id' => $this->nuts->id, 'qty' => 1]]);
+        $this->actingAs($this->packer)->post(route('packaging.next-batch'));
+        $stock = DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', 'stock_out')->value('id');
+        $this->post(route('packaging.hold', $a->id), ['reason_id' => $stock, 'variant_ids' => [$this->nuts->id]])->assertSessionHasNoErrors();
+        $this->assertSame('hold', $this->key($a));
+
+        $manager = User::factory()->create(['name' => 'Taukir']);
+        $manager->roles()->attach($this->role(['orders.view', 'orders.edit', 'orders.approve', 'packaging.view'], [], 'Shop manager')->id);
+        app(\App\Services\PermissionService::class)->bump();
+        $names = DB::table('order_items')->where('order_id', $a->id)->pluck('name_snapshot');
+        $page = $this->actingAs($manager)->get('/packaging?show=hold')->assertOk()
+            ->assertSee(route('orders.show', $a->id))->assertSee($a->fresh()->ship_name)->assertSee('Back to packing')->assertSee('× 2', false);
+        foreach ($names as $n) {
+            $page->assertSee($n);
+        }
+        // A packer sees no manager button; only a manager may press it.
+        $this->actingAs($this->packer)->get('/packaging?show=hold')->assertDontSee('Back to packing');
+        $this->post(route('packaging.resume-held', $a->id))->assertForbidden();
+
+        $this->actingAs($manager)->post(route('packaging.resume-held', $a->id))->assertSessionHas('success');
+        $this->assertSame('ready_for_packaging', $this->key($a));
+        $this->assertSame(0, DB::table('stock_issue_reports')->where('order_id', $a->id)->where('status', 'open')->count());
+        $this->post(route('packaging.resume-held', $a->id))->assertSessionHas('error'); // twice: refused in words
+    }
+
     public function test_stock_coming_in_sends_packer_held_orders_back_to_packing_and_tells_packers_and_moderators(): void
     {
         \Illuminate\Support\Facades\Artisan::call('notifications:sync');

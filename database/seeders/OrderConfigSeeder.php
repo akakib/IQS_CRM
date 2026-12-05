@@ -45,7 +45,8 @@ class OrderConfigSeeder extends Seeder
         ['hold', 'record_verified', 'orders.edit', false, false],
         ['hold', 'confirmed', 'orders.edit', false, false],
         ['hold', 'cancelled', 'orders.edit', true, false],
-        ['hold', 'ready_for_packaging', 'orders.edit', false, false],        // packer hold solved: back to the packaging queue (CN gate still applies)
+        ['hold', 'ready_for_packaging', 'orders.edit', false, false],
+        ['hold', 'no_answer', null, false, true],                            // advance hold: no answer 3 times (DeskService::noResponse)        // packer hold solved: back to the packaging queue (CN gate still applies)
         ['confirmed', 'hold', 'orders.edit', true, false],
         ['confirmed', 'cancelled', 'orders.edit', true, false],
         ['confirmed', 'record_verified', null, false, true],                 // Undo within seconds of Call verified (before the courier is booked)

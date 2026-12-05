@@ -74,6 +74,9 @@ class OrderStateMachine
                 && ($short = app(OrderService::class)->stockIssues($fresh))) {
                 throw ValidationException::withMessages(['status' => __('Out of stock: :i. Swap it with Edit order, hold the order, or ask an admin to send it without stock.', ['i' => implode(', ', array_keys($short))])]);
             }
+            if ($to['key'] === 'confirmed' && $from['key'] === 'no_answer' && $this->advanceOwed($fresh)) {
+                throw ValidationException::withMessages(['status' => __('This order still needs ৳:a in advance (the delivery charge). Add the payment first.', ['a' => number_format((float) $fresh->advance_required)])]);
+            }
             if ($to['key'] === 'confirmed' && app(OrderService::class)->hasUncheckedAdvance($fresh)) {
                 throw ValidationException::withMessages(['status' => __('An advance is waiting for its check: check the TrxID and amount first (Payments to check), so the courier gets the right COD.')]);
             }
@@ -195,6 +198,21 @@ class OrderStateMachine
 
         return (int) $order->hold_reason_id !== (int) $advanceHold || ! $order->advance_required || $order->advance_waived_at
             || (float) $order->advance_verified + 0.001 >= (float) $order->advance_required;
+    }
+
+    /**
+     * Moved from its advance hold to No response by the system (3 missed calls) and the advance is still not in:
+     * Confirm must ask for it again (DeskController puts it back on the advance hold).
+     */
+    public function advanceOwed(Order $order): bool
+    {
+        if (OrderStatus::map()[$order->status_id]['key'] !== 'no_answer' || ! (float) $order->advance_required || $order->advance_waived_at
+            || (float) $order->advance_verified + 0.001 >= (float) $order->advance_required) {
+            return false;
+        }
+        $left = DB::table('order_events')->where('order_id', $order->id)->where('from_status_id', OrderStatus::idFor('hold'))->orderByDesc('id')->first(['to_status_id', 'source']);
+
+        return $left && (int) $left->to_status_id === OrderStatus::idFor('no_answer') && $left->source === 'system';
     }
 
     /** The status the order was in when it was last put on hold. */

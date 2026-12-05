@@ -678,8 +678,15 @@ class DeskService
 
         // Return time first: the status change below restarts timers and must see it.
         DB::table('orders')->where('id', $order->id)->update(['no_response_count' => $try, 'next_call_at' => $returnAt]);
-        if ($advance) {
+        if ($advance && $try < self::ADVANCE_TRIES) {
             return 'no_answer'; // stays waiting for the advance; the call note above takes it out of the hand
+        }
+        if ($advance) {
+            // No answer 3 times on the advance (owner 2026-12-06): to No response, called again like any order, and the
+            // website shows No Response instead of Processing. The advance is still owed: Confirm asks for it again.
+            $this->machine->transition($order->fresh(), 'no_answer', $user, 'system', null, __('No answer :n times on the advance: moved to No response', ['n' => $try]));
+
+            return 'no_answer';
         }
         $this->machine->transition($order, 'no_answer', $user);
 
@@ -690,6 +697,9 @@ class DeskService
 
         return 'no_answer';
     }
+
+    /** An advance hold whose customer did not answer this many times goes to No response. */
+    public const ADVANCE_TRIES = 3;
 
     /** Minutes to the next try after a temporary failure (1st, 2nd); the 3rd failure stops. */
     private const RETRY_MINUTES = [1, 5];

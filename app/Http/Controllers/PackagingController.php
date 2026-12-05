@@ -160,7 +160,7 @@ class PackagingController extends Controller
             // In godown or shop first (owner 2026-12-04): the ones the packer can bring and pack.
             ->orderByRaw("CASE WHEN r.system_key = 'in_godown' THEN 0 ELSE 1 END")
             ->orderBy('o.created_at')->orderBy('o.id')->limit(100)
-            ->get(['o.id', 'o.order_no', 'o.ship_district', 'o.hold_note', 'o.hold_expected_date', 'o.updated_at', 'r.label_en as reason', 'r.system_key as reason_key', 'm.name as moderator',
+            ->get(['o.id', 'o.order_no', 'o.ship_name', 'o.ship_thana', 'o.grand_total', 'o.cod_amount', 'o.ship_district', 'o.hold_note', 'o.hold_expected_date', 'o.updated_at', 'r.label_en as reason', 'r.system_key as reason_key', 'm.name as moderator',
                 DB::raw('(SELECT barcode FROM shipment_labels l WHERE l.order_id = o.id AND l.voided_at IS NULL ORDER BY l.id DESC LIMIT 1) as label'),
                 // Since when (owner 2026-12-04): shown on the card, red after 3 days.
                 DB::raw('(SELECT MAX(e.created_at) FROM order_events e WHERE e.order_id = o.id AND e.to_status_id = '.(int) OrderStatus::idFor('hold').') as hold_since')]);
@@ -169,6 +169,9 @@ class PackagingController extends Controller
             ->leftJoin('order_items as i', fn ($j) => $j->on('i.order_id', '=', 'r.order_id')->on('i.variant_id', '=', 'r.variant_id'))
             ->whereIn('r.order_id', $held->pluck('id'))->where('r.status', '!=', 'brought')->orderBy('r.id')->get(['r.id', 'r.order_id', 'r.status', 'p.name as product', 'v.name as variant', 'i.name_snapshot as line', 'i.custom_unit', 'i.line_total'])
             ->unique('id')->groupBy('order_id');
+        // The whole order on the card (owner 2026-12-06): every item, one query for the cards shown.
+        $itemsOf = $held->isEmpty() ? collect() : DB::table('order_items')->whereIn('order_id', $held->pluck('id'))->orderBy('id')
+            ->get(['order_id', 'name_snapshot', 'qty', 'line_total'])->groupBy('order_id');
         $queue = DB::table('orders as o')
             ->leftJoin('users as m', 'm.id', '=', 'o.moderator_id')->leftJoin('users as p', 'p.id', '=', 'o.packer_id')
             ->whereRaw($inQueue)->when(in_array($filter, ['today', 'packed'], true), fn ($q) => $q->whereRaw('0 = 1'))
@@ -214,7 +217,7 @@ class PackagingController extends Controller
                 // Both ask which item: Stock out goes to the managers to approve; In godown or shop only tells them.
                 'missingReasons' => array_values(array_filter([$this->packerReason('stock_out')?->id])),
                 'godownReasons' => array_values(array_filter([$this->packerReason('in_godown')?->id])),
-                'missingOf' => $missingOf,
+                'missingOf' => $missingOf, 'itemsOf' => $itemsOf,
             ]);
         }
 
@@ -232,7 +235,7 @@ class PackagingController extends Controller
             'sheet' => $filter === 'today' ? $this->todaySheet() : null,
             'canUndo' => $this->canUndo($user),
             'heldInShop' => $held,
-            'missingOf' => $missingOf,
+            'missingOf' => $missingOf, 'itemsOf' => $itemsOf,
             'myDay' => [
                 'packed' => $mine->count(),
                 'avg' => $mine->count() ? (int) round($mine->avg(fn ($o) => $o->packaging_started_at ? max(0, strtotime($o->packed_at) - strtotime($o->packaging_started_at)) : 0) / 60) : null,
@@ -415,6 +418,30 @@ class PackagingController extends Controller
         });
 
         return redirect()->route('packaging.index', ['show' => 'ongoing'])->with('success', __(':no is back in Ongoing. Pack it.', ['no' => $order->order_no]));
+    }
+
+    /**
+     * A manager sends a held parcel back to packing (owner 2026-12-06), whatever the reason (godown, stock out): the
+     * item is there now. Missing-item reports still open are closed as in stock; the moderator is told.
+     */
+    public function resumeHeld(Order $order, Request $request, OrderStateMachine $machine): RedirectResponse
+    {
+        if ($order->status_id !== OrderStatus::idFor('hold') || ! $order->packaging_sent_at || ! $order->active_shipment_id) {
+            return back()->with('error', __(':no is not a parcel on hold at packaging.', ['no' => $order->order_no]));
+        }
+        DB::transaction(function () use ($order, $request, $machine) {
+            $machine->transition($order, 'ready_for_packaging', $request->user(), 'user', null, __('Back to packing by a manager'));
+            DB::table('stock_issue_reports')->where('order_id', $order->id)->where('status', 'elsewhere')->update(['status' => 'brought', 'resolved_by' => $request->user()->id, 'resolved_at' => now()]);
+            DB::table('stock_issue_reports')->where('order_id', $order->id)->where('status', 'open')->update(['status' => 'dismissed', 'resolved_by' => $request->user()->id, 'resolved_at' => now()]);
+            app(\App\Services\Orders\OrderService::class)->note($order, 'system', __(':n sent it back to packing.', ['n' => $request->user()->name]), $request->user());
+            if ($order->moderator_id && $order->moderator_id !== $request->user()->id) {
+                app(\App\Services\NotificationService::class)->send('order_held_by_packer', __(':no: back to packing', ['no' => $order->order_no]), __('By :n', ['n' => $request->user()->name]), [
+                    'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'user_ids' => [$order->moderator_id],
+                ]);
+            }
+        });
+
+        return back()->with('success', __(':no is back in the packing list.', ['no' => $order->order_no]));
     }
 
     /** Print every label in the queue that has not been printed yet. */

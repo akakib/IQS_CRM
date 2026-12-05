@@ -444,6 +444,14 @@ class DeskController extends Controller
                     $message = __(':no waits in On hold for the payment check, then goes to booking by itself. Your next order can come.', ['no' => $order->order_no]);
                     break;
                 }
+                // Came to No response from its advance hold and the advance is still not in: back on the advance hold.
+                if ($this->machine->advanceOwed($order)) {
+                    $this->machine->transition($order, 'hold', $user, 'user', $this->desk->advanceReasonId(), trim(__('Customer reached: waiting for the advance').($note ? ' · '.$note : '')));
+                    $order->forceFill(['advance_hold_since' => now(), 'next_call_at' => null])->save();
+                    $next = ['tab' => 'call'];
+                    $message = __(':no needs ৳:a in advance first: it waits in On hold for the payment.', ['no' => $order->order_no, 'a' => number_format((float) $order->advance_required)]);
+                    break;
+                }
                 if ($order->channel === 'web') {
                     $this->orders->note($order, 'call', trim(__('Called: customer confirmed').($note ? ' · '.$note : '')), $user, ['outcome' => 'confirmed']);
                 }

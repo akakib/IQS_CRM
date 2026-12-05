@@ -284,6 +284,7 @@ Route::middleware('auth')->group(function () {
     });
     Route::post('/packaging/shift', [PackagingController::class, 'shift'])->middleware('can:packaging.manage')->name('packaging.shift');
     Route::post('/packaging/pause', [PackagingController::class, 'pause'])->name('packaging.pause'); // managers (checked inside)
+    Route::post('/packaging/orders/{order}/resume-held', [PackagingController::class, 'resumeHeld'])->middleware('can:orders.approve')->name('packaging.resume-held');
     Route::middleware('can:packaging.create')->group(function () {
         Route::post('/packaging/scan', [PackagingController::class, 'scan'])->name('packaging.scan.post');
         Route::post('/returns/find', [\App\Http\Controllers\ReturnController::class, 'find'])->name('returns.find');

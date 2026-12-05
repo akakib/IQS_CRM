@@ -20,10 +20,13 @@
                             @if ($h->hold_note)<p class="mt-0.5 text-sm text-gray-700">“{{ \App\Support\Phone::hideIn($h->hold_note) }}”</p>@endif
                             {{-- The whole order (owner 2026-12-06): customer, every item, the amount. --}}
                             <p class="mt-1 text-sm text-gray-800"><span class="font-medium">{{ $h->ship_name ?: '-' }}</span>@if ($h->ship_thana || $h->ship_district)<span class="text-gray-500"> · {{ collect([$h->ship_thana, $h->ship_district])->filter()->join(', ') }}</span>@endif</p>
+                            @php $its = ($itemsOf ?? collect())->get($h->id, collect()); @endphp
                             <ul class="mt-1 space-y-0.5 text-sm text-gray-700">
-                                @foreach (($itemsOf ?? collect())->get($h->id, collect()) as $it)
+                                @foreach ($its->take(5) as $it)
                                     <li>{{ $it->name_snapshot }} <span class="text-gray-500">× {{ (float) $it->qty + 0 }} · ৳{{ number_format((float) $it->line_total) }}</span></li>
                                 @endforeach
+                                {{-- A big order stays a short card: the rest on the order page. --}}
+                                @if ($its->count() > 5)<li class="text-xs font-medium text-gray-500">{{ __('+ :n more items', ['n' => $its->count() - 5]) }}</li>@endif
                             </ul>
                             <p class="mt-0.5 text-xs text-gray-600">{{ __('Total ৳:t · COD ৳:c', ['t' => number_format((float) $h->grand_total), 'c' => number_format((float) $h->cod_amount)]) }}</p>
                             {{-- The item the packer said is missing, and where the manager's decision stands. --}}

@@ -31,7 +31,7 @@
 
 <x-layouts.app :heading="__('Packaging')">
 <div class="mx-auto max-w-2xl lg:max-w-none"><x-packaging-tabs active="packaging" /></div>
-<div class="mx-auto max-w-2xl lg:max-w-none" x-data="{ pop: null, hold: @js($holdOld), missing: @js($missingReasons ?? []), godown: @js($godownReasons ?? []), picks(h) { const r = Number(h?.reason); return this.missing.includes(r) || this.godown.includes(r); },
+<div class="mx-auto max-w-2xl lg:max-w-none" x-data="{ pop: null, hold: @js($holdOld), missing: @js($missingReasons ?? []), godown: @js($godownReasons ?? []), damaged: @js($damagedReasons ?? []), picks(h) { const r = Number(h?.reason); return this.missing.includes(r) || this.godown.includes(r) || this.damaged.includes(r); },
         // Done = scan the label on the box first: only this order's label lets the yes through (the server checks it again).
         check(c) {
             const code = String(c || '').trim().toUpperCase(), ok = !!this.pop && code === this.pop.label;
@@ -245,7 +245,7 @@
             {{-- Stock out: which item (owner 2026-12-03); the managers are asked to mark it out of stock, after their yes the
                  website shows it too. In godown or shop (2026-12-04): which item to bring; stock and website stay as they are. --}}
             <div x-show="picks(hold)" class="mt-3">
-                <p class="text-sm font-semibold text-gray-800" x-text="godown.includes(Number(hold.reason)) ? @js(__('Which item to bring?')) : @js(__('Which item is missing?'))"></p>
+                <p class="text-sm font-semibold text-gray-800" x-text="godown.includes(Number(hold.reason)) ? @js(__('Which item to bring?')) : (damaged.includes(Number(hold.reason)) ? @js(__('Which item is damaged or wrong?')) : @js(__('Which item is missing?')))"></p>
                 <div class="mt-2 grid gap-2">
                     <template x-for="i in hold.items" :key="i.id">
                         <label class="flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2 text-sm" :class="hold.picked.includes(i.id) ? 'border-red-400 bg-red-50 text-red-900' : 'border-gray-200 text-gray-800'">
@@ -257,6 +257,7 @@
                 </div>
                 <p x-show="missing.includes(Number(hold.reason))" class="mt-2 text-xs text-gray-500">{{ __('A manager is asked to mark it out of stock. After their yes it shows out of stock on the website too.') }}</p>
                 <p x-show="godown.includes(Number(hold.reason))" class="mt-2 text-xs text-gray-500">{{ __('It stays in stock. The order waits at the top of On hold; bring the item, then press Item brought.') }}</p>
+                <p x-show="damaged.includes(Number(hold.reason))" class="mt-2 text-xs text-gray-500">{{ __('The moderator and admin are told which item. Stock stays as it is.') }}</p>
             </div>
             <input name="note" maxlength="255" x-model="hold.note" placeholder="{{ __('Note (optional)') }}" class="mt-3 h-11 w-full rounded-xl border border-gray-300 px-3 text-sm focus:border-primary focus:outline-none">
             <p class="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900">{{ __('Set the box aside with its label. Do not send it.') }}</p>

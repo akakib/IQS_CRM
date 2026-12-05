@@ -728,7 +728,12 @@ class PackagingTest extends TestCase
         $a = $this->booked('01811111122', [['variant_id' => $this->nuts->id, 'qty' => 1]]);
         $this->actingAs($this->packer)->post(route('packaging.next-batch'));
         $damaged = DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', 'item_damaged')->value('id');
-        $this->post(route('packaging.hold', $a->id), ['reason_id' => $damaged])->assertSessionHasNoErrors();
+        // Damaged or wrong item: which one is asked too (owner 2026-12-06), and On hold names it; no ask to the managers.
+        $this->post(route('packaging.hold', $a->id), ['reason_id' => $damaged])->assertSessionHasErrors(['variant_ids' => 'Tick the item that is damaged or wrong.']);
+        $this->post(route('packaging.hold', $a->id), ['reason_id' => $damaged, 'variant_ids' => [$this->nuts->id]])->assertSessionHasNoErrors();
+        $this->assertSame(['damaged'], DB::table('stock_issue_reports')->where('order_id', $a->id)->pluck('status')->all());
+        $this->assertFalse((bool) $a->fresh()->stock_issue_flag);
+        $this->get('/packaging?show=hold')->assertSee('Damaged or wrong:');
         $event = DB::table('order_events')->where('order_id', $a->id)->where('to_status_id', OrderStatus::idFor('hold'))->value('id');
         $at = fn ($t) => DB::table('order_events')->where('id', $event)->update(['created_at' => $t]);
         $at(now()->subHours(5));
@@ -742,7 +747,7 @@ class PackagingTest extends TestCase
     public function test_a_packer_holds_only_the_order_in_their_hands(): void
     {
         $order = $this->booked('01712345641', [['variant_id' => $this->dates->id, 'qty' => 1]]);
-        $reason = DB::table('status_reasons')->where('reason_type', 'hold')->whereNotIn('system_key', ['item_not_found', 'stock_out', 'in_godown'])->value('id');
+        $reason = DB::table('status_reasons')->where('reason_type', 'hold')->whereNotIn('system_key', ['item_not_found', 'stock_out', 'in_godown', 'item_damaged'])->value('id');
         // Another packer is on it: not theirs to hold (one nobody took, any packer may hold: the packer page needs no scan).
         $other = User::factory()->create();
         $other->roles()->attach(DB::table('roles')->where('system_key', 'packaging')->value('id'));

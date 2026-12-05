@@ -6,6 +6,7 @@ use App\Models\OrderStatus;
 use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\User;
+use App\Services\Orders\AfterSaleService;
 use App\Services\Orders\OrderService;
 use App\Services\Orders\OrderStateMachine;
 use App\Services\Reports\SalesReport;
@@ -247,6 +248,11 @@ class SalesReportTest extends TestCase
         $advance = $make('web', '01711000010', 'No advance', null, null, 'hold');
         DB::table('orders')->where('id', $advance->id)->update(['active_shipment_id' => null, 'hold_reason_id' => $reason('advance_wait'), 'hold_note' => 'HOLD FOR DC']);
 
+        // An exchange parcel packed today: pieces of 1,000 paid by the exchange credit, the customer pays the delivery.
+        $swap = $make('web', '01711000013', 'Exchange parcel', $noon);
+        DB::table('orders')->where('id', $swap->id)->update(['exchange_of_id' => $a->id, 'advance_verified' => 1000]);
+        DB::table('order_payments')->insert(['order_id' => $swap->id, 'payment_type' => 'adjustment', 'method_id' => app(AfterSaleService::class)->exchangeMethodId(),
+            'amount' => 1000, 'status' => 'verified', 'verified_at' => now(), 'received_at' => now(), 'created_by' => $owner->id, 'created_at' => now(), 'updated_at' => now()]);
         // A second variant is out of stock: the order held for it names it. A piece the packer reported is named too.
         Product::factory()->withVariant(900, ['sku' => 'FIG-1KG', 'availability_status' => 'out_of_stock'])->create(['name' => 'Anjeer 1kg']);
         $fig = ProductVariant::firstWhere('sku', 'FIG-1KG');
@@ -264,16 +270,19 @@ class SalesReportTest extends TestCase
             // Packed today is on it, with the rider or not; packed another day is not, even when it left today.
             ->assertSee('Cancelled now')->assertSee('Still packed')->assertDontSee('Packed before')->assertDontSee('Left yesterday')->assertDontSee('After midnight')->assertDontSee($toPack->order_no)
             ->assertSee('Confirmed, waiting to be packed now')
+            // The exchange parcel is on the sheet; its pieces are not new money.
+            ->assertSee('Exchange parcel')->assertSee('Exchange for '.$a->order_no.': pieces of ৳1,000 not counted')
             // Only the holds for stock belong on the sheet.
             ->assertSee('On hold for an item now')->assertSee('WAITING DATES')->assertDontSee('HOLD FOR DC')
             ->assertSee('Website')->assertSee('Messenger')->assertSee('WhatsApp')->assertSee('Rasel');
-        // Packed today, the cancelled one left out: 4 orders of 1,130 each, 130 delivery each, 1,760 paid before.
+        // Packed today, the cancelled one left out: 4 orders of 1,130 each, 130 delivery each, 1,760 paid before,
+        // and the exchange parcel with only its delivery of 130.
         $t = $r->viewData('totals');
-        $this->assertSame([4, 4520.0, 520.0, 4000.0, 1760.0, 2760.0], [$t['orders'], (float) $t['amount'], (float) $t['delivery'], (float) $t['after'], (float) $t['advance'], (float) $t['cod']]);
+        $this->assertSame([5, 4650.0, 650.0, 4000.0, 1760.0, 2890.0], [$t['orders'], (float) $t['amount'], (float) $t['delivery'], (float) $t['after'], (float) $t['advance'], (float) $t['cod']]);
         $this->assertSame(1, (int) $r->viewData('toPack')->n);
         // The dashboard's Handed over card: the shop day runs to 6 the next morning, so the rider after midnight is yesterday's.
         $sales = app(SalesReport::class);
-        $this->assertSame(4, $sales->count('handed_over', today()->toDateString(), today()->toDateString()));
+        $this->assertSame(4, $sales->count('handed_over', today()->toDateString(), today()->toDateString())); // the exchange parcel is still in the shop
         $this->assertSame(2, $sales->count('handed_over', today()->subDay()->toDateString(), today()->subDay()->toDateString()));
         // Yesterday's sheet: what was packed yesterday.
         $this->get(route('sales-report.daily-sheet', ['day' => today()->subDay()->toDateString()]))->assertSee('Left yesterday')->assertSee('After midnight')->assertSee('Packed before')->assertDontSee($a->order_no);

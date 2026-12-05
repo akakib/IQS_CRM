@@ -10,7 +10,7 @@
 <div class="w-full"><x-packaging-tabs active="packaging" /></div>
 <div class="w-full" x-init="follow(); setInterval(() => follow(), 30000)"
     x-data="{
-        last: null, list: null, ticked: [], busy: false, holding: false, holdReason: null,
+        last: null, list: null, ticked: [], busy: false, holding: false, holdReason: null, itemReasons: @js($itemReasons ?? []),
         open: null, previews: {}, picked: [], tools: false,
         // Live list: every 30 seconds the page asks what the list holds; when it changed, it reloads,
         // but never while a packer is busy (a checklist or a card open, a row ticked, typing).
@@ -225,7 +225,17 @@
                                 :class="holdReason === {{ $id }} ? 'border-amber-600 bg-amber-50 font-medium text-amber-900' : 'border-gray-200 text-gray-700'">{{ __($label) }}</button>
                         @endforeach
                     </div>
-                    <input name="note" maxlength="255" placeholder="{{ __('Which item? (optional)') }}" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm">
+                    {{-- A reason about an item (stock out, in godown, damaged): which one, as on the packer's page. --}}
+                    <div x-show="itemReasons.includes(holdReason)" class="space-y-1">
+                        <p class="text-sm font-medium text-gray-700">{{ __('Which item?') }}</p>
+                        <template x-for="i in list.items" :key="'h' + i.id">
+                            <label x-show="i.variant" class="flex cursor-pointer items-center gap-3 rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-800">
+                                <input type="checkbox" name="variant_ids[]" :value="i.variant" :disabled="!itemReasons.includes(holdReason)" class="h-5 w-5 shrink-0 rounded border-gray-300 text-red-600">
+                                <span class="min-w-0 flex-1" x-text="i.name"></span>
+                            </label>
+                        </template>
+                    </div>
+                    <input name="note" maxlength="255" placeholder="{{ __('Note (optional)') }}" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm">
                     <button type="submit" :disabled="!holdReason" class="w-full rounded-lg bg-amber-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-40">{{ __('Put on hold and tell admin') }}</button>
                 </form>
             </div>

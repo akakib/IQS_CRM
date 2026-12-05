@@ -7,18 +7,32 @@ use App\Models\OrderStatus;
 use App\Models\StatusReason;
 use App\Models\User;
 use App\Services\ActivityLogger;
+use App\Services\Courier\BookingService;
+use App\Services\NotificationService;
+use App\Services\Orders\DeskService;
+use App\Services\Orders\OrderService;
 use App\Services\Orders\OrderStateMachine;
 use App\Services\Packaging\BatchService;
 use App\Services\Packaging\LabelPrinter;
 use App\Services\Packaging\PackagingPause;
+use App\Services\Packaging\PackingQueue;
+use App\Services\Packaging\PackMarks;
 use App\Services\Packaging\ScanService;
 use App\Services\Packaging\StockIssueService;
+use App\Support\Barcode\Code128;
+use App\Support\BdDistricts;
+use App\Support\LabelAddress;
 use App\Support\Lists\ListState;
+use App\Support\Units;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
 /**
@@ -32,12 +46,15 @@ class PackagingController extends Controller
 {
     private const PER_PAGE = 25;
 
+    /** A hold for one of these says which item of the order it is about (ticked on the Hold form). */
+    private const HOLDS_NAMING_AN_ITEM = ['item_not_found', 'stock_out', 'in_godown', 'item_damaged'];
+
     /**
      * Orders already packed (Today's packed / Packed by date): who packed, when, the items with their photos,
      * and whether the rider has it. The customer's phone only for people who may see orders (never the shop).
      * Counts: 2 queries; the list (Today's packed / Packed): 1 page query + 1 for the items.
      *
-     * @return array{today: int, total: int, rows: ?\Illuminate\Contracts\Pagination\LengthAwarePaginator, items: \Illuminate\Support\Collection, list: ?ListState, phone: bool, packers: array}
+     * @return array{today: int, total: int, rows: ?LengthAwarePaginator, items: Collection, list: ?ListState, phone: bool, packers: array}
      */
     private function packedList(Request $request, User $user, bool $canManage, string $filter): array
     {
@@ -67,8 +84,8 @@ class PackagingController extends Controller
             ->when($q !== '', fn ($w) => $w->where(fn ($s) => $s->where('o.order_no', strtoupper($q))->orWhere('sh.consignment_id', $q)->orWhere('o.ship_name', 'like', '%'.$q.'%')
                 ->when($out['phone'] && strlen($digits) >= 6, fn ($x) => $x->orWhere('o.ship_phone', 'like', '%'.$digits.'%'))))
             ->orderBy('o.created_at')->orderBy('o.id')
-            ->selectRaw("o.id, o.order_no, o.status_id, o.ship_name, o.ship_district, o.ship_thana, o.packed_at, o.packer_id, p.name as packer, sh.consignment_id,
-                ".($out['phone'] ? 'o.ship_phone' : 'NULL as ship_phone').", ({$handover}) as handed_at, ({$rider}) as rider")
+            ->selectRaw('o.id, o.order_no, o.status_id, o.ship_name, o.ship_district, o.ship_thana, o.packed_at, o.packer_id, p.name as packer, sh.consignment_id,
+                '.($out['phone'] ? 'o.ship_phone' : 'NULL as ship_phone').", ({$handover}) as handed_at, ({$rider}) as rider")
             ->paginate(self::PER_PAGE)->withQueryString();
         $ids = $out['rows']->pluck('id');
         $out['items'] = $ids->isEmpty() ? collect() : DB::table('order_items as i')->leftJoin('product_variants as v', 'v.id', '=', 'i.variant_id')->leftJoin('products as pr', 'pr.id', '=', 'v.product_id')
@@ -84,7 +101,7 @@ class PackagingController extends Controller
      * The Today sheet: today's batches (and orders packed today outside a batch), each order with its label, items
      * and the two ticks. Queries: batches 1, orders 1, items 1, labels 1, open undo requests 1.
      *
-     * @return array{groups: \Illuminate\Support\Collection, items: \Illuminate\Support\Collection, labels: \Illuminate\Support\Collection, asks: \Illuminate\Support\Collection, totals: array}
+     * @return array{groups: Collection, items: Collection, labels: Collection, asks: Collection, totals: array}
      */
     private function todaySheet(): array
     {
@@ -118,15 +135,15 @@ class PackagingController extends Controller
         $today = today()->toDateString();
         $onDuty = DB::table('packer_shifts as s')->join('users as u', 'u.id', '=', 's.user_id')->where('s.work_date', $today)->orderBy('u.name')->pluck('u.name', 'u.id');
         $canManage = $user->can('packaging.manage');
-        app(\App\Services\Orders\DeskService::class)->bookDue();
+        app(DeskService::class)->bookDue();
         // No list set today = everyone with packaging access works (so a forgotten list never stops the shop).
         $working = $onDuty->isEmpty() || $onDuty->has($user->id) || $canManage;
 
         // The list and its counts (the dashboard's To pack tile reads the same): paused orders stay out for the packers.
-        $queue = app(\App\Services\Packaging\PackingQueue::class);
+        $queue = app(PackingQueue::class);
         ['sql' => $inQueue, 'red' => $red, 'orange' => $orange, 'rfp' => $rfp] = $queue->sql($user);
         $counts = $queue->counts($user);
-        $pause = app(\App\Services\Packaging\PackagingPause::class);
+        $pause = app(PackagingPause::class);
         $controls = $pause->canControl($user);
 
         // The packer's page: Ongoing = printed or started (in a batch, a label printed, a packer on it, changed after packing);
@@ -195,6 +212,7 @@ class PackagingController extends Controller
             $ids = $queue->pluck('id');
             $counts['ongoing'] = $onGoingCount;
             $counts['to_pack'] = max(0, $counts['all'] - $onGoingCount);
+
             return view('packaging.simple', [
                 'filter' => $filter, 'search' => $search, 'queue' => $queue, 'packed' => $packed, 'counts' => $counts, 'heldInShop' => $held,
                 'nextBatch' => $user->can('packaging.create') ? app(BatchService::class)->nextUp($user) : null,
@@ -217,6 +235,7 @@ class PackagingController extends Controller
                 // Both ask which item: Stock out goes to the managers to approve; In godown or shop only tells them.
                 'missingReasons' => array_values(array_filter([$this->packerReason('stock_out')?->id])),
                 'godownReasons' => array_values(array_filter([$this->packerReason('in_godown')?->id])),
+                'damagedReasons' => array_values(array_filter([$this->packerReason('item_damaged')?->id])),
                 'missingOf' => $missingOf, 'itemsOf' => $itemsOf,
             ]);
         }
@@ -252,6 +271,8 @@ class PackagingController extends Controller
             'newLabels' => DB::table('shipment_labels as l')->join('orders as o', 'o.id', '=', 'l.order_id')
                 ->whereNull('l.voided_at')->whereNull('l.printed_at')->whereNotNull('o.batch_id')->whereRaw($inQueue)->count(),
             'holdReasons' => StatusReason::options('hold'),
+            // The reasons that ask which item: the Hold form shows the order's items to tick.
+            'itemReasons' => DB::table('status_reasons')->where('reason_type', 'hold')->whereIn('system_key', self::HOLDS_NAMING_AN_ITEM)->pluck('id')->map(fn ($id) => (int) $id)->all(),
             // Boxes to open: taken back or cancelled after a packer started them.
             'toUnpack' => DB::table('orders as o')->leftJoin('users as p', 'p.id', '=', 'o.unpack_packer_id')->whereNotNull('o.unpack_needed_at')
                 ->orderBy('o.unpack_needed_at')->limit(50)->get(['o.id', 'o.order_no', 'o.unpack_needed_at', 'o.unpack_packer_id', 'p.name as packer']),
@@ -263,7 +284,7 @@ class PackagingController extends Controller
     }
 
     /** Pause packaging / Resume (managers): see PackagingPause. */
-    public function pause(Request $request, \App\Services\Packaging\PackagingPause $pause, ActivityLogger $logger): RedirectResponse
+    public function pause(Request $request, PackagingPause $pause, ActivityLogger $logger): RedirectResponse
     {
         abort_unless($pause->canControl($request->user()), 403);
         if ($pause->active()) {
@@ -289,7 +310,7 @@ class PackagingController extends Controller
     public function unpacked(Order $order, Request $request): RedirectResponse
     {
         abort_unless((int) $order->unpack_packer_id === $request->user()->id || $request->user()->can('packaging.manage') || ! $order->unpack_packer_id, 403);
-        app(\App\Services\Orders\DeskService::class)->markUnpacked($order, $request->user());
+        app(DeskService::class)->markUnpacked($order, $request->user());
 
         return back()->with('success', __(':no: items are back on the shelf.', ['no' => $order->order_no]));
     }
@@ -297,7 +318,7 @@ class PackagingController extends Controller
     /** What the packing list holds now, for the page to notice a change (one query for the counts, one for boxes to open). */
     public function pulse(Request $request): JsonResponse
     {
-        $counts = app(\App\Services\Packaging\PackingQueue::class)->counts($request->user());
+        $counts = app(PackingQueue::class)->counts($request->user());
 
         return response()->json(['sig' => implode('-', [$counts['all'], $counts['red'], $counts['waiting'], $counts['mine'], DB::table('orders')->whereNotNull('unpack_needed_at')->count()])]);
     }
@@ -374,19 +395,21 @@ class PackagingController extends Controller
             'reason_id' => ['required', Rule::exists('status_reasons', 'id')->where('reason_type', 'hold')],
             'note' => ['nullable', 'string', 'max:255'],
             // Stock out / in godown or shop: which item (owner 2026-12-03, 2026-12-04), at least one, from this order.
-            'variant_ids' => [Rule::requiredIf(in_array($key, ['item_not_found', 'stock_out', 'in_godown'], true)), 'array', 'max:50'],
+            // Damaged or wrong item (owner 2026-12-06): which item too, so On hold and the Daily packaging sheet name it.
+            'variant_ids' => [Rule::requiredIf(in_array($key, self::HOLDS_NAMING_AN_ITEM, true)), 'array', 'max:50'],
             'variant_ids.*' => ['integer', Rule::in($order->items()->pluck('variant_id')->filter()->all())],
-        ], ['variant_ids.required' => $key === 'in_godown' ? __('Tick the item to bring.') : __('Tick the item that is missing.'), 'variant_ids.*.in' => __('That item is not in this order.')]);
+        ], ['variant_ids.required' => ['in_godown' => __('Tick the item to bring.'), 'item_damaged' => __('Tick the item that is damaged or wrong.')][$key] ?? __('Tick the item that is missing.'), 'variant_ids.*.in' => __('That item is not in this order.')]);
         $ids = array_values(array_unique(array_map('intval', $data['variant_ids'] ?? [])));
         $names = $order->items()->whereIn('variant_id', $ids)->pluck('name_snapshot')->unique()->join(', ');
         DB::transaction(function () use ($order, $data, $request, $scans, $key, $ids, $names) {
             $scans->hold($order, (int) $data['reason_id'], $data['note'] ?? null, $request->user(), $names ?: null);
             foreach ($ids as $variantId) {
-                if ($key === 'in_godown') {
-                    // In stock, not at hand: kept on the order so On hold says what to bring. Not a stock issue: no flag,
-                    // nothing for the managers to decide, stock and website untouched.
+                if ($key === 'in_godown' || $key === 'item_damaged') {
+                    // In stock, not at hand (elsewhere), or the piece on the shelf is damaged or wrong (damaged): kept on the
+                    // order so On hold says which item. Not a stock issue: no flag, nothing for the managers to decide,
+                    // stock and website untouched.
                     DB::table('stock_issue_reports')->insert(['order_id' => $order->id, 'variant_id' => $variantId, 'reported_by' => $request->user()->id,
-                        'note' => $data['note'] ?? null, 'status' => 'elsewhere', 'created_at' => now()]);
+                        'note' => $data['note'] ?? null, 'status' => $key === 'in_godown' ? 'elsewhere' : 'damaged', 'created_at' => now()]);
                 } else {
                     app(StockIssueService::class)->report($variantId, $order->id, null, $request->user(), $data['note'] ?? null);
                 }
@@ -395,6 +418,7 @@ class PackagingController extends Controller
 
         return back()->with('success', match (true) {
             $key === 'in_godown' => __(':no is on hold. Bring the item, then press Item brought in On hold.', ['no' => $order->order_no]),
+            $key === 'item_damaged' => __(':no is on hold. The moderator and admin were told which item.', ['no' => $order->order_no]),
             $ids !== [] => __(':no is on hold. The managers were asked to mark the missing item out of stock.', ['no' => $order->order_no]),
             default => __(':no is on hold. The moderator and admin were told.', ['no' => $order->order_no]),
         });
@@ -410,10 +434,10 @@ class PackagingController extends Controller
         DB::transaction(function () use ($order, $request, $machine) {
             $machine->transition($order, 'ready_for_packaging', $request->user(), 'scan', null, __('Item brought from the godown or shop'));
             DB::table('stock_issue_reports')->where('order_id', $order->id)->where('status', 'elsewhere')->update(['status' => 'brought', 'resolved_by' => $request->user()->id, 'resolved_at' => now()]);
-            app(\App\Services\Orders\OrderService::class)->note($order, 'system', __('Item brought from the godown or shop by :n. Back to packing.', ['n' => $request->user()->name]), $request->user());
-            app(\App\Services\NotificationService::class)->send('order_held_by_packer', __(':no: item brought, back to packing', ['no' => $order->order_no]), __('By :n', ['n' => $request->user()->name]), [
+            app(OrderService::class)->note($order, 'system', __('Item brought from the godown or shop by :n. Back to packing.', ['n' => $request->user()->name]), $request->user());
+            app(NotificationService::class)->send('order_held_by_packer', __(':no: item brought, back to packing', ['no' => $order->order_no]), __('By :n', ['n' => $request->user()->name]), [
                 'link' => route('orders.show', $order), 'subject' => ['order', $order->id],
-                'user_ids' => array_filter(array_merge([$order->moderator_id], app(\App\Services\Orders\DeskService::class)->managerIds())),
+                'user_ids' => array_filter(array_merge([$order->moderator_id], app(DeskService::class)->managerIds())),
             ]);
         });
 
@@ -431,11 +455,11 @@ class PackagingController extends Controller
         }
         DB::transaction(function () use ($order, $request, $machine) {
             $machine->transition($order, 'ready_for_packaging', $request->user(), 'user', null, __('Back to packing by a manager'));
-            DB::table('stock_issue_reports')->where('order_id', $order->id)->where('status', 'elsewhere')->update(['status' => 'brought', 'resolved_by' => $request->user()->id, 'resolved_at' => now()]);
+            DB::table('stock_issue_reports')->where('order_id', $order->id)->whereIn('status', ['elsewhere', 'damaged'])->update(['status' => 'brought', 'resolved_by' => $request->user()->id, 'resolved_at' => now()]);
             DB::table('stock_issue_reports')->where('order_id', $order->id)->where('status', 'open')->update(['status' => 'dismissed', 'resolved_by' => $request->user()->id, 'resolved_at' => now()]);
-            app(\App\Services\Orders\OrderService::class)->note($order, 'system', __(':n sent it back to packing.', ['n' => $request->user()->name]), $request->user());
+            app(OrderService::class)->note($order, 'system', __(':n sent it back to packing.', ['n' => $request->user()->name]), $request->user());
             if ($order->moderator_id && $order->moderator_id !== $request->user()->id) {
-                app(\App\Services\NotificationService::class)->send('order_held_by_packer', __(':no: back to packing', ['no' => $order->order_no]), __('By :n', ['n' => $request->user()->name]), [
+                app(NotificationService::class)->send('order_held_by_packer', __(':no: back to packing', ['no' => $order->order_no]), __('By :n', ['n' => $request->user()->name]), [
                     'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'user_ids' => [$order->moderator_id],
                 ]);
             }
@@ -501,7 +525,7 @@ class PackagingController extends Controller
     }
 
     /** The Today sheet: Packed or Label on, after the yes in its popup. Locked once given. */
-    public function mark(Request $request, Order $order, string $mark, \App\Services\Packaging\PackMarks $marks): RedirectResponse
+    public function mark(Request $request, Order $order, string $mark, PackMarks $marks): RedirectResponse
     {
         $message = $mark === 'packed' ? $marks->packed($order, $request->user()) : $marks->labelOn($order, $request->user());
 
@@ -509,7 +533,7 @@ class PackagingController extends Controller
     }
 
     /** A packer asks the owner or a manager to take a tick back. */
-    public function undoAsk(Request $request, Order $order, \App\Services\Packaging\PackMarks $marks): RedirectResponse
+    public function undoAsk(Request $request, Order $order, PackMarks $marks): RedirectResponse
     {
         $data = $request->validate(['mark' => ['required', Rule::in(['packed', 'label'])], 'reason' => ['required', 'string', 'min:3', 'max:300']]);
         $marks->ask($order, $data['mark'], $data['reason'], $request->user());
@@ -518,7 +542,7 @@ class PackagingController extends Controller
     }
 
     /** The owner or a manager answers an undo request. */
-    public function undoDecide(Request $request, int $undo, \App\Services\Packaging\PackMarks $marks): RedirectResponse
+    public function undoDecide(Request $request, int $undo, PackMarks $marks): RedirectResponse
     {
         abort_unless($this->canUndo($request->user()), 403);
         $message = $marks->decide($undo, $request->input('decision') === 'approve', $request->user());
@@ -527,7 +551,7 @@ class PackagingController extends Controller
     }
 
     /** The owner or a manager takes a tick back themselves, with a reason. */
-    public function undoNow(Request $request, Order $order, \App\Services\Packaging\PackMarks $marks): RedirectResponse
+    public function undoNow(Request $request, Order $order, PackMarks $marks): RedirectResponse
     {
         abort_unless($this->canUndo($request->user()), 403);
         $data = $request->validate(['mark' => ['required', Rule::in(['packed', 'label'])], 'reason' => ['required', 'string', 'min:3', 'max:300']]);
@@ -543,14 +567,14 @@ class PackagingController extends Controller
     }
 
     /** Done (the simple page): everything in the box and the label on it, one yes. */
-    public function markDone(Request $request, Order $order, \App\Services\Packaging\PackMarks $marks): RedirectResponse
+    public function markDone(Request $request, Order $order, PackMarks $marks): RedirectResponse
     {
         // A packer's Done needs the label on the box scanned (or typed): it must be this order's label.
         if ($this->isSimple($request->user())) {
             $code = strtoupper(trim((string) $request->input('code')));
             $barcode = DB::table('shipment_labels')->where('order_id', $order->id)->whereNull('voided_at')->orderByDesc('id')->value('barcode');
             if ($code === '' || ! $barcode || $code !== strtoupper($barcode)) {
-                throw \Illuminate\Validation\ValidationException::withMessages(['code' => __('Scan the label on the box: it must be :l.', ['l' => $barcode ?: '-'])]);
+                throw ValidationException::withMessages(['code' => __('Scan the label on the box: it must be :l.', ['l' => $barcode ?: '-'])]);
             }
         }
         DB::transaction(function () use ($order, $request, $marks) {
@@ -591,12 +615,12 @@ class PackagingController extends Controller
             ->get(['id', 'order_no', 'ship_thana', 'ship_district', 'active_shipment_id', 'packed_at', 'status_id', 'label_version', 'current_version', 'cod_amount']);
         // An order edited since its label was made never gets the old label again (owner 2026-12-02): the new one is
         // issued here first, the same rule as LabelPrinter::picked, so a reprint, One label or the list all carry it.
-        $queue = \App\Services\Packaging\LabelPrinter::queueStatuses();
+        $queue = LabelPrinter::queueStatuses();
         foreach ($orders->filter(fn ($o) => $o->active_shipment_id && in_array($o->status_id, $queue, true) && (int) $o->label_version !== (int) $o->current_version) as $o) {
-            app(\App\Services\Courier\BookingService::class)->issueLabel($o, $o->active_shipment_id, null, __('Order edited (version :v)', ['v' => $o->current_version]));
+            app(BookingService::class)->issueLabel($o, $o->active_shipment_id, null, __('Order edited (version :v)', ['v' => $o->current_version]));
         }
         $cn = DB::table('shipments')->whereIn('id', $orders->pluck('active_shipment_id')->filter())->pluck('consignment_id', 'id');
-        $day = \Illuminate\Support\Carbon::parse($b->created_at)->toDateString();
+        $day = Carbon::parse($b->created_at)->toDateString();
         $dayNo = DB::table('batches')->whereDate('created_at', $day)->where('id', '<=', $b->id)->count();
         $todayTotal = DB::table('orders')->whereIn('batch_id', DB::table('batches')->whereDate('created_at', $day)->where('id', '<=', $b->id)->pluck('id'))->count();
 
@@ -607,24 +631,25 @@ class PackagingController extends Controller
         // No sticker for an order without a live label (taken back or cancelled after the batch was made): its barcode
         // would be the bare order number, which never scans (owner 2026-11-30).
         $stickers = $orders->filter(fn ($o) => isset($labels[$o->id]))->values()->map(function ($o) use ($full, $labels, $cn, $b, $renewed) {
-            $f = $full[$o->id]; $l = $labels[$o->id] ?? null;
+            $f = $full[$o->id];
+            $l = $labels[$o->id] ?? null;
 
             return ['order_no' => $o->order_no, 'barcode' => $l->barcode ?? $o->order_no, 'cn' => $cn[$o->active_shipment_id] ?? '', 'cod' => number_format((float) ($l->cod_on_label ?? $f->cod_amount)),
-                'name' => $f->ship_name, 'address' => \App\Support\LabelAddress::of($f), 'batch' => $b->batch_no,
-                'bars' => \App\Support\Barcode\Code128::widths($l->barcode ?? $o->order_no),
+                'name' => $f->ship_name, 'address' => LabelAddress::of($f), 'batch' => $b->batch_no,
+                'bars' => Code128::widths($l->barcode ?? $o->order_no),
                 'renewed' => isset($renewed[$o->id]) && (int) $renewed[$o->id] < (int) $l->order_version];
         })->values();
 
-        $at = \Illuminate\Support\Carbon::parse($b->released_at ?? $b->created_at);
+        $at = Carbon::parse($b->released_at ?? $b->created_at);
         $pieces = $orders->sum(fn ($o) => $o->items->count());
-        $sizeOf = fn ($it) => ($s = \App\Support\Units::itemSize($it)) && ! str_contains(mb_strtolower(str_replace(' ', '', $it->name_snapshot)), mb_strtolower(str_replace(' ', '', $s))) ? ' '.$s : '';
+        $sizeOf = fn ($it) => ($s = Units::itemSize($it)) && ! str_contains(mb_strtolower(str_replace(' ', '', $it->name_snapshot)), mb_strtolower(str_replace(' ', '', $s))) ? ' '.$s : '';
         $receipt = [
             'batch' => $b->batch_no, 'lines' => $pieces + $orders->count(),
             'head' => [$at->format('d M Y · g:i A').' · '.($b->by ?? '-'),
                 trans_choice(':count order|:count orders', $orders->count(), ['count' => $orders->count()]).' · '.trans_choice(':count item|:count items', $pieces, ['count' => $pieces]).' · '.__('Batch :n of the day', ['n' => $dayNo]),
                 __('Today so far: :n orders', ['n' => $todayTotal])],
-            'orders' => $orders->map(fn ($o) => ['no' => $o->order_no, 'area' => collect([$o->ship_thana, \App\Support\BdDistricts::name($o->ship_district)])->filter()->unique()->join(', ') ?: '-',
-                'cn' => $cn[$o->active_shipment_id] ?? '', 'items' => $o->items->map(fn ($it) => ['name' => $it->name_snapshot.$sizeOf($it), 'qty' => \App\Support\Units::qty($it->qty, $it->unit)])->values()])->values(),
+            'orders' => $orders->map(fn ($o) => ['no' => $o->order_no, 'area' => collect([$o->ship_thana, BdDistricts::name($o->ship_district)])->filter()->unique()->join(', ') ?: '-',
+                'cn' => $cn[$o->active_shipment_id] ?? '', 'items' => $o->items->map(fn ($it) => ['name' => $it->name_snapshot.$sizeOf($it), 'qty' => Units::qty($it->qty, $it->unit)])->values()])->values(),
             'foot' => $b->batch_no.' · '.__('printed :t', ['t' => now()->format('d M, g:i A')]),
         ];
 
@@ -649,13 +674,13 @@ class PackagingController extends Controller
      * Which day's batches the print station lists (owner 2026-12-01): Today or Yesterday for everyone, any other day
      * only for the packaging managers (and the owner). A packer asking for another day gets today.
      */
-    private function stationDay(Request $request): \Illuminate\Support\Carbon
+    private function stationDay(Request $request): Carbon
     {
         $user = $request->user();
         $asked = (string) $request->query('day', '');
         $day = match (true) {
             $asked === 'yesterday' => today()->subDay(),
-            (bool) preg_match('/^\d{4}-\d{2}-\d{2}$/', $asked) && strtotime($asked) !== false => \Illuminate\Support\Carbon::parse($asked)->startOfDay(),
+            (bool) preg_match('/^\d{4}-\d{2}-\d{2}$/', $asked) && strtotime($asked) !== false => Carbon::parse($asked)->startOfDay(),
             default => today(),
         };
         $mayLookBack = $user->isOwner() || $user->can('packaging.manage');
@@ -698,7 +723,7 @@ class PackagingController extends Controller
             'recent' => DB::table('batches')->whereBetween('created_at', [$day->copy()->startOfDay(), $day->copy()->endOfDay()])->orderByDesc('id')->limit(60)->get(['id', 'batch_no', 'released_at',
                 DB::raw('(SELECT COUNT(*) FROM orders o WHERE o.batch_id = batches.id) as orders'),
                 // Still to hand over (packing or packed): 0 = the whole batch went to the rider, shown grey.
-                DB::raw('(SELECT COUNT(*) FROM orders o WHERE o.batch_id = batches.id AND o.status_id IN ('.(implode(',', array_map('intval', \App\Models\OrderStatus::idsFor(['ready_for_packaging', 'packed', 'ready_for_pickup']))) ?: '0').')) as left_n')]),
+                DB::raw('(SELECT COUNT(*) FROM orders o WHERE o.batch_id = batches.id AND o.status_id IN ('.(implode(',', array_map('intval', OrderStatus::idsFor(['ready_for_packaging', 'packed', 'ready_for_pickup']))) ?: '0').')) as left_n')]),
         ]);
     }
 
@@ -830,7 +855,7 @@ class PackagingController extends Controller
                     DB::raw('(SELECT i.custom_unit FROM order_items i WHERE i.order_id = r.order_id AND i.variant_id = r.variant_id AND i.custom_unit IS NOT NULL LIMIT 1) as custom_unit'),
                     DB::raw('(SELECT i.custom_qty FROM order_items i WHERE i.order_id = r.order_id AND i.variant_id = r.variant_id AND i.custom_unit IS NOT NULL LIMIT 1) as custom_qty')])
                 ->map(function ($r) {
-                    $r->ask = $r->custom_unit ? \App\Support\Units::customLabel($r->custom_qty, $r->custom_unit).' ('.__('custom').')' : null;
+                    $r->ask = $r->custom_unit ? Units::customLabel($r->custom_qty, $r->custom_unit).' ('.__('custom').')' : null;
 
                     return $r;
                 })

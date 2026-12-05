@@ -178,6 +178,7 @@ class SalesReportController extends Controller
      * The daily packaging sheet (owner 2026-12-06; it was the Daily sales sheet): every parcel packed on the day, each with the day its order was placed,
      * whenever the order came in (orders of last night packed today are today's). Who took the parcels is the
      * Handover's job, not this sheet's. The day is the shop day (to 6 the next morning, SalesReport::shopDay).
+     * An exchange parcel is on it, but the pieces paid by the exchange credit are not counted in the money.
      * Below: what waits to be packed now, and the orders on hold because of an item (stock, pre-order; no other
      * hold), each naming the item: the pieces the packer reported, else the order's items that are out of stock or
      * pre-order now, else the note written with the hold.
@@ -192,8 +193,17 @@ class SalesReportController extends Controller
         $rows = DB::table('orders as o')->leftJoin('shipments as s', 's.id', '=', 'o.active_shipment_id')->leftJoin('users as u', 'u.id', '=', DB::raw($who))
             ->whereBetween('o.packed_at', $window)->when($person, fn ($q) => $q->whereRaw($who.' = ?', [$person]))
             ->orderBy('o.packed_at')->orderBy('o.id')
-            ->get(['o.id', 'o.order_no', 'o.created_at as placed_at', 'o.channel', 'o.ship_name', 's.consignment_id', 'o.grand_total', 'o.delivery_charge', 'o.advance_verified', 'o.status_id', 'u.name as person'])
+            ->select(['o.id', 'o.order_no', 'o.created_at as placed_at', 'o.channel', 'o.ship_name', 's.consignment_id', 'o.grand_total', 'o.delivery_charge', 'o.advance_verified', 'o.status_id', 'u.name as person'])
+            // An exchange parcel (AfterSaleService): the pieces are paid by the exchange credit, which is not new money.
+            ->selectSub(DB::table('order_payments as xp')->join('payment_methods as xm', 'xm.id', '=', 'xp.method_id')->whereColumn('xp.order_id', 'o.id')
+                ->where('xm.system_key', 'exchange')->where('xp.status', 'verified')->selectRaw('COALESCE(SUM(xp.amount), 0)'), 'exchange_credit')
+            ->selectSub(DB::table('orders as xo')->whereColumn('xo.id', 'o.exchange_of_id')->select('xo.order_no'), 'exchange_of')
+            ->get()
             ->map(function ($o) use ($off) {
+                // The sheet counts new money only: the credit comes off the amount and off what was paid before.
+                $credit = min((float) $o->exchange_credit, (float) $o->grand_total);
+                $o->grand_total = (float) $o->grand_total - $credit;
+                $o->advance_verified = max(0, (float) $o->advance_verified - $credit);
                 $total = (float) $o->grand_total;
                 $advance = (float) $o->advance_verified;
                 // Cancelled or put on hold since it was packed: shown, not counted.
@@ -202,6 +212,7 @@ class SalesReportController extends Controller
                 // What was paid before delivery, in plain words.
                 $o->note = match (true) {
                     $o->cancelled => $off[(int) $o->status_id],
+                    $credit > 0 || $o->exchange_of => __('Exchange for :no', ['no' => $o->exchange_of ?? '-']).($credit > 0 ? ': '.__('pieces of ৳:a not counted', ['a' => number_format($credit)]) : ''),
                     $advance <= 0 => '',
                     $advance >= $total - 0.5 => __('Full amount paid in advance'),
                     abs($advance - (float) $o->delivery_charge) < 1 => __('Delivery charge paid in advance'),
@@ -225,6 +236,8 @@ class SalesReportController extends Controller
         $reported = $hold->isEmpty() ? collect() : DB::table('stock_issue_reports as x')->join('product_variants as v', 'v.id', '=', 'x.variant_id')->join('products as p', 'p.id', '=', 'v.product_id')
             ->leftJoin('order_items as i', fn ($j) => $j->on('i.order_id', '=', 'x.order_id')->on('i.variant_id', '=', 'x.variant_id'))
             ->whereIn('x.order_id', $hold->pluck('id'))->whereNotIn('x.status', ['brought', 'dismissed'])->orderBy('x.id')
+            // Of this hold only: a piece reported on an earlier hold of the order is not why it waits now.
+            ->whereRaw('x.created_at >= COALESCE((SELECT MAX(e.created_at) FROM order_events e WHERE e.order_id = x.order_id AND e.to_status_id = ?), x.created_at)', [OrderStatus::idFor('hold')])
             ->get(['x.order_id', DB::raw('COALESCE(i.name_snapshot, p.name) as item')])->groupBy('order_id');
         $short = $hold->isEmpty() ? collect() : DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
             ->whereIn('i.order_id', $hold->pluck('id'))->whereIn('v.availability_status', ['out_of_stock', 'backorder'])->orderBy('i.id')

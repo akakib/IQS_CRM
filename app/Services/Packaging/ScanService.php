@@ -5,8 +5,14 @@ namespace App\Services\Packaging;
 use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Models\User;
+use App\Services\Catalog\StockService;
+use App\Services\NotificationService;
+use App\Services\Orders\DeskService;
 use App\Services\Orders\OrderService;
 use App\Services\Orders\OrderStateMachine;
+use App\Support\Phone;
+use App\Support\Units;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -106,14 +112,14 @@ class ScanService
             'order_no' => $order->order_no,
             'repack' => $repack,
             'diff' => $repack ? $this->diff($order) : null,
-            'note' => \App\Support\Phone::hideIn($order->customer_note), // e.g. "gift wrap", "two separate packets"
-            'packer_note' => \App\Support\Phone::hideIn($order->packer_note), // written "For packer" by the moderator
+            'note' => Phone::hideIn($order->customer_note), // e.g. "gift wrap", "two separate packets"
+            'packer_note' => Phone::hideIn($order->packer_note), // written "For packer" by the moderator
             'moderator' => $order->moderator_id ? DB::table('users')->where('id', $order->moderator_id)->value('name') : null,
             'items' => DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')->leftJoin('products as p', 'p.id', '=', 'v.product_id')
                 ->where('i.order_id', $order->id)->orderBy('v.shelf_code')->orderBy('i.id')
-                ->get(['i.id', 'i.name_snapshot as name', 'i.qty', 'i.unit', 'i.custom_qty', 'i.custom_unit', 'v.shelf_code as shelf', 'p.image_url'])
+                ->get(['i.id', 'i.variant_id', 'i.name_snapshot as name', 'i.qty', 'i.unit', 'i.custom_qty', 'i.custom_unit', 'v.shelf_code as shelf', 'p.image_url'])
                 // A custom size: the amount to measure out, not the count in the item's own unit.
-                ->map(fn ($i) => ['id' => $i->id, 'name' => $i->name, 'qty' => $i->custom_unit ? \App\Support\Units::customLabel($i->custom_qty, $i->custom_unit) : \App\Support\Units::qty($i->qty, $i->unit), 'shelf' => $i->shelf, 'image' => $i->image_url])->all(),
+                ->map(fn ($i) => ['id' => $i->id, 'variant' => (int) $i->variant_id, 'name' => $i->name, 'qty' => $i->custom_unit ? Units::customLabel($i->custom_qty, $i->custom_unit) : Units::qty($i->qty, $i->unit), 'shelf' => $i->shelf, 'image' => $i->image_url])->all(),
         ];
     }
 
@@ -144,14 +150,14 @@ class ScanService
                 $this->orders->note($order, 'system', __('Packed again: the earlier box to open is settled by this parcel.'), $by);
             }
             $order->forceFill(['packed_version' => $order->current_version])->save();
-            $stock = app(\App\Services\Catalog\StockService::class);
+            $stock = app(StockService::class);
             $stock->settleOrder($order, $stock->itemsOf($order), 'unpacked', $by); // off the shelf
 
             return __(':no packed.', ['no' => $order->order_no]);
         }
         if (in_array($key, ['packed', 'ready_for_pickup'], true) && $order->packMark() === 'repack' && (int) $order->label_version === (int) $order->current_version) {
             $order->forceFill(['packed_version' => $order->current_version, 'packed_at' => now()])->save();
-            $stock = app(\App\Services\Catalog\StockService::class);
+            $stock = app(StockService::class);
             $stock->settleOrder($order, $stock->itemsOf($order), 'unpacked', $by); // only what the edit changed
             $this->orders->note($order, 'system', __('Repacked and new label scanned by :n.', ['n' => $by->name]), $by);
 
@@ -177,9 +183,9 @@ class ScanService
             + (trim((string) $note) !== '' ? ['hold_note' => trim($note), 'hold_note_by' => $by->id, 'hold_note_at' => now()] : []))->save();
 
         $reason = DB::table('status_reasons')->where('id', $reasonId)->value('label_en');
-        app(\App\Services\NotificationService::class)->send('order_held_by_packer', __(':no held by packer :n', ['no' => $order->order_no, 'n' => $by->name]), trim($reason.($items ? ': '.$items : '').($note ? ' · '.$note : '')), [
+        app(NotificationService::class)->send('order_held_by_packer', __(':no held by packer :n', ['no' => $order->order_no, 'n' => $by->name]), trim($reason.($items ? ': '.$items : '').($note ? ' · '.$note : '')), [
             'link' => route('orders.show', $order), 'subject' => ['order', $order->id],
-            'user_ids' => array_filter(array_merge([$order->moderator_id], app(\App\Services\Orders\DeskService::class)->managerIds())),
+            'user_ids' => array_filter(array_merge([$order->moderator_id], app(DeskService::class)->managerIds())),
         ]);
     }
 
@@ -319,7 +325,7 @@ class ScanService
      * only counts up. The first stop at a handover also tells the person
      * responsible for the order and the managers, while the rider is there.
      */
-    public function noteStop(string $station, ?int $sessionId, int $orderId, string $message, ?int $byId, \Illuminate\Support\Carbon $at, bool $notify = true): void
+    public function noteStop(string $station, ?int $sessionId, int $orderId, string $message, ?int $byId, Carbon $at, bool $notify = true): void
     {
         $key = $station.':'.($sessionId ?? $at->toDateString()).':'.md5($message);
         $note = DB::table('order_notes')->where('order_id', $orderId)->where('note_type', 'scan')->where('meta->key', $key)->first(['id', 'meta']);
@@ -338,9 +344,9 @@ class ScanService
         $packer = $order->packer_id ? DB::table('users')->where('id', $order->packer_id)->value('name') : null;
         $text = implode(' · ', array_filter([
             ($station === 'handover' ? __('Stopped at handover') : __('Stopped at packaging')).': '.$message,
-            $session ? trim(__('Handover of :d', ['d' => \Illuminate\Support\Carbon::parse($session->pickup_date)->format('d M')]).($session->rider_name ? ', '.__('rider :r', ['r' => $session->rider_name]) : '')) : null,
+            $session ? trim(__('Handover of :d', ['d' => Carbon::parse($session->pickup_date)->format('d M')]).($session->rider_name ? ', '.__('rider :r', ['r' => $session->rider_name]) : '')) : null,
             // A packing time after the stop belongs to a later repack: then only the packer's name.
-            $packer && $order->packed_at && \Illuminate\Support\Carbon::parse($order->packed_at)->lte($at) ? __('Packed by :p at :t', ['p' => $packer, 't' => \Illuminate\Support\Carbon::parse($order->packed_at)->format('g:i A')]) : ($packer ? __('Packer: :p', ['p' => $packer]) : null),
+            $packer && $order->packed_at && Carbon::parse($order->packed_at)->lte($at) ? __('Packed by :p at :t', ['p' => $packer, 't' => Carbon::parse($order->packed_at)->format('g:i A')]) : ($packer ? __('Packer: :p', ['p' => $packer]) : null),
         ]));
         DB::table('order_notes')->insert([
             'order_id' => $orderId, 'note_type' => 'scan', 'body' => $text, 'user_id' => $byId, 'created_at' => $at,
@@ -348,9 +354,9 @@ class ScanService
         ]);
 
         if ($notify && $station === 'handover') {
-            app(\App\Services\NotificationService::class)->send('scan_stopped', __(':no stopped at handover', ['no' => $order->order_no]), $message, [
+            app(NotificationService::class)->send('scan_stopped', __(':no stopped at handover', ['no' => $order->order_no]), $message, [
                 'link' => route('orders.show', $orderId), 'subject' => ['order', $orderId],
-                'user_ids' => array_values(array_unique(array_filter([$order->moderator_id, ...app(\App\Services\Orders\DeskService::class)->managerIds()]))),
+                'user_ids' => array_values(array_unique(array_filter([$order->moderator_id, ...app(DeskService::class)->managerIds()]))),
             ]);
         }
     }
@@ -374,7 +380,7 @@ class ScanService
         if ($order) {
             $r['order'] = [
                 'order_no' => $order->order_no,
-                'items' => $order->items->map(fn ($i) => $i->name_snapshot.' '.\App\Support\Units::qty($i->qty, $i->unit))->all(),
+                'items' => $order->items->map(fn ($i) => $i->name_snapshot.' '.Units::qty($i->qty, $i->unit))->all(),
             ];
         }
 

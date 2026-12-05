@@ -241,9 +241,11 @@ an item holds is `product_variants.size_qty / size_unit` (grams or ml), read fro
 
 **Daily packaging sheet** (`SalesReportController::dailySheet`, the Packaging sheet button on the Sales report; it was the Daily sales sheet): every parcel
 packed on the day (`orders.packed_at`), whenever its order came in, each with the day its order was placed; cancelled or held since:
-struck out, not counted. Who took the parcels is the Handover's job and is not on the sheet (owner 2026-12-06). Below:
+struck out, not counted. An exchange parcel is listed, but the pieces paid by the exchange credit are not in the money
+(only its delivery charge or a difference). Who took the parcels is the Handover's job and is not on the sheet (owner 2026-12-06). Below:
 Confirmed, waiting to be packed now, and the orders on hold because of an item only (`STOCK_HOLDS`: stock, pre-order), each naming the item (the
-packer's `stock_issue_reports`, else the order's items out of stock or pre-order now, else the hold note); advance,
+packer's `stock_issue_reports` of this hold: Stock out, In godown and, since 2026-12-06, Damaged or wrong item all ask
+which item, status `damaged` for the last; else the order's items out of stock or pre-order now, else the hold note); advance,
 fake and customer holds are not on it. **Shop day:** the day runs to 6 the next morning
 (`SalesReport::HANDOVER_DAY_ENDS`, `shopDay()`) for this sheet, the dashboard's Handed over card
 (`SalesReport::stage('handed_over')`) and the Handover screen (open handover, `pickup_date`), so a rider who comes

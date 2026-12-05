@@ -129,7 +129,7 @@ class SalesReportController extends Controller
         // Three sheets (owner 2026-11-30): the orders one by one, the team per channel, and the items.
         $statuses = \App\Models\OrderStatus::map();
         $orders = $this->sales->orderRows($stage, $from, $to)->map(fn ($o) => [
-            Carbon::parse($o->at)->format('d M Y, g:i A'), $o->order_no, $o->ship_name, \App\Models\Order::channelLabel($o->channel), $o->person ?? '-',
+            Carbon::parse($o->at)->format('d M Y, g:i A'), $o->order_no, $o->consignment_id ?: '-', $o->ship_name, \App\Models\Order::channelLabel($o->channel), $o->person ?? '-',
             (float) $o->grand_total, (float) $o->cod_amount, __($statuses[$o->status_id]['name'] ?? '-'),
         ]);
         $team = $this->sales->team($stage, $from, $to);
@@ -148,7 +148,7 @@ class SalesReportController extends Controller
         };
         $teamRows = [...array_map(fn ($r) => $teamRow($r['name'], $r), $team['rows']), $teamRow(__('Total'), $team['total'])];
         $file = \App\Support\Xlsx::writeSheets([
-            [__('Orders'), [__('When'), __('Order'), __('Customer'), __('Source'), __('Person'), __('Amount'), 'COD', __('Status now')], $orders, [22, 12, 28, 18, 18, 12, 12, 18]],
+            [__('Orders'), [__('When'), __('Order'), 'CN', __('Customer'), __('Source'), __('Person'), __('Amount'), 'COD', __('Status now')], $orders, [22, 12, 14, 28, 18, 18, 12, 12, 18]],
             [__('Team'), $teamHead, $teamRows, [22, ...array_fill(0, count($teamHead) - 1, 16)]],
             [__('Items'), [__('Item'), 'SKU', __('Qty'), __('Kg'), __('Litre'), __('Amount')], $rows, [48, 16, 8, 10, 10, 12]],
         ]);

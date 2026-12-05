@@ -130,12 +130,16 @@ class SalesReportTest extends TestCase
         $this->get(route('sales-report.index'))->assertSee('1 on hold (')->assertSee('not counted. With it: 3 orders')->assertDontSee('Since then');
         $this->get(route('sales-report.orders', ['all' => 1]))->assertSee('1 order')->assertDontSee($c->order_no);
         DB::table('orders')->where('id', $c->id)->update(['status_id' => \App\Models\OrderStatus::idFor('confirmed')]);
+        // The CN of a booked order is in the Orders sheet (owner 2026-12-05).
+        $ship = DB::table('shipments')->insertGetId(['order_id' => $a->id, 'courier' => 'steadfast', 'consignment_id' => '327700999', 'cod_amount' => 0, 'is_active' => true, 'booked_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('orders')->where('id', $a->id)->update(['active_shipment_id' => $ship]);
         $zip = new \ZipArchive;
         $zip->open($this->get(route('sales-report.excel'))->baseResponse->getFile()->getPathname());
         $this->assertStringContainsString('name="Orders"', $book = $zip->getFromName('xl/workbook.xml'));
         $this->assertStringContainsString('name="Team"', $book);
         $this->assertStringContainsString('name="Items"', $book);
         $this->assertStringContainsString($a->order_no, $zip->getFromName('xl/worksheets/sheet1.xml'));
+        $this->assertStringContainsString('327700999', $zip->getFromName('xl/worksheets/sheet1.xml'));
         $this->assertStringNotContainsString($b->order_no, $zip->getFromName('xl/worksheets/sheet1.xml')); // the cancelled one is no sale
 
         $staff = User::factory()->create();

@@ -262,8 +262,9 @@ class SalesReport
 
         return DB::table('orders as o')->joinSub($this->stage($stage, $from, $to), 's', 's.order_id', '=', 'o.id')
             ->leftJoin('users as u', 'u.id', '=', DB::raw($who))
+            ->leftJoin('shipments as sh', 'sh.id', '=', 'o.active_shipment_id') // the CN (owner 2026-12-05: Excel needs it)
             ->orderBy('s.at')->orderBy('o.id')->limit($limit)
-            ->get(['s.at', 'o.order_no', 'o.ship_name', 'o.channel', 'u.name as person', 'o.grand_total', 'o.cod_amount', 'o.status_id']);
+            ->get(['s.at', 'o.order_no', 'sh.consignment_id', 'o.ship_name', 'o.channel', 'u.name as person', 'o.grand_total', 'o.cod_amount', 'o.status_id']);
     }
 
     /**

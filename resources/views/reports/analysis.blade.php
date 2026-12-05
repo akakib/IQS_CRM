@@ -41,7 +41,7 @@
         @endif
         <x-stat-tile :label="__('Delivery, COD fee, packaging')" :value="$tk($totals['delivery'] + $totals['cod_fee'] + $totals['packaging'])" />
         <x-stat-tile :label="__('Returns (courier charge, damaged, missing)')" :value="$tk($totals['returns'])" />
-        <x-stat-tile :label="__('Ad cost')" :value="$tk($totals['ad_cost'])" />
+        <x-stat-tile :label="__('Ad cost')" :value="(float) $totals['ad_cost'] > 0 ? $tk($totals['ad_cost']) : '-'" :hint="(float) $totals['ad_cost'] > 0 ? null : __('Not entered for these dates')" />
         @if ($seeProfit)
             <x-stat-tile :label="__('Profit before ads')" :value="$tk($totals['profit_before_ads'])" :trend="$totals['profit_before_ads'] >= 0 ? 'up' : 'down'" />
             <x-stat-tile :label="__('Profit after ads')" :value="$tk($totals['profit'])" :trend="$totals['profit'] >= 0 ? 'up' : 'down'"

@@ -7,9 +7,16 @@ use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Models\ProductVariant;
 use App\Models\User;
+use App\Services\Courier\BookingService;
 use App\Services\Customers\CustomerService;
+use App\Services\Customers\CustomerStats;
 use App\Services\NotificationService;
+use App\Services\Points\PointHooks;
+use App\Services\Tracking\TrackingService;
 use App\Support\Phone;
+use App\Support\Units;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -65,7 +72,7 @@ class OrderService
 
             $isChat = $data['channel'] !== 'web';
             // The customer's latest open order in the window: which one, and are items and address the same?
-            $twin = $this->openDuplicateOf($customer->id);
+            $twin = empty($data['exchange_of_id']) ? $this->openDuplicateOf($customer->id) : null; // an exchange is no duplicate
             $duplicate = (bool) $twin;
             $match = $twin ? app(DuplicateCheck::class)->compare(
                 collect($items)->filter(fn ($i) => $i['variant_id'] ?? null)->groupBy('variant_id')->map(fn ($r) => $r->sum('qty'))->all(),
@@ -95,7 +102,7 @@ class OrderService
                 'source_campaign' => $data['source_campaign'] ?? null,
                 // Picked by hand on the order form; a website order's comes from its attribution.
                 'ad_source' => $data['ad_source'] ?? ($data['channel'] === 'web'
-                    ? Order::sourceFromUtm($data['utm'] ?? null, \App\Services\Customers\CustomerStats::isRepeat($customer)) : null),
+                    ? Order::sourceFromUtm($data['utm'] ?? null, CustomerStats::isRepeat($customer)) : null),
                 'ad_code' => isset($data['ad_code']) && trim((string) $data['ad_code']) !== '' ? mb_substr(trim((string) $data['ad_code']), 0, 100) : null,
                 'exchange_of_id' => $data['exchange_of_id'] ?? null,
                 'is_duplicate_flag' => $duplicate,
@@ -129,7 +136,7 @@ class OrderService
             }
 
             DB::table('customers')->where('id', $customer->id)->update(['first_order_at' => $customer->first_order_at ?? now()]);
-            \App\Services\Customers\CustomerStats::refresh([$customer->id]);
+            CustomerStats::refresh([$customer->id]);
 
             if (! empty($data['advance']['amount'])) {
                 $this->addPayment($order, $data['advance'] + ['payment_type' => 'advance'], $by);
@@ -138,7 +145,7 @@ class OrderService
                 app(RefundService::class)->useCredit($order, $by); // money kept from an earlier order (an exchange is paid by the exchange)
             }
 
-            app(\App\Services\Tracking\TrackingService::class)->handle($order, 'order_created');
+            app(TrackingService::class)->handle($order, 'order_created');
 
             // No "New order" to everyone: an order is told to one person only, the one it is given to (DeskService::autoAssign).
 
@@ -149,7 +156,7 @@ class OrderService
     /** Admin only: move the order to another moderator, with a reason (it can count against the previous one). */
     public function reassign(Order $order, User $by, User $to, int $reasonId): Order
     {
-        if (\App\Models\OrderStatus::map()[$order->status_id]['final']) {
+        if (OrderStatus::map()[$order->status_id]['final']) {
             throw ValidationException::withMessages(['order' => __(':no is closed: its credit stays with the person who confirmed it.', ['no' => $order->order_no])]);
         }
 
@@ -166,7 +173,7 @@ class OrderService
             $this->note($order, 'assignment', __('Reassigned from :a to :b · :r', ['a' => $from, 'b' => $to->name, 'r' => $reason]), $by,
                 ['previous_moderator_id' => $previous, 'reason_id' => $reasonId]);
             $order->refresh();
-            app(\App\Services\Points\PointHooks::class)->reassigned($order, $previous, $reasonId);
+            app(PointHooks::class)->reassigned($order, $previous, $reasonId);
 
             // No timer starts here: it starts when the new moderator opens the order.
 
@@ -284,7 +291,7 @@ class OrderService
                 'verified_at' => $paidOnline ? now() : null, 'note' => $p['note'] ?? null,
                 'received_at' => now(), 'note' => $p['note'] ?? null, 'created_by' => $by?->id, 'created_at' => now(), 'updated_at' => now(),
             ]);
-        } catch (\Illuminate\Database\UniqueConstraintViolationException) {
+        } catch (UniqueConstraintViolationException) {
             // Two people typed the same TrxID at the same moment: the database keeps one; the other is told.
             throw ValidationException::withMessages(['advance.transaction_id' => __('This transaction ID was already used on another order.')]);
         }
@@ -295,7 +302,7 @@ class OrderService
         if ($paidOnline) {
             return;
         }
-        app(\App\Services\NotificationService::class)->send('payment_to_check', __('Check payment: :no', ['no' => $order->order_no]),
+        app(NotificationService::class)->send('payment_to_check', __('Check payment: :no', ['no' => $order->order_no]),
             __(':m ৳:a, TrxID :t', ['m' => $method->name, 'a' => number_format($amount, 2), 't' => $p['transaction_id'] ?? '-']).($countsNow ? ' '.__('(already lowered the COD)') : ' '.__('(the order waits for this check)')), [
                 'link' => route('payments.index'), 'subject' => ['order', $order->id],
                 'user_ids' => app(DeskService::class)->managerIds(), // others (e.g. an accounts person) via Settings > Notifications
@@ -327,13 +334,13 @@ class OrderService
             if (! $approve) {
                 $this->backOnAdvanceHold($order, $by);
             } elseif ($order->moderator_id && $order->moderator_id !== $by->id) {
-                app(\App\Services\NotificationService::class)->send('payment_to_check', __('Payment checked: :no', ['no' => $order->order_no]),
+                app(NotificationService::class)->send('payment_to_check', __('Payment checked: :no', ['no' => $order->order_no]),
                     __('৳:a, TrxID :t matched.', ['a' => $payment->amount, 't' => $payment->transaction_id ?? '-']), [
                         'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'user_ids' => [$order->moderator_id], 'only' => true,
                     ]);
             }
             if (! $approve && $order->moderator_id) {
-                app(\App\Services\NotificationService::class)->send('payment_to_check', __('Payment rejected: :no', ['no' => $order->order_no]),
+                app(NotificationService::class)->send('payment_to_check', __('Payment rejected: :no', ['no' => $order->order_no]),
                     __('৳:a, TrxID :t did not match. Talk to the customer.', ['a' => $payment->amount, 't' => $payment->transaction_id ?? '-']), [
                         'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'user_ids' => [$order->moderator_id], 'only' => true,
                     ]);
@@ -374,7 +381,7 @@ class OrderService
         // Asked after talking to the customer: it is a call, so the order waits for the admin parked and the hand is
         // free for the next order (it stays theirs; the admin's answer comes back to them).
         $this->note($order, 'call', __('Called: customer asks to go without advance. Asked an admin: :w', ['w' => $why]), $by, ['outcome' => 'waiver_asked']);
-        app(\App\Services\NotificationService::class)->send('payment_to_check', __('Without advance? :no', ['no' => $order->order_no]),
+        app(NotificationService::class)->send('payment_to_check', __('Without advance? :no', ['no' => $order->order_no]),
             __(':n asks: :w (advance needed ৳:a)', ['n' => $by->name, 'w' => $why, 'a' => number_format((float) $order->advance_required)]), [
                 'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'priority' => 'urgent',
                 'user_ids' => app(DeskService::class)->managerIds(),
@@ -401,7 +408,7 @@ class OrderService
             $this->note($order, 'system', __('Without advance refused by :n: it waits for the advance.', ['n' => $by->name]), $by);
         }
         if ($asker && $asker !== $by->id) {
-            app(\App\Services\NotificationService::class)->send('payment_to_check', ($allow ? __('Allowed without advance: :no', ['no' => $order->order_no]) : __('Advance still needed: :no', ['no' => $order->order_no])),
+            app(NotificationService::class)->send('payment_to_check', ($allow ? __('Allowed without advance: :no', ['no' => $order->order_no]) : __('Advance still needed: :no', ['no' => $order->order_no])),
                 $allow ? ($to === 'confirmed' ? __(':n allowed it. It goes on to booking.', ['n' => $by->name]) : __(':n allowed it. It is in your Call tab.', ['n' => $by->name])) : __(':n refused. Ask the customer for the delivery charge.', ['n' => $by->name]), [
                     'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'user_ids' => [$asker], 'only' => true,
                 ]);
@@ -431,7 +438,7 @@ class OrderService
     {
         $order->forceFill(['stock_waiver_requested_at' => now(), 'stock_waiver_requested_by' => $by->id, 'stock_waiver_note' => $why])->save();
         $this->note($order, 'system', __('Asked an admin to send it without stock: :w', ['w' => $why]), $by);
-        app(\App\Services\NotificationService::class)->send('payment_to_check', __('Without stock? :no', ['no' => $order->order_no]),
+        app(NotificationService::class)->send('payment_to_check', __('Without stock? :no', ['no' => $order->order_no]),
             __(':n asks: :w (:i)', ['n' => $by->name, 'w' => $why, 'i' => implode(', ', array_keys($this->stockIssues($order)))]), [
                 'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'priority' => 'urgent',
                 'user_ids' => app(DeskService::class)->managerIds(),
@@ -445,7 +452,7 @@ class OrderService
         $order->forceFill($allow ? ['stock_waived_by' => $by->id, 'stock_waived_at' => now(), 'stock_waiver_requested_at' => null] : ['stock_waiver_requested_at' => null])->save();
         $this->note($order, 'system', $allow ? __('Allowed without stock by :n: it may be confirmed.', ['n' => $by->name]) : __('Without stock refused by :n: swap the item, hold or cancel.', ['n' => $by->name]), $by);
         if ($asker && $asker !== $by->id) {
-            app(\App\Services\NotificationService::class)->send('payment_to_check', $allow ? __('Allowed without stock: :no', ['no' => $order->order_no]) : __('Stock still needed: :no', ['no' => $order->order_no]),
+            app(NotificationService::class)->send('payment_to_check', $allow ? __('Allowed without stock: :no', ['no' => $order->order_no]) : __('Stock still needed: :no', ['no' => $order->order_no]),
                 $allow ? __(':n allowed it. You can confirm it now.', ['n' => $by->name]) : __(':n refused. Swap the item, hold or cancel.', ['n' => $by->name]), [
                     'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'user_ids' => [$asker], 'only' => true,
                 ]);
@@ -497,7 +504,7 @@ class OrderService
     public function advanceWillPayBy(Order $order, User $by, string $date, ?string $why = null): void
     {
         $order->forceFill(['hold_expected_date' => $date, 'hold_date_notified_at' => null] + ($why ? ['hold_note' => $why, 'hold_note_by' => $by->id, 'hold_note_at' => now()] : []))->save();
-        $this->note($order, 'call', __('Called: will send the advance by :d', ['d' => \Illuminate\Support\Carbon::parse($date)->format('d M')]).($why ? ' · '.$why : ''), $by, ['outcome' => 'will_pay']);
+        $this->note($order, 'call', __('Called: will send the advance by :d', ['d' => Carbon::parse($date)->format('d M')]).($why ? ' · '.$why : ''), $by, ['outcome' => 'will_pay']);
     }
 
     /**
@@ -547,9 +554,9 @@ class OrderService
                 'courier_action' => 'update_cod', 'applied_at' => now(), 'created_at' => now(), 'updated_at' => now(),
             ]);
             if (in_array($order->status_id, OrderStatus::groupIds('packaging'), true)) {
-                app(\App\Services\Courier\BookingService::class)->issueLabel($order, $shipment->id, null, __('COD changed by a payment'));
+                app(BookingService::class)->issueLabel($order, $shipment->id, null, __('COD changed by a payment'));
             }
-            app(\App\Services\NotificationService::class)->send('cod_update_needed', __('Update the COD of :no at the courier', ['no' => $order->order_no]),
+            app(NotificationService::class)->send('cod_update_needed', __('Update the COD of :no at the courier', ['no' => $order->order_no]),
                 __('A payment changed the COD from ৳:a to ৳:b. Change it in the courier panel, then press Updated on the order. A new label is ready.', ['a' => $oldCod, 'b' => $order->cod_amount]), [
                     'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'priority' => 'urgent',
                     'user_ids' => array_values(array_filter([$order->moderator_id, ...app(DeskService::class)->managerIds()])),
@@ -611,7 +618,7 @@ class OrderService
                 'unit_price' => $price,
                 'line_discount' => $discount,
                 'line_total' => round(max(0, $qty * $price - $discount), 2),
-                'weight_g' => \App\Support\Units::weight((float) $qty, $v->unit, $v->weight_g),
+                'weight_g' => Units::weight((float) $qty, $v->unit, $v->weight_g),
             ];
         }, $rows);
     }
@@ -628,14 +635,14 @@ class OrderService
         $unit = (string) ($r['custom_unit'] ?? '');
         $amount = (float) ($r['custom_qty'] ?? 0);
         $total = round((float) ($r['custom_price'] ?? -1), 2);
-        if ($amount <= 0 || ! isset(\App\Support\Units::CUSTOM[$unit])) {
+        if ($amount <= 0 || ! isset(Units::CUSTOM[$unit])) {
             throw ValidationException::withMessages(['items' => __(':p: type the custom amount and pick its unit.', ['p' => $v->product->name])]);
         }
         if (! isset($r['custom_price']) || $r['custom_price'] === '' || $total < 0) {
             throw ValidationException::withMessages(['items' => __(':p: type the price of the custom size.', ['p' => $v->product->name])]);
         }
         $packs = (array) ($v->product->packs ?? []);
-        if (in_array($unit, \App\Support\Units::PACKS, true) && (float) ($r['pack_qty'] ?? 0) > 0 && in_array($r['pack_of'] ?? null, \App\Support\Units::PACK_OF, true)) {
+        if (in_array($unit, Units::PACKS, true) && (float) ($r['pack_qty'] ?? 0) > 0 && in_array($r['pack_of'] ?? null, Units::PACK_OF, true)) {
             $packs[$unit] = ['qty' => round((float) $r['pack_qty'], 3), 'of' => $r['pack_of']];
             if ($packs != (array) ($v->product->packs ?? [])) {
                 DB::table('products')->where('id', $v->product_id)->update(['packs' => json_encode($packs)]);
@@ -643,7 +650,7 @@ class OrderService
             }
         }
         try {
-            $qty = \App\Support\Units::customQty($amount, $unit, $v, $packs);
+            $qty = Units::customQty($amount, $unit, $v, $packs);
         } catch (\InvalidArgumentException $e) {
             throw ValidationException::withMessages(['items' => $v->product->name.': '.$e->getMessage()]);
         }
@@ -652,18 +659,18 @@ class OrderService
         $price = ceil(round($total / $qty, 6) * 100) / 100;
         // The listed size is not what is sold (owner 2026-12-03: "1kg · 250 g" read as both): a variant that is only a size
         // ("1kg", "500 gm") is left out of the name, the custom amount takes its place. A variant that is not a size stays.
-        $variant = $v->name !== 'Default' && ! \App\Support\Units::sizeFromName($v->name) ? ' · '.$v->name : '';
+        $variant = $v->name !== 'Default' && ! Units::sizeFromName($v->name) ? ' · '.$v->name : '';
 
         return [
             'variant_id' => $v->id,
-            'name_snapshot' => mb_substr($v->product->name.$variant, 0, 200).' · '.\App\Support\Units::customLabel($amount, $unit).' ('.__('custom').')',
+            'name_snapshot' => mb_substr($v->product->name.$variant, 0, 200).' · '.Units::customLabel($amount, $unit).' ('.__('custom').')',
             'sku_snapshot' => $v->sku,
             'unit' => $v->unit,
             'qty' => $qty,
             'unit_price' => $price,
             'line_discount' => round(max(0, $qty * $price - $total), 2),
             'line_total' => $total,
-            'weight_g' => \App\Support\Units::weight($qty, $v->unit, $v->weight_g),
+            'weight_g' => Units::weight($qty, $v->unit, $v->weight_g),
             'custom_qty' => round($amount, 3), 'custom_unit' => $unit, 'custom_by' => $by?->id, 'custom_at' => now()->toDateTimeString(),
         ];
     }

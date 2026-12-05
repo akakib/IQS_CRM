@@ -2,6 +2,7 @@
 
 namespace App\Services\Customers;
 
+use App\Models\Customer;
 use App\Models\OrderStatus;
 use Illuminate\Support\Facades\DB;
 
@@ -20,7 +21,7 @@ class CustomerStats
      * Repeat customer (marketing, sales report, points, the order form): had a delivered order before,
      * with IQS or in an imported file. Not the same as verification's "new customer", which trusts only IQS.
      */
-    public static function isRepeat(?\App\Models\Customer $customer): bool
+    public static function isRepeat(?Customer $customer): bool
     {
         return (int) $customer?->delivered_count > 0;
     }
@@ -43,7 +44,8 @@ class CustomerStats
         $delivered = OrderStatus::groupIds('delivered');
         $returned = OrderStatus::idsFor(['returned']);
         foreach ($ids->chunk(500) as $chunk) {
-            $own = DB::table('orders')->whereIn('customer_id', $chunk)->groupBy('customer_id')
+            // An exchange parcel is the same order sent again: it is not one more order, delivery or return of the customer.
+            $own = DB::table('orders')->whereIn('customer_id', $chunk)->whereNull('exchange_of_id')->groupBy('customer_id')
                 ->selectRaw('customer_id, COUNT(*) as n, SUM(CASE WHEN status_id IN ('.self::list($delivered).') THEN 1 ELSE 0 END) as d,
                     SUM(CASE WHEN status_id IN ('.self::list($returned).') THEN 1 ELSE 0 END) as r, MIN(created_at) as first,
                     SUM(CASE WHEN imported_at IS NULL THEN 1 ELSE 0 END) as hn,

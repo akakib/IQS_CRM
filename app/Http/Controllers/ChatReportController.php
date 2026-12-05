@@ -28,7 +28,7 @@ class ChatReportController extends Controller
         $events = DB::table('chat_events')->whereBetween('created_at', $range)
             ->groupBy('user_id', 'chat_channel_id', 'kind', 'reason_id')
             ->selectRaw('user_id, chat_channel_id, kind, reason_id, COUNT(*) as n')->get();
-        $orders = DB::table('orders')->whereNotNull('chat_channel_id')->whereBetween('created_at', $range)
+        $orders = DB::table('orders')->whereNotNull('chat_channel_id')->whereNull('exchange_of_id')->whereBetween('created_at', $range)
             ->groupBy('created_by', 'chat_channel_id')->selectRaw('created_by, chat_channel_id, COUNT(*) as n, SUM(grand_total) as total')->get();
         $channels = ChatChannel::where('type', '!=', ChatChannel::RIDER)->orderBy('sort_order')->orderBy('name')->get(['id', 'name', 'type'])->keyBy('id');
         $reasons = DB::table('status_reasons')->where('reason_type', 'chat_lost')->orderBy('sort_order')->pluck('label_en', 'id');

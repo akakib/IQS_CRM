@@ -55,8 +55,8 @@ class OrderProfit
         $exchangeCredit = "(SELECT COALESCE(SUM(xp.amount), 0) FROM order_payments xp JOIN payment_methods xm ON xm.id = xp.method_id
             WHERE xp.order_id = o.id AND xm.system_key = 'exchange' AND xp.status = 'verified')";
         // Pieces the customer sent back after delivery (exchange or refund) that went on the shelf are no longer sold.
-        $goodBack = "(SELECT COALESCE(SUM(ab.good_qty * COALESCE(ib.cost_price_snapshot, 0)), 0) FROM after_sale_items ab JOIN order_items ib ON ib.id = ab.order_item_id
-            WHERE ib.order_id = o.id AND ab.good_qty > 0)";
+        $goodBack = '(SELECT COALESCE(SUM(ab.good_qty * COALESCE(ib.cost_price_snapshot, 0)), 0) FROM after_sale_items ab JOIN order_items ib ON ib.id = ab.order_item_id
+            WHERE ib.order_id = o.id AND ab.good_qty > 0)';
         $lostItems = "(SELECT COALESCE(SUM(ri.qty * COALESCE(ii.cost_price_snapshot, 0)), 0) FROM return_items ri JOIN order_items ii ON ii.id = ri.order_item_id
             WHERE ri.order_id = o.id AND ri.`condition` IN ('damaged', 'missing'))";
 
@@ -68,20 +68,23 @@ class OrderProfit
             ->when($channel, fn ($q) => $q->where('o.channel', $channel))
             ->selectRaw("o.id, o.order_no, o.channel, o.ad_source, COALESCE(o.confirmed_by, o.moderator_id) as moderator_id, f.final_at,
                 CASE WHEN $isDelivered THEN 1 ELSE 0 END as delivered,
+                CASE WHEN o.exchange_of_id IS NULL THEN 1 ELSE 0 END as counted,
+                CASE WHEN o.exchange_of_id IS NULL OR o.grand_total - o.delivery_charge <= 0 THEN 1 WHEN $exchangeCredit >= o.grand_total - o.delivery_charge THEN 0
+                    ELSE 1 - $exchangeCredit / (o.grand_total - o.delivery_charge) END as new_share,
                 (CASE WHEN $isDelivered THEN $collected + o.advance_verified ELSE o.advance_verified END) - $refunds - $exchangeCredit as revenue,
                 COALESCE(o.return_charge, 0) + $lostItems as returns,
                 CASE WHEN NOT $isDelivered THEN 0 WHEN $received THEN $keptCost ELSE $cogs * (CASE WHEN $share < 1 THEN $share ELSE 1 END) - $goodBack END as cogs,
                 COALESCE(s.payout_charge, s.delivery_charge, o.delivery_charge) as delivery,
                 CASE WHEN $isDelivered THEN $collected * $pct ELSE 0 END as cod_fee,
                 $packaging as packaging,
-                CASE WHEN o.channel = 'b2b' THEN 0 ELSE COALESCE(ad.per_order, 0) END as ad_cost");
+                CASE WHEN o.channel = 'b2b' OR o.exchange_of_id IS NOT NULL THEN 0 ELSE COALESCE(ad.per_order, 0) END as ad_cost");
     }
 
     /** @return array{revenue: float, cogs: float, delivery: float, cod_fee: float, packaging: float, returns: float, ad_cost: float, profit_before_ads: float, profit: float, orders: int, delivered: int} */
     public function totals(string $from, string $to, ?string $channel = null): array
     {
         $t = DB::query()->fromSub($this->orders($from, $to, $channel), 'x')
-            ->selectRaw('COUNT(*) as orders, SUM(delivered) as delivered, SUM(revenue) as revenue, SUM(cogs) as cogs, SUM(delivery) as delivery, SUM(cod_fee) as cod_fee, SUM(packaging) as packaging, SUM(returns) as returns, SUM(ad_cost) as ad_cost')
+            ->selectRaw('SUM(counted) as orders, SUM(delivered * counted) as delivered, SUM(revenue) as revenue, SUM(cogs) as cogs, SUM(delivery) as delivery, SUM(cod_fee) as cod_fee, SUM(packaging) as packaging, SUM(returns) as returns, SUM(ad_cost) as ad_cost')
             ->first();
         $r = array_map(fn ($v) => (float) $v, (array) $t);
         if (! $channel) {
@@ -120,16 +123,18 @@ class OrderProfit
                 ->where('x.delivered', 1)
                 ->groupByRaw($key)
                 ->selectRaw("$key as g, $label as label, MAX(p.image_url) as image, COUNT(DISTINCT x.id) as orders, SUM($sold) as qty,
-                    SUM(i.line_total * $sold / i.qty) as revenue, SUM($sold * COALESCE(i.cost_price_snapshot, 0)) as cogs,
-                    SUM(i.line_total * $sold / i.qty) - SUM($sold * COALESCE(i.cost_price_snapshot, 0)) as profit")
+                    SUM(i.line_total * $sold / i.qty * x.new_share) as revenue, SUM($sold * COALESCE(i.cost_price_snapshot, 0)) as cogs,
+                    SUM(i.line_total * $sold / i.qty * x.new_share) - SUM($sold * COALESCE(i.cost_price_snapshot, 0)) as profit")
                 ->orderByDesc('revenue')->paginate($perPage)->withQueryString();
         }
 
-        $key = match ($group) { 'channel' => 'x.channel', 'source' => 'x.ad_source', 'moderator' => 'x.moderator_id', default => 'DATE(x.final_at)' };
+        $key = match ($group) {
+            'channel' => 'x.channel', 'source' => 'x.ad_source', 'moderator' => 'x.moderator_id', default => 'DATE(x.final_at)'
+        };
 
         return DB::query()->fromSub($this->orders($from, $to, $channel), 'x')
             ->groupByRaw($key)
-            ->selectRaw("$key as g, COUNT(*) as orders, SUM(delivered) as delivered, SUM(revenue) as revenue, SUM(cogs) as cogs,
+            ->selectRaw("$key as g, SUM(counted) as orders, SUM(delivered * counted) as delivered, SUM(revenue) as revenue, SUM(cogs) as cogs,
                 SUM(delivery) as delivery, SUM(cod_fee) as cod_fee, SUM(packaging) as packaging, SUM(returns) as returns, SUM(ad_cost) as ad_cost,
                 SUM(revenue) - SUM(cogs) - SUM(delivery) - SUM(cod_fee) - SUM(packaging) - SUM(returns) - SUM(ad_cost) as profit")
             ->orderByRaw($group === 'day' ? 'g DESC' : 'revenue DESC')->paginate($perPage)->withQueryString();

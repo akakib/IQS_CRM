@@ -86,6 +86,47 @@ class AfterSaleService
             ->get(['a.id', 'a.amount', 'a.exchange_order_id', 'x.order_no']);
     }
 
+    /**
+     * Pieces of a case that are no longer open on the order, because another exchange or refund took them: the names,
+     * or null when all are still open. Used while the case itself does not count (its exchange did not happen).
+     *
+     * @param  iterable<object{order_item_id: int, qty: float|string}>  $rows
+     */
+    private function givenAgain(Order $order, iterable $rows): ?string
+    {
+        $open = $this->openQty($order);
+        $names = [];
+        foreach ($rows as $r) {
+            if ((float) ($open[$r->order_item_id]['open'] ?? 0) + 0.0005 < (float) $r->qty) {
+                $names[] = $open[$r->order_item_id]['name'] ?? '?';
+            }
+        }
+
+        return $names ? implode(', ', $names) : null;
+    }
+
+    /**
+     * A cancelled exchange order is being opened again: refused in words when its pieces were asked again since (the
+     * same pieces would go out twice). Null when it may be opened.
+     */
+    public function reopenRefusal(Order $exchange): ?string
+    {
+        $case = DB::table('after_sales')->where('exchange_order_id', $exchange->id)->where('kind', 'exchange')->first();
+        $first = $case ? Order::find($case->order_id) : null;
+        if (! $first || ! $this->undone($first->id)->contains('id', $case->id)) {
+            return null;
+        }
+        $again = $this->givenAgain($first, DB::table('after_sale_items')->where('after_sale_id', $case->id)->get(['order_item_id', 'qty']));
+
+        return $again ? __('This exchange was cancelled and its pieces were asked again on :no since (:i). Opening it again would send the same pieces twice.', ['no' => $first->order_no, 'i' => $again]) : null;
+    }
+
+    /** Is this order an exchange parcel sent free for the customer? Its delivery stays 0 whatever is put on it. */
+    public static function isFreeExchange(Order $order): bool
+    {
+        return $order->exchange_of_id && DB::table('after_sales')->where('exchange_order_id', $order->id)->where('we_pay_delivery', true)->exists();
+    }
+
     /** Is this order the new parcel of an exchange that did not happen (see undone())? Its exchange credit is then owed to nobody. */
     public static function isUndoneExchange(Order $order): bool
     {
@@ -165,6 +206,22 @@ class AfterSaleService
                 throw ValidationException::withMessages(['order' => __('This parcel was delivered in part and the pieces that came back are not received yet. Receive them on Returns first, so the pieces the customer kept are known.')]);
             }
             $open = $this->openQty($order);
+            // An order from before T5 CRM is one line holding the whole parcel, and its price had the delivery charge
+            // inside. So its pieces are said in taka: the price typed for what is exchanged, or the money going back,
+            // uses up that much of the parcel and the rest stays open for a later ask (owner 2026-12-06).
+            $fixed = null;
+            if (count($open) === 1 && self::hasStandInItem($order->id)) {
+                $lineId = array_key_first($open);
+                $typed = round((float) ($data['kind'] === 'exchange' ? ($data['worth'] ?? 0) : ($data['amount'] ?? 0)), 2);
+                $left = min(round($open[$lineId]['open'] * $open[$lineId]['exact'], 2), $this->refundable($order)); // in money: a share of 1 piece rounds
+                if ($typed > 0 && $left > 0) {
+                    if ($typed > $left + 0.005) {
+                        throw ValidationException::withMessages(['amount' => __('At most ৳:m is left of this old parcel.', ['m' => number_format($left, 2)])]);
+                    }
+                    $data['items'] = [$lineId => $typed >= $left - 0.05 ? $open[$lineId]['open'] : max(0.001, round($typed / $open[$lineId]['exact'], 3))];
+                    $fixed = $typed;
+                }
+            }
             $items = [];
             $value = 0.0;
             foreach ($data['items'] as $lineId => $qty) {
@@ -181,7 +238,7 @@ class AfterSaleService
                 $items[$lineId] = $qty;
                 $value += $open[$lineId]['exact'] * $qty;
             }
-            $value = round($value, 2);
+            $value = $fixed ?? round($value, 2);
 
             if ($data['kind'] === 'exchange') {
                 if (! $items) {
@@ -290,7 +347,13 @@ class AfterSaleService
                 throw ValidationException::withMessages(['case' => __('Nothing is waiting to come back on this one.')]);
             }
             $order = Order::findOrFail($case->order_id);
-            $rows = DB::table('after_sale_items as a')->join('order_items as i', 'i.id', '=', 'a.order_item_id')->where('a.after_sale_id', $id)->get(['a.id', 'a.qty', 'i.variant_id', 'i.name_snapshot']);
+            $rows = DB::table('after_sale_items as a')->join('order_items as i', 'i.id', '=', 'a.order_item_id')->where('a.after_sale_id', $id)->get(['a.id', 'a.qty', 'a.order_item_id', 'i.variant_id', 'i.name_snapshot']);
+            // The new parcel never reached the customer, so this exchange did not happen and its pieces were open again.
+            // If they still came back, the exchange stands after all, unless they were given once more since then.
+            $wasUndone = $this->undone($order->id)->contains('id', $id);
+            if ($wasUndone && ($again = $this->givenAgain($order, $rows))) {
+                throw ValidationException::withMessages(['case' => __('These pieces were asked again after this exchange parcel did not reach the customer (:i). Mark them on that newer one instead.', ['i' => $again])]);
+            }
             $good = [];
             $words = [];
             foreach ($rows as $r) {
@@ -310,6 +373,13 @@ class AfterSaleService
             }
             DB::table('after_sales')->where('id', $id)->update(['received_at' => now(), 'received_by' => $by->id, 'updated_at' => now()]);
             $this->orders->note($order, 'system', __('Pieces back from the customer, marked by :n: :w.', ['n' => $by->name, 'w' => implode('; ', $words)]), $by);
+            if ($wasUndone && ($x = Order::find($case->exchange_order_id))) {
+                // The customer gave the old pieces and got nothing: their price is owed (or the parcel is sent again).
+                $this->calculator->applyPayments($x);
+                $owed = number_format((float) $x->fresh()->refund_due);
+                $this->orders->note($x, 'payment', __('The old pieces of :no came back although this parcel did not reach the customer: ৳:a is owed to the customer (Payments, Refunds).', ['no' => $order->order_no, 'a' => $owed]), $by);
+                $this->orders->note($order, 'system', __('The old pieces came back although exchange order :x did not reach the customer: ৳:a is owed on :x (Payments, Refunds), and these pieces cannot be asked again.', ['x' => $x->order_no, 'a' => $owed]), $by);
+            }
         });
     }
 
@@ -320,11 +390,15 @@ class AfterSaleService
         // The price the customer paid for a piece (after the first order's discount), so a different item costs the true difference.
         $paid = $this->openQty($order);
         $asker = User::find($case->requested_by) ?? $by;
+        // From before T5 CRM: the one stand-in line goes on as 1 piece at the price asked for, until the real products replace it.
+        $oldParcel = $lines->count() === 1 && self::hasStandInItem($order->id);
         $new = $this->orders->create([
             'channel' => $order->channel, 'chat_channel_id' => $order->chat_channel_id, 'phone' => $order->ship_phone, 'alt_phone' => $order->ship_alt_phone,
             'name' => $order->ship_name, 'address_line' => $order->ship_address, 'district' => $order->ship_district, 'thana' => $order->ship_thana,
             'zone_id' => $order->zone_id, 'keep_prices' => true, 'exchange_of_id' => $order->id, 'ad_source' => $order->ad_source,
-            'items' => $lines->map(fn ($l) => ['variant_id' => $l->variant_id, 'qty' => (float) $l->qty, 'unit_price' => $paid[$l->order_item_id]['unit'] ?? 0])->all(),
+            'items' => $lines->map(fn ($l) => $oldParcel
+                ? ['variant_id' => $l->variant_id, 'qty' => 1, 'unit_price' => (float) $case->amount]
+                : ['variant_id' => $l->variant_id, 'qty' => (float) $l->qty, 'unit_price' => $paid[$l->order_item_id]['unit'] ?? 0])->all(),
             'delivery_charge' => $case->we_pay_delivery ? 0.0 : null,
             'customer_note' => __('Exchange for :no', ['no' => $order->order_no]).($case->item_back === 'back' ? ' · '.__('take back the old piece') : ''),
         ], $asker);
@@ -344,7 +418,7 @@ class AfterSaleService
         $this->machine->transition($new, 'record_verified', $asker, 'system', null, __('Exchange for :no, approved by :n.', ['no' => $order->order_no, 'n' => $by->name]));
         if ($case->change_items) {
             $this->orders->note($new, 'system', self::hasStandInItem($new->id)
-                ? __('The first order is from before T5 CRM, so its line (:i) is not a product: put the real products on this order with Edit order, remove that line, then confirm. Its price there (৳:a) had the delivery charge inside.', [
+                ? __('The first order is from before T5 CRM, so its line (:i) is not a product: put the real products on this order with Edit order, remove that line, then confirm. ৳:a of the old parcel pays for it.', [
                     'i' => DB::table('order_items')->where('order_id', $order->id)->value('name_snapshot'), 'a' => number_format((float) $case->amount)])
                 : __('The customer wants a different item or size: change the order, then confirm it.'), $by);
         } else {

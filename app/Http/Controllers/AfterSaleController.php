@@ -28,6 +28,7 @@ class AfterSaleController extends Controller
             'change_items' => ['nullable', 'boolean'],
             'refund_delivery' => ['nullable', 'boolean'],
             'amount' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
+            'worth' => ['nullable', 'numeric', 'min:0', 'max:10000000'], // an order from before T5 CRM: the price of what is exchanged
             'note' => ['required', 'string', 'min:3', 'max:500'],
             'items' => ['nullable', 'array', 'max:50'],
             'items.*' => ['nullable', 'numeric', 'min:0', 'max:100000'],

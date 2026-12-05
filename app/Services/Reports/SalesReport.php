@@ -67,17 +67,43 @@ class SalesReport
         $cancelled = OrderStatus::idsFor(['cancelled', 'hold']) ?: [0]; // left out: cancelled, and on hold now
         // Given to the rider: the shop day, which runs to 6 the next morning (HANDOVER_DAY_ENDS).
         $shopDays = [$from.' 0'.self::HANDOVER_DAY_ENDS.':00:00', Carbon::parse($to)->addDay()->toDateString().' 0'.(self::HANDOVER_DAY_ENDS - 1).':59:59'];
-        $event = fn (array $keys, ?array $in = null) => DB::table('order_events')->whereIn('to_status_id', OrderStatus::idsFor($keys))->whereBetween('created_at', $in ?? $range)
+        // An exchange parcel (orders.exchange_of_id) sends again what was already sold: no new order and no new sale, so
+        // Confirmed and Delivered leave it out. It is still a parcel packed and given to the rider (owner 2026-12-06).
+        $event = fn (array $keys, ?array $in = null, bool $sale = true) => DB::table('order_events')->whereIn('to_status_id', OrderStatus::idsFor($keys))->whereBetween('created_at', $in ?? $range)
             ->when(! $withCancelled, fn ($q) => $q->whereNotIn('order_id', DB::table('orders')->select('id')->whereIn('status_id', $cancelled)))
+            ->when($sale, fn ($q) => $q->whereNotIn('order_id', DB::table('orders')->select('id')->whereNotNull('exchange_of_id')))
             ->groupBy('order_id')->selectRaw('order_id, MIN(created_at) as at');
 
         return match ($stage) {
             'packed' => DB::table('orders')->whereBetween('packed_at', $range)->when(! $withCancelled, fn ($q) => $q->whereNotIn('status_id', $cancelled))->selectRaw('id as order_id, packed_at as at'),
             'delivered' => $event(['delivered', 'partial_delivered']),
             // Given to the rider (the dashboard's top card; not a Sales report tile).
-            'handed_over' => $event(['handed_over'], $shopDays),
+            'handed_over' => $event(['handed_over'], $shopDays, false),
             default => $event(['confirmed']),
         };
+    }
+
+    /**
+     * Exchange parcels that reached a sale step in the dates: Confirmed and Delivered leave them out (they send again
+     * what was already sold), so the tile says how many and what new money they brought (a dearer item, a delivery
+     * charge the customer pays). Never hidden.
+     *
+     * @return array{exchange: int, exchange_money: float}
+     */
+    private function exchangesLeftOut(string $stage, string $from, string $to): array
+    {
+        $keys = ['confirmed' => ['confirmed'], 'delivered' => ['delivered', 'partial_delivered']][$stage] ?? null;
+        if (! $keys) {
+            return ['exchange' => 0, 'exchange_money' => 0.0];
+        }
+        $credit = "(SELECT COALESCE(SUM(xp.amount), 0) FROM order_payments xp JOIN payment_methods xm ON xm.id = xp.method_id
+            WHERE xp.order_id = o.id AND xm.system_key = 'exchange' AND xp.status = 'verified')";
+        $r = DB::table('orders as o')->whereNotNull('o.exchange_of_id')->whereNotIn('o.status_id', OrderStatus::idsFor(['cancelled', 'hold']) ?: [0])
+            ->whereExists(fn ($q) => $q->from('order_events as e')->whereColumn('e.order_id', 'o.id')->whereIn('e.to_status_id', OrderStatus::idsFor($keys))
+                ->whereBetween('e.created_at', [$from.' 00:00:00', $to.' 23:59:59']))
+            ->selectRaw("COUNT(*) as n, COALESCE(SUM(o.grand_total - $credit), 0) as money")->first();
+
+        return ['exchange' => (int) $r->n, 'exchange_money' => max(0.0, (float) $r->money)];
     }
 
     /**
@@ -113,7 +139,7 @@ class SalesReport
             $amount = $this->items($stage, $from, $to)->selectRaw($this->gramsSql().' as grams, '.$this->mlSql().' as ml')->first();
             $out[$stage] = ['orders' => (int) $orders->orders - (int) $orders->cancelled - (int) $orders->hold, 'money' => (float) $orders->money - (float) $orders->cancelled_money - (float) $orders->hold_money,
                 'all_orders' => (int) $orders->orders, 'all_money' => (float) $orders->money, 'cancelled' => (int) $orders->cancelled, 'cancelled_money' => (float) $orders->cancelled_money, 'hold' => (int) $orders->hold, 'hold_money' => (float) $orders->hold_money, 'returned' => (int) $orders->returned,
-                'grams' => (float) ($amount->grams ?? 0), 'ml' => (float) ($amount->ml ?? 0)];
+                'grams' => (float) ($amount->grams ?? 0), 'ml' => (float) ($amount->ml ?? 0)] + $this->exchangesLeftOut($stage, $from, $to);
         }
 
         return $out;

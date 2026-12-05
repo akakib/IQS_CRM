@@ -89,8 +89,10 @@
         <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
             <x-stat-tile soft :label="__('Orders arrived')" :value="number_format($money['arrived'])" :href="route(auth()->user()->can('orders.reassign') ? 'orders.activity' : 'desk.index')" />
             <x-stat-tile soft :label="__('Delivered')" :value="$tk($money['delivered']->money)" :hint="$orders($money['delivered']->n)" :href="route('sales-report.index', ['from' => $money['from'], 'to' => $money['to'], 'stage' => 'delivered'])" />
-            <x-stat-tile soft :label="__('Ad spend')" :value="$tk($pl['ad_cost'])" :href="route('analysis.index', ['from' => $money['from'], 'to' => $money['to']])" />
-            <x-stat-tile soft :label="__('Cost per order')" :value="$confirmedN ? $tk($pl['ad_cost'] / $confirmedN) : '-'" :hint="$confirmedN ? __('Ad spend per confirmed order') : __('No confirmed orders')" />
+            {{-- No spend typed, imported or pulled for the dates: said so, never a zero that reads as "nothing was spent". --}}
+            @php($hasSpend = (float) $pl['ad_cost'] > 0)
+            <x-stat-tile soft :label="__('Ad spend')" :value="$hasSpend ? $tk($pl['ad_cost']) : '-'" :hint="$hasSpend ? null : __('Not entered for these dates')" :href="route('analysis.index', ['from' => $money['from'], 'to' => $money['to']])" />
+            <x-stat-tile soft :label="__('Cost per order')" :value="$confirmedN && $hasSpend ? $tk($pl['ad_cost'] / $confirmedN) : '-'" :hint="! $hasSpend ? __('No ad spend entered') : ($confirmedN ? __('Ad spend per confirmed order') : __('No confirmed orders'))" />
         </div>
 
         @php($oneDay = count($money['days']) < 2)

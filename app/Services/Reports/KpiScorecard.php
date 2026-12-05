@@ -31,10 +31,11 @@ class KpiScorecard
         $ended = [...$delivered, $s('cancelled'), $s('returned')];
 
         if ($mode === 'cohort') {
-            $stats = DB::table('orders as o')->whereNotNull('o.moderator_id')->whereBetween('o.assigned_at', $range);
+            $stats = DB::table('orders as o')->whereNotNull('o.moderator_id')->whereNull('o.exchange_of_id')->whereBetween('o.assigned_at', $range);
         } else {
             // One row per order, even if a courier correction logged its final status twice.
-            $stats = DB::table('orders as o')->whereRaw('COALESCE(o.confirmed_by, o.moderator_id) IS NOT NULL')->whereIn('o.status_id', $ended)
+            // An exchange parcel is nobody's sale: it is not in anyone's delivered, cancelled or returned numbers.
+            $stats = DB::table('orders as o')->whereRaw('COALESCE(o.confirmed_by, o.moderator_id) IS NOT NULL')->whereNull('o.exchange_of_id')->whereIn('o.status_id', $ended)
                 ->whereExists(fn ($q) => $q->from('order_events as e')->whereColumn('e.order_id', 'o.id')->whereColumn('e.to_status_id', 'o.status_id')->whereBetween('e.created_at', $range));
         }
         // Ended orders count for who confirmed them (a later reassign does not move them); the cohort view follows the holder.

@@ -2,7 +2,9 @@
 
 namespace App\Services\Reports;
 
+use App\Models\OrderStatus;
 use Carbon\CarbonPeriod;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -20,7 +22,7 @@ class HomeMoney
         $step = fn (string $stage) => DB::table('orders as o')->joinSub($this->sales->stage($stage, $from, $to), 's', 's.order_id', '=', 'o.id')
             ->selectRaw('COUNT(*) as n, COALESCE(SUM(o.grand_total), 0) as money')->first();
 
-        $cancelled = \App\Models\OrderStatus::idsFor(['cancelled']) ?: [0];
+        $cancelled = OrderStatus::idsFor(['cancelled']) ?: [0];
 
         // Delivered, the courier has the cash, and it is not in a payout statement yet (as Payments > COD counts it).
         $atCourier = DB::table('shipments')->whereNotNull('final_at')->where('collected_amount', '>', 0)->whereNull('payout_id')
@@ -70,7 +72,7 @@ class HomeMoney
     /** Orders that arrived in the range: per hour of the day (0 to 23) and per day (per month past two months). One query. */
     private function arrivals(string $from, string $to, array $range): array
     {
-        $rows = DB::table('orders')->whereBetween('created_at', $range)
+        $rows = DB::table('orders')->whereBetween('created_at', $range)->whereNull('exchange_of_id') // an exchange parcel did not arrive: we made it
             ->selectRaw('substr(created_at, 1, 10) as d, substr(created_at, 12, 2) as h, COUNT(*) as n')->groupByRaw('substr(created_at, 1, 10), substr(created_at, 12, 2)')->get();
 
         $hours = array_fill(0, 24, 0);
@@ -82,7 +84,7 @@ class HomeMoney
 
         $monthly = CarbonPeriod::create($from, $to)->count() > 62;
         $days = [];
-        $start = $monthly ? \Illuminate\Support\Carbon::parse($from)->startOfMonth() : $from;
+        $start = $monthly ? Carbon::parse($from)->startOfMonth() : $from;
         foreach (CarbonPeriod::create($start, $monthly ? '1 month' : '1 day', $to) as $d) {
             $key = $monthly ? $d->format('Y-m') : $d->toDateString();
             $days[$key] = ['label' => $monthly ? $d->format('M Y') : $d->format('d M'), 'n' => 0];

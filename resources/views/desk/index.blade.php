@@ -551,6 +551,11 @@
                                     @if ($order->hold_note)<p class="text-gray-800">“{{ $order->hold_note }}”</p>@endif
                                 @elseif ($key === 'no_answer' && $order->next_call_at && $order->next_call_at->isFuture())
                                     <p>{{ __('Comes back to your Call tab at :t.', ['t' => $order->next_call_at->isToday() ? $order->next_call_at->format('g:i A') : $order->next_call_at->format('d M, g:i A')]) }}</p>
+                                @elseif ($key === 'record_verified' && $order->exchange_of_id)
+                                    {{-- An exchange waits here only to be given its products: the customer already asked, no call. --}}
+                                    <p>{{ \App\Services\Orders\AfterSaleService::hasStandInItem($order->id)
+                                        ? __('Exchange of an old order: put the real products on it with Edit order (add them, then remove the old line), then confirm. No call needed.')
+                                        : __('Exchange: change the item or size with Edit order, then confirm. No call needed.') }}</p>
                                 @elseif (isset($guide[$key]))
                                     <p>{{ $guide[$key] }}</p>
                                 @endif

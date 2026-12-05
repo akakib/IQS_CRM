@@ -58,7 +58,11 @@
                     @if ($r->status === 'approved' && $r->item_back === 'back' && ! $r->received_at)
                         <form method="POST" action="{{ route('after-sales.receive', $r->id) }}" class="mt-3 border-t border-gray-100 pt-3">
                             @csrf
-                            <p class="text-xs font-medium text-gray-700">{{ __('Old pieces came back? Count them:') }}</p>
+                            @if (in_array(\App\Models\OrderStatus::map()[$r->exchange_status_id]['key'] ?? null, ['cancelled', 'returned'], true))
+                                <p class="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{{ __('The new parcel did not reach the customer, so nothing is awaited. Only if the old pieces still came back, count them here: their price is then owed to the customer (Payments, Refunds).') }}</p>
+                            @else
+                                <p class="text-xs font-medium text-gray-700">{{ __('Old pieces came back? Count them:') }}</p>
+                            @endif
                             @foreach ($lines as $l)
                                 <div class="mt-2 flex flex-wrap items-center gap-2 text-sm">
                                     <span class="min-w-0 flex-1 text-gray-800">{{ $l->name_snapshot }} <span class="text-xs text-gray-500">× {{ (float) $l->qty + 0 }}</span></span>

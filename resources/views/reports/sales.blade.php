@@ -99,6 +99,7 @@
                 <span class="mt-1 block text-sm tabular-nums text-gray-600">{{ Units::amount($s['grams'], $s['ml']) }}{{ $extra ? ' · '.$extra : '' }}</span>
                 @php $left = array_filter([__(':n cancelled (:m)', ['n' => $s['cancelled'], 'm' => $money($s['cancelled_money'])]) => $s['cancelled'], __(':n on hold (:m)', ['n' => $s['hold'], 'm' => $money($s['hold_money'])]) => $s['hold']]); @endphp
                 @if ($left)<span class="mt-2 block text-xs font-medium text-amber-700">{{ __(':list not counted. With it: :o orders, :t', ['list' => implode(', ', array_keys($left)), 'o' => number_format($s['all_orders']), 't' => $money($s['all_money'])]) }}</span>@endif
+                @if ($s['exchange'] ?? 0)<span class="mt-2 block text-xs font-medium text-gray-600">{{ trans_choice(':n exchange parcel is not counted: it sends again what was already sold.|:n exchange parcels are not counted: they send again what was already sold.', $s['exchange'], ['n' => $s['exchange']]) }}{{ $s['exchange_money'] > 0 ? ' '.__('New money from them: :m', ['m' => $money($s['exchange_money'])]) : '' }}</span>@endif
                 @php $since = array_filter([__(':n returned', ['n' => $s['returned']]) => $s['returned']]); @endphp
                 @if ($since)<span class="mt-2 block text-xs font-medium text-amber-700">{{ __('Since then: :list', ['list' => implode(' · ', array_keys($since))]) }}</span>@endif
             </a>

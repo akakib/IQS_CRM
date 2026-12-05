@@ -66,7 +66,7 @@ class OrderEditor
             // A website order keeps the delivery charge it was sold with, unless the delivery area changes.
             $keepSoldCharge = $order->channel === 'web' && (int) $shipping['zone_id'] === (int) $order->zone_id;
             // An exchange sent free for the customer stays free when its item or size is changed.
-            $freeExchange = $order->exchange_of_id && DB::table('after_sales')->where('exchange_order_id', $order->id)->where('we_pay_delivery', true)->exists();
+            $freeExchange = AfterSaleService::isFreeExchange($order);
             $totals = $this->calculator->totals($newItems, $shipping['zone_id'], $orderDiscount,
                 $freeExchange ? 0.0 : ($keepSoldCharge ? (float) $order->delivery_charge : null));
             // A bigger discount than the limit needs a manager, same as when the order is created.

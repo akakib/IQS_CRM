@@ -46,7 +46,8 @@
             <div x-data="{
                     open: @js($reopen), kind: @js(old('kind', '')), reason: @js(old('reason', 'problem')), back: @js(old('item_back', 'back')),
                     wePay: @js((bool) old('we_pay_delivery', true)), change: @js($standIn || (bool) old('change_items', false)), refundDelivery: @js((bool) old('refund_delivery', false)),
-                    qty: @js(collect($lines)->map(fn ($l, $id) => (float) old('items.'.$id, 0))->all()),
+                    qty: @js(collect($lines)->map(fn ($l, $id) => $standIn ? (float) $l['open'] : (float) old('items.'.$id, 0))->all()),
+                    worth: @js(old('worth', $standIn ? min(round((float) collect($lines)->sum(fn ($l) => $l['open'] * $l['exact']), 2), $refundable) : '')),
                     unit: @js(collect($lines)->map(fn ($l) => $l['exact'])->all()),
                     delivery: {{ $deliveryOpen ? (float) $order->delivery_charge : 0 }}, max: {{ $refundable }}, amount: @js(old('amount', '')), typed: @js(old('amount') !== null),
                     get value() { let v = 0; for (const id in this.qty) v += (parseFloat(this.qty[id]) || 0) * this.unit[id]; return Math.round(v * 100) / 100 },
@@ -85,6 +86,20 @@
                             <p class="mt-4 text-sm font-medium text-gray-700">{{ __('Which pieces?') }}</p>
                             <div class="mt-1 divide-y divide-gray-100 rounded-lg border border-gray-200">
                                 @forelse ($lines as $id => $l)
+                                    @if ($standIn)
+                                        {{-- From before T5 CRM: one line holds the whole parcel, so the pieces are said in taka. --}}
+                                        @php($leftWorth = min(round($l['open'] * $l['exact'], 2), $refundable))
+                                        <div class="px-3 py-2 text-sm">
+                                            <p class="text-gray-800">{{ $l['name'] }} <span class="text-xs text-gray-500">· {{ __('৳:a left of this old parcel', ['a' => number_format($leftWorth, 2)]) }}</span></p>
+                                            <input type="hidden" name="items[{{ $id }}]" value="{{ $l['open'] }}">
+                                            <label x-show="kind === 'exchange'" class="mt-2 flex items-center gap-2 text-sm font-medium text-gray-700">{{ __('Price of what is exchanged (৳)') }}
+                                                <input type="number" name="worth" x-model="worth" min="1" max="{{ $leftWorth }}" step="any" class="h-8 w-28 rounded-lg border border-gray-300 px-2 text-right text-sm tabular-nums focus:border-primary focus:outline-none">
+                                            </label>
+                                            <p x-show="kind === 'exchange'" class="mt-1 text-xs text-gray-500">{{ __('The old price had the delivery charge inside: type the price of the products only. Type less when only a part of the parcel is exchanged; the rest stays open.') }}</p>
+                                            <p x-show="kind === 'refund'" x-cloak class="mt-1 text-xs text-gray-500">{{ __('Type below how much money goes back: that much of the old parcel is used up, the rest stays open.') }}</p>
+                                        </div>
+                                        @continue
+                                    @endif
                                     <label class="flex items-center gap-3 px-3 py-2 text-sm">
                                         <span class="min-w-0 flex-1 text-gray-800">{{ $l['name'] }} <span class="text-xs text-gray-500">· ৳{{ number_format($l['unit'], 2) }} · {{ __('of :n', ['n' => $l['open'] + 0]) }}</span></span>
                                         <input type="number" name="items[{{ $id }}]" x-model="qty[{{ $id }}]" min="0" max="{{ $l['open'] }}" step="any" class="h-8 w-20 rounded-lg border border-gray-300 px-2 text-right text-sm tabular-nums focus:border-primary focus:outline-none">

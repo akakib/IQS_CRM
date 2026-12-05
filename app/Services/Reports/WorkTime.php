@@ -2,7 +2,11 @@
 
 namespace App\Services\Reports;
 
+use App\Models\OrderStatus;
+use App\Models\User;
 use App\Services\Orders\OrderTimeline;
+use App\Services\Work\WorkCalendar;
+use Carbon\CarbonPeriod;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -16,7 +20,7 @@ use Illuminate\Support\Facades\DB;
  */
 class WorkTime
 {
-    public function __construct(private OrderTimeline $timeline, private FreeTime $free, private \App\Services\Work\WorkCalendar $calendar) {}
+    public function __construct(private OrderTimeline $timeline, private FreeTime $free, private WorkCalendar $calendar) {}
 
     /**
      * @return array{people: Collection<int, array<string, mixed>>, turns: Collection<int, Collection<int, array<string, mixed>>>}
@@ -37,7 +41,7 @@ class WorkTime
         $from = $start->copy()->startOfDay();
         $to = $end->copy()->endOfDay();
         // The days that can have free time: not in the future.
-        $days = collect(\Carbon\CarbonPeriod::create($from, min($to, now())->copy()->startOfDay()))->map(fn ($d) => Carbon::parse($d));
+        $days = collect(CarbonPeriod::create($from, min($to, now())->copy()->startOfDay()))->map(fn ($d) => Carbon::parse($d));
         $rows = DB::table('order_assignments as a')->join('users as u', 'u.id', '=', 'a.user_id')->join('orders as o', 'o.id', '=', 'a.order_id')
             ->where('a.role', 'moderator')->whereBetween('a.started_at', [$from, $to])->orderBy('a.started_at')
             ->get(['a.id', 'a.order_id', 'a.user_id', 'a.how', 'a.started_at', 'a.first_opened_at', 'a.first_action_at', 'a.ended_at', 'a.ended_reason',
@@ -45,8 +49,8 @@ class WorkTime
         $ids = $rows->pluck('order_id')->unique()->values()->all();
         $events = $this->timeline->events($ids);
         $returns = $this->timeline->returns($ids);
-        $sentIds = \App\Models\OrderStatus::idsFor(['confirmed', 'cancelled']);
-        $statuses = \App\Models\OrderStatus::map();
+        $sentIds = OrderStatus::idsFor(['confirmed', 'cancelled']);
+        $statuses = OrderStatus::map();
 
         $turns = $rows->map(function ($a) use ($events, $returns, $sentIds, $statuses) {
             $given = Carbon::parse($a->started_at);
@@ -76,7 +80,7 @@ class WorkTime
             ->sum(fn ($x) => $x->minutes ?? (int) Carbon::parse($x->started_at)->diffInMinutes(now(), true)));
 
         // Everyone who works orders and was on shift that day, even with no order at all (free all day is worth seeing).
-        $staff = \App\Models\User::where(fn ($q) => $q->where('is_active', true)->orWhereIn('id', $turns->keys()))->get(['id', 'name', 'photo_path', 'created_at', 'is_active'])
+        $staff = User::where(fn ($q) => $q->where('is_active', true)->orWhereIn('id', $turns->keys()))->get(['id', 'name', 'photo_path', 'created_at', 'is_active'])
             ->filter(fn ($u) => ($u->can('orders.take') || $u->can('calls.work') || ! $u->is_active) && ! $u->isOwner());
         $this->calendar->preload($staff->pluck('id')->all());
         // Days before someone joined are not their free time.
@@ -105,7 +109,7 @@ class WorkTime
             ->where('started_at', '<=', $until)->where('ended_at', '>=', $from)->get(['user_id', 'started_at', 'ended_at'])->groupBy('user_id');
         $chatCounts = DB::table('chat_events')->whereIn('user_id', $staff->pluck('id'))->whereBetween('created_at', [$from, $to])
             ->groupBy('user_id', 'kind')->selectRaw('user_id, kind, COUNT(*) as n')->get()->groupBy('user_id');
-        $chatOrders = DB::table('orders')->whereIn('created_by', $staff->pluck('id'))->whereNotNull('chat_channel_id')->whereBetween('created_at', [$from, $to])
+        $chatOrders = DB::table('orders')->whereIn('created_by', $staff->pluck('id'))->whereNotNull('chat_channel_id')->whereNull('exchange_of_id')->whereBetween('created_at', [$from, $to])
             ->groupBy('created_by')->selectRaw('created_by, COUNT(*) as n')->pluck('n', 'created_by');
         $freeOf = function ($u) use ($days, $open, $allEvents, $allReturns, $nightBreaks, $chats, $listCalls, $waitingSpans, $joined, $from, $to, $until) {
             $id = $u->id;
@@ -124,7 +128,7 @@ class WorkTime
             $b = min(now()->getTimestamp(), max($to->getTimestamp(), $last ? $last[1]->getTimestamp() : 0));
             $work = FreeTime::clip($this->free->busy($open->get($id, collect()), $allEvents, $allReturns, collect(), $chats->get($id, collect())->concat($listCalls->get($id, collect()))), $a, $b);
             $shifts = [];
-            foreach (\Carbon\CarbonPeriod::create($from->copy()->subDay(), $until->copy()->startOfDay()) as $d) {
+            foreach (CarbonPeriod::create($from->copy()->subDay(), $until->copy()->startOfDay()) as $d) {
                 if ($s = $this->calendar->shift($id, Carbon::parse($d))) {
                     $shifts[] = [$s[0]->getTimestamp(), $s[1]->getTimestamp()];
                 }

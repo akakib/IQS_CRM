@@ -15,6 +15,9 @@ use App\Services\Orders\OrderStateMachine;
 use App\Services\Orders\RefundService;
 use App\Services\Packaging\ReturnService;
 use App\Services\PermissionService;
+use App\Services\Reports\HomeMoney;
+use App\Services\Reports\KpiScorecard;
+use App\Services\Reports\SalesReport;
 use Database\Seeders\CatalogSeeder;
 use Database\Seeders\CustomerSeeder;
 use Database\Seeders\OrderConfigSeeder;
@@ -331,7 +334,7 @@ class AfterSaleCornerTest extends TestCase
         $x = Order::where('exchange_of_id', $o->id)->firstOrFail();
         $this->assertSame('record_verified', OrderStatus::map()[$x->status_id]['key']);
         $this->assertTrue((bool) DB::table('after_sales')->where('exchange_order_id', $x->id)->value('change_items'));
-        $this->assertDatabaseHas('order_notes', ['order_id' => $x->id, 'body' => 'The first order is from before T5 CRM, so its line (afgani anjir 100 gram) is not a product: put the real products on this order with Edit order, remove that line, then confirm. Its price there (৳580) had the delivery charge inside.']);
+        $this->assertDatabaseHas('order_notes', ['order_id' => $x->id, 'body' => 'The first order is from before T5 CRM, so its line (afgani anjir 100 gram) is not a product: put the real products on this order with Edit order, remove that line, then confirm. ৳580 of the old parcel pays for it.']);
 
         // Nobody can pack a stand-in line: confirming is refused in words until the real product is on it.
         try {
@@ -353,5 +356,129 @@ class AfterSaleCornerTest extends TestCase
         $l2 = (int) DB::table('order_items')->where('order_id', $o2->id)->value('id');
         $this->assertStringContainsString('At most ৳580.00', $this->ask($o2, ['kind' => 'refund', 'amount' => 600, 'items' => [$l2 => 1]]));
         $this->assertNull($this->ask($o2, ['kind' => 'refund', 'amount' => 580, 'items' => [$l2 => 1]]));
+    }
+
+    public function test_an_old_order_is_exchanged_or_refunded_in_taka_and_the_rest_stays_open(): void
+    {
+        Product::factory()->withVariant(0, ['sku' => HistoryOrderImport::PLACEHOLDER_SKU, 'stock_qty' => 0])->create(['name' => 'Imported from Steadfast']);
+        $standIn = ProductVariant::firstWhere('sku', HistoryOrderImport::PLACEHOLDER_SKU);
+        $o = $this->delivered(['keep_prices' => true, 'delivery_charge' => 0], items: [['variant_id' => $standIn->id, 'qty' => 1, 'unit_price' => 580]]);
+        $o->forceFill(['imported_at' => now(), 'order_no' => 'S900003'])->save();
+        $line = (int) DB::table('order_items')->where('order_id', $o->id)->value('id');
+        $this->actingAs($this->manager)->get(route('orders.show', $o))->assertSee('Price of what is exchanged')->assertSee('৳580.00 left of this old parcel');
+
+        // The 580 had the delivery charge inside: the products were 500, so 500 is typed and the new order is paid 500.
+        $this->assertNull($this->ask($o, ['kind' => 'exchange', 'we_pay_delivery' => 1, 'worth' => 500, 'items' => [$line => 1]]));
+        $x = Order::where('exchange_of_id', $o->id)->firstOrFail();
+        $this->assertEquals([500, 500, 0], [(float) $x->grand_total, (float) $x->advance_verified, (float) $x->cod_amount]);
+        app(OrderEditor::class)->request($x->fresh(), ['items' => [['variant_id' => $this->v['A']->id, 'qty' => 1]]], (int) DB::table('status_reasons')->where('reason_type', 'amendment')->value('id'), $this->manager, $x->fresh()->lock_version);
+        app(OrderStateMachine::class)->transition($x->fresh(), 'confirmed', $this->manager, 'user');
+        // The real product is 500 too: nothing to pay, nothing shown as owed.
+        $this->assertEquals([500, 0, 0], [(float) $x->fresh()->grand_total, (float) $x->fresh()->cod_amount, (float) $x->fresh()->refund_due]);
+
+        // 80 of the old parcel is still open, in money: not more than that, and it can go back.
+        $this->assertEquals(80, $this->left($o));
+        $this->get(route('orders.show', $o))->assertSee('৳80.00 left of this old parcel');
+        $this->assertStringContainsString('At most ৳80.00 is left of this old parcel', $this->ask($o, ['kind' => 'exchange', 'we_pay_delivery' => 1, 'worth' => 100, 'items' => [$line => 1]]));
+        $this->assertNull($this->ask($o, ['kind' => 'refund', 'amount' => 80, 'items' => [$line => 1]]));
+        $this->assertEquals(0, $this->left($o));
+        $this->assertEquals(0, collect($this->svc->openQty($o->fresh()))->sum('open'));
+    }
+
+    public function test_old_pieces_that_still_come_back_after_the_new_parcel_failed_make_the_exchange_stand(): void
+    {
+        $o = $this->delivered();
+        $x = $this->exchange($o, ['A']);
+        $this->cancel($x);
+        $case = (int) DB::table('after_sales')->where('exchange_order_id', $x->id)->value('id');
+        $item = (int) DB::table('after_sale_items')->where('after_sale_id', $case)->value('id');
+        $this->actingAs($this->manager)->get(route('after-sales.index', ['tab' => 'all']))->assertSee('The new parcel did not reach the customer, so nothing is awaited.');
+
+        // The rider brought the old piece anyway: the customer gave it and got nothing, so its price is owed.
+        $this->post(route('after-sales.receive', $case), ['lines' => [$item => ['good' => 1, 'damaged' => 0]]])->assertSessionHas('success');
+        $this->assertEquals(0, $this->svc->openQty($o->fresh())[$this->line($o, 'A')]['open']);
+        $this->assertEquals(500, (float) $x->fresh()->refund_due);
+        $this->assertEquals(970, $this->left($o));
+        $this->assertDatabaseHas('order_notes', ['order_id' => $x->id, 'body' => 'The old pieces of '.$o->order_no.' came back although this parcel did not reach the customer: ৳500 is owed to the customer (Payments, Refunds).']);
+        $this->assertStringContainsString('only 0 left', $this->ask($o, ['kind' => 'exchange', 'we_pay_delivery' => 1, 'items' => $this->lines($o, ['A'])]));
+
+        // Asked again first: the old case can no longer take the piece, said in words.
+        $o2 = $this->delivered();
+        $y = $this->exchange($o2, ['A']);
+        $this->cancel($y);
+        $this->exchange($o2, ['A']);
+        $case2 = (int) DB::table('after_sales')->where('exchange_order_id', $y->id)->value('id');
+        $item2 = (int) DB::table('after_sale_items')->where('after_sale_id', $case2)->value('id');
+        $this->post(route('after-sales.receive', $case2), ['lines' => [$item2 => ['good' => 1, 'damaged' => 0]]])->assertSessionHasErrors('case');
+        $this->assertStringContainsString('were asked again', session('errors')->first('case'));
+        $this->assertNull(DB::table('after_sales')->where('id', $case2)->value('received_at'));
+    }
+
+    public function test_a_cancelled_exchange_is_opened_again_only_while_its_pieces_are_still_free(): void
+    {
+        $o = $this->delivered();
+        $x = $this->exchange($o, ['A']);
+        $this->cancel($x);
+        $this->assertEquals(1, $this->svc->openQty($o->fresh())[$this->line($o, 'A')]['open']);
+        // Cancelled by mistake and opened again (its parcel deleted at the courier): the exchange counts again, and both orders say so.
+        DB::table('shipments')->where('order_id', $x->id)->update(['cancelled_at' => now()]);
+        $mistake = (int) DB::table('status_reasons')->where('system_key', 'reopen')->value('id');
+        app(OrderStateMachine::class)->transition($x->fresh(), 'new', $this->manager, 'user', $mistake);
+        $this->assertEquals(0, $this->svc->openQty($o->fresh())[$this->line($o, 'A')]['open']);
+        $this->assertEquals(970, $this->left($o));
+        $this->assertDatabaseHas('order_notes', ['order_id' => $o->id, 'body' => 'Exchange order '.$x->order_no.' is open again: its pieces count as exchanged once more and cannot be asked again here.']);
+
+        // The piece was asked again after the cancel: opening the first parcel again would send it twice. Refused in words.
+        $o2 = $this->delivered();
+        $y = $this->exchange($o2, ['A']);
+        $this->cancel($y);
+        $this->exchange($o2, ['A']);
+        DB::table('shipments')->where('order_id', $y->id)->update(['cancelled_at' => now()]);
+        try {
+            app(OrderStateMachine::class)->transition($y->fresh(), 'new', $this->manager, 'user', $mistake);
+            $this->fail('A cancelled exchange whose piece was given again was opened.');
+        } catch (ValidationException $e) {
+            $this->assertStringContainsString('would send the same pieces twice', $e->errors()['status'][0]);
+        }
+    }
+
+    public function test_an_exchange_parcel_is_no_new_order_in_the_numbers(): void
+    {
+        $o = $this->delivered();
+        $today = today()->toDateString();
+        $sales = app(SalesReport::class);
+        $arrived = fn () => app(HomeMoney::class)->build($today, $today)['arrived'];
+        $this->assertSame(1, $arrived());
+
+        $x = $this->exchange($o, ['A']); // confirmed by itself
+        $this->assertSame(1, DB::table('order_events')->where('order_id', $x->id)->where('to_status_id', OrderStatus::idFor('confirmed'))->count());
+        // Not one more order that arrived, not a confirmed sale, not one more order of the customer, no duplicate.
+        $this->assertSame(1, $arrived());
+        $this->assertSame(0, $sales->count('confirmed', $today, $today));
+        $sum = $sales->summary($today, $today)['confirmed'];
+        $this->assertSame([0, 1, 0.0], [$sum['orders'], $sum['exchange'], $sum['exchange_money']]);
+        $this->assertSame(1, (int) DB::table('customers')->where('id', $o->customer_id)->value('orders_count'));
+        $this->assertFalse((bool) $x->is_duplicate_flag);
+        $kpi = collect(app(KpiScorecard::class)->build($today, $today, 'cohort'));
+        $this->assertSame(0, DB::table('orders')->whereNull('exchange_of_id')->where('moderator_id', $this->manager->id)->count()); // the exchange is the manager's only order
+        $this->assertStringNotContainsString($x->order_no, json_encode($kpi));
+
+        // A dearer item on an exchange is new money: said beside the number, never hidden.
+        $y = $this->exchange($this->delivered(), ['A'], ['change_items' => 1]);
+        app(OrderEditor::class)->request($y->fresh(), ['items' => [['variant_id' => $this->v['E']->id, 'qty' => 1]]], (int) DB::table('status_reasons')->where('reason_type', 'amendment')->value('id'), $this->manager, $y->fresh()->lock_version);
+        app(OrderStateMachine::class)->transition($y->fresh(), 'confirmed', $this->manager, 'user');
+        $sum = $sales->summary($today, $today)['confirmed'];
+        $this->assertEquals([0, 2, 300], [$sum['orders'], $sum['exchange'], $sum['exchange_money']]);
+    }
+
+    public function test_an_exchange_waiting_for_its_item_says_what_to_do_and_keeps_its_free_delivery_on_the_edit_screen(): void
+    {
+        $x = $this->exchange($this->delivered(), ['A'], ['change_items' => 1]);
+        $this->actingAs($this->manager)->get('/desk?order='.$x->id)->assertOk()
+            ->assertSee('Exchange: change the item or size with Edit order, then confirm. No call needed.')->assertDontSee('Call the customer and confirm the order.');
+        // The Edit screen keeps the delivery at 0 whatever is put on it; a normal order still follows the delivery rules.
+        $this->get(route('orders.edit', $x))->assertOk()->assertSee('if (true) { this.delivery = 0; return }', false)->assertSee('free: an exchange sent at our cost', false);
+        $n = $this->delivered(status: 'new');
+        $this->get(route('orders.edit', $n))->assertOk()->assertSee('if (false) { this.delivery = 0; return }', false);
     }
 }

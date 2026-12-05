@@ -164,8 +164,17 @@ class MarketingController extends Controller
     public function pull(): RedirectResponse
     {
         $code = Artisan::call('ads:pull-spend');
+        if ($code !== 0) {
+            return back()->with('error', __('Some accounts failed. See the system log.'));
+        }
+        // Said in words, never a quiet nothing: an account with no Meta connection is not pulled.
+        $lines = collect(preg_split('/\R/', trim(Artisan::output())))->filter();
+        $off = $lines->filter(fn ($l) => str_contains($l, ': not connected'))->map(fn ($l) => trim(strstr($l, ': not connected', true)))->values();
+        if ($off->isNotEmpty() && $off->count() === $lines->count()) {
+            return back()->with('error', __('Nothing was pulled: no ad account is connected to Meta. Enter the spend by hand or import a file.'));
+        }
 
-        return back()->with($code === 0 ? 'success' : 'error', $code === 0 ? __('Spend pulled for the last 3 days.') : __('Some accounts failed. See the system log.'));
+        return back()->with('success', __('Spend pulled for the last 3 days.').($off->isNotEmpty() ? ' '.__('Not connected, so not pulled: :a.', ['a' => $off->join(', ')]) : ''));
     }
 
     /** An ad account's name or id corrected. */

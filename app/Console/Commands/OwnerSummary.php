@@ -3,7 +3,10 @@
 namespace App\Console\Commands;
 
 use App\Models\OrderStatus;
+use App\Services\Orders\DeskService;
+use App\Services\Reports\KpiScorecard;
 use App\Services\Reports\OrderProfit;
+use App\Services\Reports\SalesReport;
 use App\Services\Telegram\TelegramService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -24,13 +27,15 @@ class OwnerSummary extends Command
         $tk = fn ($v) => '৳'.number_format((float) $v);
 
         $text = '📊 <b>'.__('IQS, :d', ['d' => date('d M', strtotime($day))])."</b>\n"
-            .__('New orders: :n', ['n' => DB::table('orders')->whereBetween('created_at', $range)->count()])."\n"
-            .__('Confirmed: :c · Cancelled: :x', ['c' => app(\App\Services\Reports\SalesReport::class)->count('confirmed', $day, $day), 'x' => $count('cancelled')])."\n"
+            .__('New orders: :n', ['n' => DB::table('orders')->whereBetween('created_at', $range)->whereNull('exchange_of_id')->count()])."\n"
+            .__('Confirmed: :c · Cancelled: :x', ['c' => app(SalesReport::class)->count('confirmed', $day, $day), 'x' => $count('cancelled')])."\n"
             .__('Delivered: :d · Returned: :r', ['d' => $t['delivered'], 'r' => $t['orders'] - $t['delivered']])."\n"
             .__('Revenue: :r', ['r' => $tk($t['revenue'])])."\n"
-            .__('Ad cost: :a', ['a' => $tk($t['ad_cost'] ?? 0)])."\n"
-            .__('Profit after ads: :p', ['p' => $tk($t['profit'])])."\n"
-            .__('Still waiting to be taken: :n', ['n' => app(\App\Services\Orders\DeskService::class)->whereWaiting(DB::table('orders'))->count()]);
+            // No ad spend for the day: said so, and the profit is named for what it is (owner 2026-12-06).
+            .((float) ($t['ad_cost'] ?? 0) > 0
+                ? __('Ad cost: :a', ['a' => $tk($t['ad_cost'])])."\n".__('Profit after ads: :p', ['p' => $tk($t['profit'])])
+                : __('Ad cost: not entered')."\n".__('Profit before ads: :p', ['p' => $tk($t['profit'])]))."\n"
+            .__('Still waiting to be taken: :n', ['n' => app(DeskService::class)->whereWaiting(DB::table('orders'))->count()]);
 
         $issues = DB::table('delivery_issues')->whereNull('resolved_at')->count();
         $flags = DB::table('integrity_flags')->where('status', 'open')->count();
@@ -39,12 +44,12 @@ class OwnerSummary extends Command
         }
 
         // Per moderator: delivered count and rate, orders given back with nothing done, break minutes.
-        $kpi = app(\App\Services\Reports\KpiScorecard::class)->build($day, $day)['rows'];
+        $kpi = app(KpiScorecard::class)->build($day, $day)['rows'];
         $breaks = DB::table('staff_breaks')->whereBetween('started_at', $range)->where('counts_as_break', true)
             ->groupBy('user_id')->selectRaw('user_id, SUM(COALESCE(minutes, 0)) as minutes')->pluck('minutes', 'user_id');
         $names = $breaks->isEmpty() ? collect() : DB::table('users')->whereIn('id', $breaks->keys())->pluck('name', 'id');
         if ($kpi) {
-            $text .= "\n\n<b>".__('Team')."</b>";
+            $text .= "\n\n<b>".__('Team').'</b>';
             foreach (array_slice($kpi, 0, 15) as $r) {
                 $text .= "\n".__(':n: :d delivered:rate:t', [
                     'n' => $r['name'], 'd' => $r['delivered'],

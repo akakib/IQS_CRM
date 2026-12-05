@@ -2,8 +2,10 @@
 
 namespace App\Services\Marketing;
 
+use App\Http\Controllers\UsdLotController;
 use App\Models\User;
 use App\Services\ActivityLogger;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -188,9 +190,9 @@ class AdCostService
      * minus = they hold our advance. The next due date is the first lot payments have
      * not covered yet (payments go to the opening balance first, then lots oldest first).
      *
-     * @return \Illuminate\Support\Collection<int, object>
+     * @return Collection<int, object>
      */
-    public function vendorBalances(): \Illuminate\Support\Collection
+    public function vendorBalances(): Collection
     {
         $lots = DB::table('usd_lots')->orderBy('purchased_on')->orderBy('id')->get(['vendor_id', 'bdt_total', 'due_date', 'purchased_on'])->groupBy('vendor_id');
         $paid = DB::table('vendor_payments')->groupBy('vendor_id')->selectRaw('vendor_id, SUM(amount_bdt) as t')->pluck('t', 'vendor_id');
@@ -246,9 +248,9 @@ class AdCostService
      * One vendor's ledger, oldest first: opening, each lot (we owe more), each payment
      * (we owe less), with the running balance. Plus = we owe them, minus = advance.
      *
-     * @return \Illuminate\Support\Collection<int, array{date: string, kind: string, usd: ?float, rate: ?float, amount: float, ref: ?string, note: ?string, balance: float}>
+     * @return Collection<int, array{date: string, kind: string, usd: ?float, rate: ?float, amount: float, ref: ?string, note: ?string, balance: float}>
      */
-    public function ledger(int $vendorId): \Illuminate\Support\Collection
+    public function ledger(int $vendorId): Collection
     {
         $v = DB::table('ad_vendors')->find($vendorId);
         $rows = collect();
@@ -263,7 +265,7 @@ class AdCostService
         foreach (DB::table('vendor_payments as p')->leftJoin('payment_methods as m', 'm.id', '=', 'p.payment_method_id')->leftJoin('ad_vendor_accounts as a', 'a.id', '=', 'p.vendor_account_id')
             ->where('p.vendor_id', $vendorId)->get(['p.*', 'm.name as method', 'a.kind', 'a.account_no', 'a.bank_name', 'a.branch_name', 'a.holder_name']) as $p) {
             // Paid to which of their accounts (owner 2026-12-02), in the ledger's ref.
-            $to = $p->account_no ? __('to :a', ['a' => \App\Http\Controllers\UsdLotController::accountLabel($p)]) : '';
+            $to = $p->account_no ? __('to :a', ['a' => UsdLotController::accountLabel($p)]) : '';
             $rows->push(['date' => $p->paid_on, 'order' => 2, 'kind' => (float) $p->amount_bdt < 0 ? 'received' : 'payment', 'usd' => null, 'rate' => null,
                 'amount' => -(float) $p->amount_bdt, 'ref' => trim(collect([trim(($p->method ?? '').' '.($p->transaction_ref ?? '')), $to])->filter()->join(' · ')) ?: null, 'note' => $p->note, 'id' => $p->id]);
         }
@@ -358,7 +360,7 @@ class AdCostService
             return;
         }
         $days = $costs->keys()->map(fn ($d) => substr((string) $d, 0, 10));
-        $orders = DB::table('orders')->where('channel', '!=', 'b2b')
+        $orders = DB::table('orders')->where('channel', '!=', 'b2b')->whereNull('exchange_of_id') // no ad brought an exchange parcel
             ->whereBetween('created_at', [$days->min().' 00:00:00', $days->max().' 23:59:59'])
             ->selectRaw('DATE(created_at) as d, COUNT(*) as n')->groupByRaw('DATE(created_at)')->pluck('n', 'd');
 

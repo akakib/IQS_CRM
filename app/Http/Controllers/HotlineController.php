@@ -6,6 +6,8 @@ use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Services\Orders\DeliveryIssueService;
 use App\Services\Work\RiderCallService;
+use App\Support\Lists\ListState;
+use App\Support\Phone;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -79,18 +81,20 @@ class HotlineController extends Controller
         // Everyone working orders sees every open issue (anyone may solve one); Mine narrows to their own.
         $all = true;
 
-        $list = \App\Support\Lists\ListState::from($request, ['sla_due_at'], ['show' => ['all', 'overdue', 'mine'], 'person' => 'int'], 'asc');
+        $list = ListState::from($request, ['sla_due_at'], ['show' => ['all', 'overdue', 'mine'], 'person' => 'int'], 'asc');
         $q = trim($list->search);
-        $digits = \App\Support\Phone::searchPrefix($q);
+        $digits = Phone::searchPrefix($q);
         $issues = DB::table('delivery_issues as i')->join('orders as o', 'o.id', '=', 'i.order_id')->leftJoin('users as u', 'u.id', '=', 'i.assigned_to')
             ->whereNull('i.resolved_at')
             ->leftJoin('users as om', 'om.id', '=', 'o.moderator_id')
             ->when($list->filter('show') === 'mine', fn ($w) => $w->where('i.assigned_to', $user->id))
             ->when($list->filter('show') === 'overdue', fn ($w) => $w->where('i.sla_due_at', '<', now()))
             ->when($all && $list->filter('person'), fn ($w, $p) => $w->where('i.assigned_to', $p))
-            ->when($q !== '', fn ($w) => $w->where(fn ($s) => \App\Support\Phone::orWhereOrder($s->where('o.order_no', strtoupper($q)), $digits)
+            ->when($q !== '', fn ($w) => $w->where(fn ($s) => Phone::orWhereOrder($s->where('o.order_no', strtoupper($q)), $digits)
                 // A CN or tracking code (any parcel of the order, also an older one).
-                ->when(strlen((string) $digits) >= 5 || preg_match('/^[A-Z]{2,}\w{6,}$/i', $q), fn ($d) => $d->orWhereIn('i.order_id', DB::table('shipments')->select('order_id')->where('consignment_id', $digits ?: $q)->orWhere('tracking_code', strtoupper($q))))))
+                ->when(strlen((string) $digits) >= 5 || preg_match('/^[A-Z]{2,}\w{6,}$/i', $q), fn ($d) => $d->orWhereIn('i.order_id', DB::table('shipments')->select('order_id')
+                    // The CN as typed: the phone form adds a 0 to a number starting 13 to 19, which a CN can do too.
+                    ->where('consignment_id', preg_replace('/\D/', '', Phone::englishDigits($q)) ?: $q)->orWhere('tracking_code', strtoupper($q))))))
             ->orderBy('i.sla_due_at')
             ->select(['i.*', 'o.order_no', 'o.ship_name', 'o.cod_amount', 'u.name as moderator', 'u.photo_path as moderator_photo', 'o.moderator_id as order_moderator_id', 'om.name as order_moderator', 'om.photo_path as order_moderator_photo'])
             ->paginate($list->perPage)->withQueryString();

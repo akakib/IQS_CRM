@@ -28,7 +28,7 @@ class RoasReport
         $confirmedOrLater = implode(',', array_map('intval', OrderStatus::groupIds('confirmed_or_later'))) ?: '0'; // a returned order was confirmed too
         $delivered = implode(',', array_map('intval', OrderStatus::groupIds('delivered'))) ?: '0';
 
-        $orders = DB::table('orders')->where('channel', '!=', 'b2b')->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59'])
+        $orders = DB::table('orders')->where('channel', '!=', 'b2b')->whereNull('exchange_of_id')->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59'])
             ->groupByRaw('DATE(created_at)')
             ->selectRaw("DATE(created_at) as d, COUNT(*) as orders,
                 SUM(CASE WHEN channel = 'web' THEN 1 ELSE 0 END) as web,

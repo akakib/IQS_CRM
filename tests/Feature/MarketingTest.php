@@ -2,12 +2,15 @@
 
 namespace Tests\Feature;
 
+use App\Models\ActivityLog;
 use App\Models\OrderStatus;
 use App\Models\User;
 use App\Services\Marketing\AdCostService;
+use App\Services\PermissionService;
 use Database\Seeders\CatalogSeeder;
 use Database\Seeders\CustomerSeeder;
 use Database\Seeders\OrderConfigSeeder;
+use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
@@ -203,7 +206,7 @@ class MarketingTest extends TestCase
         $m = DB::table('payment_methods')->value('id');
         $keeper = User::factory()->create(['name' => 'Taukir']);
         $keeper->roles()->attach($this->role(['marketing.view', 'marketing.create'], [], 'Dollar Keeper')->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
         $v = fn () => app(AdCostService::class)->vendorBalances()->firstWhere('id', $this->vendor);
 
         // The keeper (a manager given the role) enters a purchase and a payment.
@@ -279,7 +282,7 @@ class MarketingTest extends TestCase
         // Someone with only the view right sees the page but no Edit, Delete or Add, and cannot post.
         $viewer = User::factory()->create();
         $viewer->roles()->attach($this->role(['marketing.view'], [], 'Viewer')->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
         $this->actingAs($viewer)->get(route('usd-lots.index'))->assertOk()->assertDontSee('Add transaction')->assertDontSee('Save changes');
         $this->put(route('usd-lots.update', $lot), ['purpose_id' => $this->purpose, 'purchased_on' => '2026-11-02', 'usd' => 80, 'rate' => 130, 'reason' => 'x y z'])->assertForbidden();
         $this->delete(route('usd-lots.destroy', $lot))->assertForbidden();
@@ -383,6 +386,29 @@ class MarketingTest extends TestCase
             ->assertOk()->assertSee('Not saved. Please fix:')->assertSee('Choose what these dollars are for.')->assertSee("usd: '430'", false)->assertSee("rate: '127'", false);
         $this->from(route('usd-lots.index'))->followingRedirects()->post(route('usd-lots.payments.store'), ['vendor_id' => $this->vendor, 'amount_bdt' => 1000,
             'paid_on' => today()->toDateString(), '_tx' => 'paid'])->assertOk()->assertSee('Not saved. Please fix:')->assertSee('payment method id field is required');
+    }
+
+    public function test_the_live_server_never_makes_ad_spend_up_and_a_pull_never_writes_over_a_typed_day(): void
+    {
+        // A typed day stays as typed when the spend is pulled (here by the pretend driver of a test server).
+        DB::table('ad_spend_daily')->insert(['ad_account_id' => $this->account, 'spend_date' => today()->toDateString(), 'spend_usd' => 7.5, 'source' => 'manual', 'created_at' => now(), 'updated_at' => now()]);
+        $this->actingAs($this->owner)->post(route('marketing.pull'))->assertSessionHas('success');
+        $this->assertEquals(7.5, DB::table('ad_spend_daily')->where('spend_date', today()->toDateString())->value('spend_usd'));
+        $this->assertSame('manual', DB::table('ad_spend_daily')->where('spend_date', today()->toDateString())->value('source'));
+        $this->assertSame(2, DB::table('ad_spend_daily')->where('ad_account_id', $this->account)->where('source', 'fake')->count());
+
+        // On the live server an account with no Meta connection is not pulled at all, and the button says so.
+        DB::table('ad_spend_daily')->where('source', 'fake')->delete();
+        $this->app['env'] = 'production';
+        try {
+            $this->withoutMiddleware(ValidateCsrfToken::class) // the form token is only waived on a test server
+                ->withSession(['two_factor_passed' => $this->owner->id])
+                ->post(route('marketing.pull'))->assertSessionHas('error', 'Nothing was pulled: no ad account is connected to Meta. Enter the spend by hand or import a file.');
+        } finally {
+            $this->app['env'] = 'testing';
+        }
+        $this->assertSame(0, DB::table('ad_spend_daily')->where('source', 'fake')->count());
+        $this->assertSame(1, DB::table('ad_spend_daily')->count()); // the typed day only
     }
 
     public function test_csv_import_pull_and_pages(): void
@@ -517,6 +543,7 @@ class MarketingTest extends TestCase
             ->assertSessionHas('error');
         $this->assertNull(DB::table('ad_spend_daily')->where('spend_date', '2026-09-01')->value('spend_usd'));
     }
+
     public function test_dollars_go_to_a_purpose_and_each_ad_account_spends_its_own(): void
     {
         $this->actingAs($this->owner);
@@ -566,7 +593,7 @@ class MarketingTest extends TestCase
         $this->delete(route('usd-lots.destroy', $b))->assertSessionHas('error');
         $this->put(route('usd-lots.update', $c), $edit + ['purpose_id' => $this->purpose, 'usd' => 40, 'rate' => 125, '_edit' => 'lot:'.$c])->assertSessionHasNoErrors();
         $this->assertSame(40.0, (float) DB::table('usd_lots')->where('id', $c)->value('usd_remaining')); // now ad dollars of Main
-        $log = \App\Models\ActivityLog::where('action', 'usd_lot.updated')->where('subject_id', $c)->latest('id')->first();
+        $log = ActivityLog::where('action', 'usd_lot.updated')->where('subject_id', $c)->latest('id')->first();
         $this->assertSame($sub, (int) $log->before['purpose_id']);
         $this->assertSame('Wrong purpose picked', $log->after['reason']);
         $this->put(route('usd-lots.update', $c), $edit + ['purpose_id' => $sub, 'usd' => 40, 'rate' => 125])->assertSessionHasNoErrors();
@@ -594,7 +621,7 @@ class MarketingTest extends TestCase
         // A new type is the owner's to add; a name under a known type is not.
         $keeper = User::factory()->create();
         $keeper->roles()->attach($this->role(['marketing.view', 'marketing.create'], [], 'T5 TEST keeper')->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
         $this->actingAs($keeper)->post(route('usd-lots.purposes.store'), ['type' => 'Hosting', 'name' => 'T5 TEST host', '_purpose' => 'new'])->assertSessionHasErrors('type');
         $this->actingAs($keeper)->post(route('usd-lots.purposes.store'), ['type' => 'Subscription', 'name' => 'T5 TEST tool', '_purpose' => 'new'])->assertSessionHasNoErrors();
         $this->actingAs($this->owner)->post(route('usd-lots.purposes.store'), ['type' => 'Hosting', 'name' => 'T5 TEST host', '_purpose' => 'new'])->assertSessionHasNoErrors();

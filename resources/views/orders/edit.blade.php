@@ -1,5 +1,7 @@
 @php
     $input = 'w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-primary focus:outline-none';
+    // An exchange sent at our cost: its delivery is 0 and stays 0 whatever is put on it (OrderEditor does the same on save).
+    $freeExchange = \App\Services\Orders\AfterSaleService::isFreeExchange($order);
 @endphp
 
 {{-- embed=1: the form sits in the edit popup on Order management, so no sidebar or header. --}}
@@ -37,6 +39,7 @@
             weight() { const per = { g: 1, kg: 1000, ml: 1, l: 1000 }; return this.items.reduce((s, i) => s + (i.custom ? IqsCustom.weight(i) : (per[i.unit] ? Number(i.qty) * per[i.unit] : i.weight_g * i.qty)), 0); },
             {{-- A website order keeps the delivery charge it was sold with while its delivery area stays the same; otherwise (and for other channels) the delivery rules decide. --}}
             recharge() {
+                if (@js($freeExchange)) { this.delivery = 0; return }
                 if (@js($order->channel === 'web') && !this.zoneChanged) { this.delivery = this.soldCharge; return }
                 clearTimeout(this.chargeTimer);
                 this.chargeTimer = setTimeout(async () => {
@@ -124,7 +127,7 @@
                                 @endif
                             </dt>
                             <dd class="shrink-0 text-right tabular-nums"><span x-text="money(delivery)"></span>
-                                <span class="block text-[11px] text-gray-400" x-text="@js($order->channel === 'web') && !zoneChanged ? @js(__('as sold')) : @js(__('from the delivery rules'))"></span></dd>
+                                <span class="block text-[11px] text-gray-400" x-text="@js($freeExchange) ? @js(__('free: an exchange sent at our cost')) : (@js($order->channel === 'web') && !zoneChanged ? @js(__('as sold')) : @js(__('from the delivery rules')))"></span></dd>
                         </div>
                         <div class="flex justify-between border-t border-gray-100 pt-2 text-base font-semibold"><dt>{{ __('New total') }}</dt><dd class="tabular-nums" x-text="money(total())"></dd></div>
                         <div class="flex justify-between text-xs text-gray-500"><dt>{{ __('Total before this change') }}</dt><dd class="tabular-nums">৳{{ number_format((float) $order->grand_total, 2) }}</dd></div>

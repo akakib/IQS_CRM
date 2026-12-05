@@ -2,10 +2,17 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Order;
 use App\Models\OrderStatus;
+use App\Models\ProductVariant;
 use App\Models\User;
+use App\Services\Orders\DeskService;
+use App\Services\Packaging\PackingQueue;
+use App\Services\Packaging\ReturnService;
+use App\Services\Reports\HomeMoney;
 use App\Services\Reports\KpiScorecard;
 use App\Services\Reports\OrderProfit;
+use App\Services\Reports\SalesReport;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
@@ -22,7 +29,7 @@ class ReportController extends Controller
         // so each tile counts what its link opens. Waiting to be taken is the shared queue for everyone.
         $shop = $user->permissionScope('orders.view') === 'all';
         // Each order once per step, as the Sales report counts it (a re-confirm after a hold or a repack is not two).
-        $sales = app(\App\Services\Reports\SalesReport::class);
+        $sales = app(SalesReport::class);
         $todayCount = fn (string $stage, ?int $userId = null) => $sales->count($stage, $today, $today, $userId);
         $tiles = [];
         // Owner and Manager: the dated home (sales, profit, money). Their tiles become the live "Needs action now" list,
@@ -31,9 +38,9 @@ class ReportController extends Controller
 
         if ($user->can('orders.view')) {
             $tiles[] = $shop
-                ? [__('Orders today'), DB::table('orders')->where('created_at', '>=', $today)->count(), route($user->can('orders.reassign') ? 'orders.activity' : 'desk.index'), null, true]
-                : [__('My orders today'), DB::table('orders')->where('created_at', '>=', $today)->where('moderator_id', $user->id)->count(), route('desk.index'), null];
-            $tiles[] = [__('Waiting to be taken (nobody has it)'), app(\App\Services\Orders\DeskService::class)->whereWaiting(DB::table('orders'))->count(), route('desk.index'), null];
+                ? [__('Orders today'), DB::table('orders')->where('created_at', '>=', $today)->whereNull('exchange_of_id')->count(), route($user->can('orders.reassign') ? 'orders.activity' : 'desk.index'), null, true]
+                : [__('My orders today'), DB::table('orders')->where('created_at', '>=', $today)->whereNull('exchange_of_id')->where('moderator_id', $user->id)->count(), route('desk.index'), null];
+            $tiles[] = [__('Waiting to be taken (nobody has it)'), app(DeskService::class)->whereWaiting(DB::table('orders'))->count(), route('desk.index'), null];
             if ($boss) {
                 $tiles[] = [__('On hold'), DB::table('orders')->where('status_id', OrderStatus::idFor('hold'))->count(), route('desk.index', ['tab' => 'hold']), null];
             }
@@ -54,7 +61,7 @@ class ReportController extends Controller
         }
         if ($user->can('packaging.view')) {
             // The packer's day: what is left to pack, what waits for the rider, returns to take in, items not found.
-            $queue = app(\App\Services\Packaging\PackingQueue::class)->counts($user);
+            $queue = app(PackingQueue::class)->counts($user);
             if (! $shop || $boss) {
                 // The same number as "All" on the packaging page (repacks and new labels included, paused orders out).
                 $tiles[] = [__('To pack'), $queue['all'], route('packaging.index'), null];
@@ -67,7 +74,7 @@ class ReportController extends Controller
             }
             if (! $shop || $boss) {
                 $tiles[] = [__('Waiting for the rider'), DB::table('orders')->whereIn('status_id', OrderStatus::idsFor(['packed', 'ready_for_pickup']))->count(), route('handover.index'), null];
-                $tiles[] = [__('Returns to receive'), DB::table('orders')->whereIn('status_id', OrderStatus::idsFor(\App\Services\Packaging\ReturnService::STATES))->whereNull('return_received_at')->count(), route('returns.index'), null]; // as the Returns page counts it
+                $tiles[] = [__('Returns to receive'), DB::table('orders')->whereIn('status_id', OrderStatus::idsFor(ReturnService::STATES))->whereNull('return_received_at')->count(), route('returns.index'), null]; // as the Returns page counts it
                 $notFound = DB::table('stock_issue_reports')->where('status', 'open')->count();
                 $tiles[] = [__('Items not found'), $notFound, route('packaging.issues'), $notFound ? 'down' : null];
             }
@@ -87,11 +94,11 @@ class ReportController extends Controller
         // pages). Managers and the owner get one tile with the count instead; the list is on Stock status.
         $outOfStock = null;
         if ($user->can('products.availability') && $shop) {
-            $oos = \App\Models\ProductVariant::where('availability_status', 'out_of_stock')->whereHas('product', fn ($p) => $p->where('status', 'active'))->count();
+            $oos = ProductVariant::where('availability_status', 'out_of_stock')->whereHas('product', fn ($p) => $p->where('status', 'active'))->count();
             $tiles[] = [__('Out of stock'), $oos, route('products.availability'), $oos ? 'down' : null];
         } elseif ($user->can('products.availability')) {
             $sq = trim((string) $request->query('oos'));
-            $outOfStock = \App\Models\ProductVariant::with('product:id,name,image_url')->where('availability_status', 'out_of_stock')
+            $outOfStock = ProductVariant::with('product:id,name,image_url')->where('availability_status', 'out_of_stock')
                 ->whereHas('product', fn ($p) => $p->where('status', 'active'))
                 ->when($sq !== '', fn ($w) => $w->where(fn ($s) => $s->where('sku', 'like', $sq.'%')->orWhere('name', 'like', '%'.$sq.'%')
                     ->orWhereHas('product', fn ($p) => $p->where('name', 'like', '%'.$sq.'%'))))
@@ -109,7 +116,7 @@ class ReportController extends Controller
                 $request->session()->put('dashboard.range', $this->range($request));
             }
             [$from, $to] = $request->session()->get('dashboard.range', [$today, $today]);
-            $money = app(\App\Services\Reports\HomeMoney::class)->build($from, $to) + ['from' => $from, 'to' => $to,
+            $money = app(HomeMoney::class)->build($from, $to) + ['from' => $from, 'to' => $to,
                 'picked' => $request->session()->has('dashboard.range'), 'seeCost' => $user->canSeeField('cost_price'),
                 'greeting' => now()->hour < 12 ? __('Good morning') : (now()->hour < 17 ? __('Good afternoon') : __('Good evening'))];
         }
@@ -143,7 +150,7 @@ class ReportController extends Controller
     {
         [$from, $to] = $this->range($request);
         $group = in_array($request->query('group'), OrderProfit::GROUPS, true) ? $request->query('group') : 'day';
-        $channel = array_key_exists((string) $request->query('channel'), \App\Models\Order::CHANNELS) ? $request->query('channel') : null;
+        $channel = array_key_exists((string) $request->query('channel'), Order::CHANNELS) ? $request->query('channel') : null;
         $perPage = in_array((int) $request->query('per_page'), [25, 50, 100], true) ? (int) $request->query('per_page') : 25;
         $rows = $profit->grouped($group, $from, $to, $channel, $perPage);
 

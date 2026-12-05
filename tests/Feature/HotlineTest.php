@@ -2,21 +2,26 @@
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\ShippingController;
 use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\User;
 use App\Services\Courier\BookingService;
+use App\Services\Orders\DeliveryIssueService;
 use App\Services\Orders\OrderService;
 use App\Services\Orders\OrderStateMachine;
+use App\Services\PermissionService;
 use Database\Seeders\CatalogSeeder;
 use Database\Seeders\CustomerSeeder;
 use Database\Seeders\NotificationSeeder;
 use Database\Seeders\OrderConfigSeeder;
+use Database\Seeders\PointsSeeder;
 use Database\Seeders\RoleSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
@@ -45,7 +50,7 @@ class HotlineTest extends TestCase
 
         $this->agent = User::factory()->create(['name' => 'Mahim']);
         $this->agent->roles()->attach(DB::table('roles')->where('system_key', 'moderator')->value('id'));
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
 
         $order = app(OrderService::class)->create([
             'channel' => 'messenger', 'phone' => '01712345678', 'name' => 'Karim', 'address_line' => 'Road 1',
@@ -94,7 +99,7 @@ class HotlineTest extends TestCase
 
         $this->actingAs($this->owner());
         $this->from('/issues')->post(route('shipping.resync'))->assertRedirect('/issues')->assertSessionHas('success');
-        $this->assertNotNull(\Illuminate\Support\Facades\Cache::get(\App\Http\Controllers\ShippingController::RESYNC_AT));
+        $this->assertNotNull(Cache::get(ShippingController::RESYNC_AT));
         $this->from('/issues')->post(route('shipping.resync'))->assertSessionHas('success', 'Checked less than a minute ago. Try again in a minute.');
         $this->get('/issues')->assertSee('Last checked');
     }
@@ -115,6 +120,9 @@ class HotlineTest extends TestCase
         $no = DB::table('orders')->where('id', $issue->order_id)->value('order_no');
         $this->get('/issues?q='.$no)->assertOk()->assertSee('Wants only one item');
         $this->get('/issues?q='.$this->cn)->assertOk()->assertSee('Wants only one item'); // by the CN too
+        DB::table('shipments')->where('consignment_id', $this->cn)->update(['consignment_id' => '171234567']); // a CN that starts like a phone
+        $this->get('/issues?q=171234567')->assertOk()->assertSee('Wants only one item');
+        DB::table('shipments')->where('consignment_id', '171234567')->update(['consignment_id' => $this->cn]);
         $this->get('/issues?q=999999999')->assertOk()->assertDontSee('Wants only one item');
         $this->get('/issues?q=IQ99999')->assertOk()->assertDontSee('Wants only one item')->assertSee('No issue matches these filters.');
         $this->get('/issues?show=overdue')->assertOk()->assertDontSee('Wants only one item');
@@ -138,11 +146,11 @@ class HotlineTest extends TestCase
 
         $other = User::factory()->create();
         $other->roles()->attach(DB::table('roles')->where('system_key', 'moderator')->value('id'));
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
         $this->actingAs($this->owner())->post("/hotline/{$this->order->id}/issue", ['issue_type' => 'address', 'verdict' => 'true']);
         $second = DB::table('delivery_issues')->whereNull('resolved_at')->value('id');
         // One courier number: any colleague may solve it, sees both people on the list, and earns the points for helping.
-        (new \Database\Seeders\PointsSeeder)->run();
+        (new PointsSeeder)->run();
         $this->actingAs($other)->get('/issues')->assertOk()->assertSee($this->order->order_no);
         $this->post("/issues/{$second}/resolve", ['resolution' => 'solved'])->assertSessionHas('success');
         $this->assertSame($other->id, (int) DB::table('delivery_issues')->where('id', $second)->value('resolved_by'));
@@ -154,8 +162,8 @@ class HotlineTest extends TestCase
         // The order's person is away (no shift): the issue goes to the colleague at work, not only to managers.
         $helper = User::factory()->create(['last_seen_at' => now()]);
         $helper->roles()->attach(DB::table('roles')->where('system_key', 'moderator')->value('id'));
-        app(\App\Services\PermissionService::class)->bump();
-        $service = app(\App\Services\Orders\DeliveryIssueService::class);
+        app(PermissionService::class)->bump();
+        $service = app(DeliveryIssueService::class);
         DB::table('users')->where('id', $this->order->moderator_id)->update(['is_active' => false]);
         $id = $service->open($this->order->fresh(), 'address', null, null, null);
         $this->assertSame($helper->id, (int) DB::table('delivery_issues')->where('id', $id)->value('assigned_to'));
@@ -231,7 +239,7 @@ class HotlineTest extends TestCase
 
     public function test_an_issue_waits_for_no_one_who_is_off_work_and_costs_them_nothing(): void
     {
-        (new \Database\Seeders\PointsSeeder)->run();
+        (new PointsSeeder)->run();
         // 3 AM: outside every shift. The issue goes to the managers by name, not to the person at home.
         $this->travelTo(today()->setTime(3, 0));
         $this->actingAs($this->owner())->post("/hotline/{$this->order->id}/issue", ['verdict' => 'true', 'issue_type' => 'partial', 'note' => 'Night call']);

@@ -4,13 +4,21 @@ namespace App\Http\Controllers;
 
 use App\Models\Order;
 use App\Models\OrderStatus;
+use App\Models\StatusReason;
+use App\Models\User;
 use App\Services\Orders\DeskService;
+use App\Services\Orders\DuplicateCheck;
+use App\Services\Orders\OrderMerger;
+use App\Services\Orders\OrderPresence;
 use App\Services\Orders\OrderService;
 use App\Services\Orders\OrderStateMachine;
+use App\Services\Orders\WooOrderSweep;
+use App\Services\Work\DeskRules;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -85,8 +93,8 @@ class DeskController extends Controller
             $from = today()->subDays((int) $range - 1);
         } elseif ($range === 'custom') {
             try {
-                $from = \Illuminate\Support\Carbon::parse((string) $request->query('from'))->startOfDay();
-                $to = \Illuminate\Support\Carbon::parse((string) $request->query('to', $request->query('from')))->startOfDay();
+                $from = Carbon::parse((string) $request->query('from'))->startOfDay();
+                $to = Carbon::parse((string) $request->query('to', $request->query('from')))->startOfDay();
             } catch (\Throwable) {
                 $range = 'open';
             }
@@ -170,7 +178,7 @@ class DeskController extends Controller
                     fn ($q) => $q->orderByRaw('action_due_at IS NULL')->orderBy('action_due_at')->orderBy('assigned_at')->orderBy('orders.id')))
             ->forPage($page, self::PER_PAGE)
             ->get(['orders.id', 'order_no', 'external_ref', 'ship_name', 'ship_thana', 'ship_district', 'grand_total', 'channel', 'status_id', 'orders.created_at', 'assigned_at',
-                'action_due_at', 'next_call_at', 'no_response_count', 'booking_state', 'advance_waiver_requested_at', DB::raw('EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0) as waiting_check'), DB::raw(\App\Services\Orders\OrderService::stockIssueSql('orders').' as stock_issue'), 'is_duplicate_flag', 'duplicate_of_no', 'duplicate_items', 'duplicate_address', 'packer_id', 'packed_at',
+                'action_due_at', 'next_call_at', 'no_response_count', 'booking_state', 'advance_waiver_requested_at', DB::raw('EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0) as waiting_check'), DB::raw(OrderService::stockIssueSql('orders').' as stock_issue'), 'is_duplicate_flag', 'duplicate_of_no', 'duplicate_items', 'duplicate_address', 'packer_id', 'packed_at',
                 'pk.name as packer_name', 'pk.photo_path as packer_photo', 'orders.moderator_id', 'md.name as moderator_name', 'orders.updated_at', 'orders.imported_at']);
         $list = new LengthAwarePaginator($rows, $counts[$tab], self::PER_PAGE, $page, ['path' => route('desk.index'), 'query' => ($found ? [] : ['tab' => $tab]) + $keep]);
 
@@ -216,17 +224,17 @@ class DeskController extends Controller
         $advanceWaiting = (int) $this->desk->waitingAdvanceQuery()->count(); // nobody's yet: a call to ask for the advance
         // Packer-only hold reasons (item not found on the shelf) are not offered to moderators.
         $reasons = DB::table('status_reasons')->whereIn('reason_type', ['hold', 'cancel'])->where('is_active', true)
-            ->where(fn ($q) => $q->whereNull('system_key')->orWhereNotIn('system_key', \App\Models\StatusReason::NOT_PICKED_BY_STAFF))
+            ->where(fn ($q) => $q->whereNull('system_key')->orWhereNotIn('system_key', StatusReason::NOT_PICKED_BY_STAFF))
             // Fake orders (owner 2026-12-04): a moderator uses Report as fake; managers and owners keep the reason.
             ->when(! $user->can('orders.approve'), fn ($q) => $q->where(fn ($w) => $w->whereNull('system_key')->orWhere('system_key', '!=', 'fake_order')))
             ->orderBy('sort_order')->get(['id', 'reason_type', 'label_en', 'system_key'])->groupBy('reason_type');
 
-        $rules = app(\App\Services\Work\DeskRules::class)->for($user->id);
+        $rules = app(DeskRules::class)->for($user->id);
 
         return view('desk.index', [
             'wide' => $wide, 'everyone' => $everyone, 'keep' => $keep, 'range' => $range, 'from' => $from, 'to' => $to, 'term' => $term,
             'staffId' => $staffId, 'channel' => $channel, 'source' => $source, 'type' => $type,
-            'staffOptions' => $wide ? \App\Models\User::where('is_active', true)->orderBy('name')->pluck('name', 'id')->all() : [],
+            'staffOptions' => $wide ? User::where('is_active', true)->orderBy('name')->pluck('name', 'id')->all() : [],
             'tab' => $tab,
             'counts' => $counts,
             'list' => $list,
@@ -249,15 +257,15 @@ class DeskController extends Controller
             'canTake' => $user->can('orders.take') && ! $user->isOwner(), // owners watch, staff take
             // Order activity popup: the admin can hand the order to someone else.
             'reassign' => $order && $user->can('orders.reassign') && ! OrderStatus::map()[$order->status_id]['final'] ? [
-                'staff' => \App\Models\User::where('is_active', true)->orderBy('name')->get(['id', 'name', 'photo_path'])
+                'staff' => User::where('is_active', true)->orderBy('name')->get(['id', 'name', 'photo_path'])
                     ->filter(fn ($u) => $u->id !== $order->moderator_id && $u->can('orders.take') && ! $u->isOwner())->values(),
-                'reasons' => \App\Models\StatusReason::options('reassign'),
+                'reasons' => StatusReason::options('reassign'),
                 'holder' => $order->moderator_id ? DB::table('users')->where('id', $order->moderator_id)->first(['id', 'name', 'photo_path']) : null,
             ] : null,
             'stockOutReasonId' => ($reasons['hold'] ?? collect())->firstWhere('system_key', 'stock_out')?->id,
             'reasons' => ['hold' => ($reasons['hold'] ?? collect())->pluck('label_en', 'id')->all(), 'cancel' => ($reasons['cancel'] ?? collect())->pluck('label_en', 'id')->all()],
             // Hold reasons that are the customer's own story need a written note (same list as the server check).
-            'holdNeedsNote' => ($reasons['hold'] ?? collect())->whereIn('system_key', \App\Services\Orders\DeskService::HOLD_NOTE_REASONS)->pluck('id')->map(fn ($id) => (int) $id)->values()->all(),
+            'holdNeedsNote' => ($reasons['hold'] ?? collect())->whereIn('system_key', DeskService::HOLD_NOTE_REASONS)->pluck('id')->map(fn ($id) => (int) $id)->values()->all(),
             'returns' => array_values(array_filter(array_map('intval', explode(',', (string) settings('desk.no_response_returns'))))),
         ]);
     }
@@ -277,7 +285,7 @@ class DeskController extends Controller
         }
         // No cron yet: the pulse also runs the website order sweep, every 10 minutes, after the response.
         if (Cache::add('woo:sweep', 1, now()->addMinutes(10))) {
-            app()->terminating(fn () => app(\App\Services\Orders\WooOrderSweep::class)->run());
+            app()->terminating(fn () => app(WooOrderSweep::class)->run());
         }
         if (! $user->current_break_id) {
             if (Cache::add('desk:auto-assign', 1, 60)) {
@@ -310,10 +318,10 @@ class DeskController extends Controller
             'returned' => $rows->where('status_id', $s('no_answer'))->filter(fn ($o) => $o->next_call_at && $o->next_call_at <= now()->toDateTimeString())
                 ->map(fn ($o) => ['id' => $o->id, 'no' => $o->order_no, 'tab' => 'call'])->values(),
             'timed' => $timed ? ['id' => $timed->id, 'no' => $timed->order_no, 'due' => $timed->action_due_at,
-                'left' => (int) max(0, now()->diffInSeconds(\Illuminate\Support\Carbon::parse($timed->action_due_at), false))] : null,
+                'left' => (int) max(0, now()->diffInSeconds(Carbon::parse($timed->action_due_at), false))] : null,
             'waiting' => (int) $this->desk->waitingQuery()->count() + ($advanceWaiting = (int) $this->desk->waitingAdvanceQuery()->count()),
             'advance_waiting' => $advanceWaiting,
-            'can_take' => app(\App\Services\Work\DeskRules::class)->limit($user->id) > 0 && $this->desk->inHand($user->id) === 0,
+            'can_take' => app(DeskRules::class)->limit($user->id) > 0 && $this->desk->inHand($user->id) === 0,
             // The bell reads its counts from here on pages that have the pulse (one request instead of two).
             'notifications' => $bell,
         ]);
@@ -417,7 +425,7 @@ class DeskController extends Controller
         if ($order->lock_version !== (int) $data['lock_version']) {
             throw ValidationException::withMessages(['order' => __('This order just changed. Look again before acting.')]);
         }
-        if ($other = app(\App\Services\Orders\OrderPresence::class)->editorOtherThan($order->id, $user->id)) {
+        if ($other = app(OrderPresence::class)->editorOtherThan($order->id, $user->id)) {
             throw ValidationException::withMessages(['order' => __(':n is editing this order. Wait until they finish.', ['n' => $other['name']])]);
         }
         // One order at a time: while the clock runs on another order, a waiting order cannot be worked on.
@@ -510,7 +518,7 @@ class DeskController extends Controller
         $items = DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')->leftJoin('products as p', 'p.id', '=', 'v.product_id')
             ->leftJoin('users as cu', 'cu.id', '=', 'i.custom_by')
             ->where('i.order_id', $order->id)->orderBy('i.id')
-            ->get(['i.name_snapshot', 'i.qty', 'i.unit', 'i.line_total', 'i.custom_unit', 'cu.name as custom_by_name','v.availability_status', 'v.expected_restock_date', 'p.image_url']);
+            ->get(['i.name_snapshot', 'i.qty', 'i.unit', 'i.line_total', 'i.custom_unit', 'cu.name as custom_by_name', 'v.availability_status', 'v.expected_restock_date', 'p.image_url']);
 
         $notes = DB::table('order_notes as n')->leftJoin('users as u', 'u.id', '=', 'n.user_id')
             ->where('n.order_id', $order->id)->orderByDesc('n.id')->limit(30)
@@ -519,13 +527,15 @@ class DeskController extends Controller
         // Same customer, another order still open or placed in the last 7 days.
         // (Open ones get a warning on Confirm: the courier is booked right away.)
         $duplicates = DB::table('orders')->where('customer_id', $order->customer_id)->where('id', '!=', $order->id)
+            // An exchange and the order it replaces are one sale: neither is the other's duplicate.
+            ->when($order->exchange_of_id, fn ($q, $first) => $q->where('id', '!=', $first))->where(fn ($q) => $q->whereNull('exchange_of_id')->orWhere('exchange_of_id', '!=', $order->id))
             ->where('created_at', '>=', now()->subHours(max(7 * 24, (int) settings('orders.duplicate_window_hours'))))->orderByDesc('id')->limit(5)->get(['id', 'order_no', 'status_id', 'grand_total', 'created_at']);
         if ($duplicates->isNotEmpty()) {
-            $match = app(\App\Services\Orders\DuplicateCheck::class)->compare(
+            $match = app(DuplicateCheck::class)->compare(
                 $items->whereNotNull('variant_id')->groupBy('variant_id')->map(fn ($r) => $r->sum('qty'))->all(),
                 $order->ship_address.' '.$order->ship_thana, $duplicates->pluck('id')->all());
-            $merger = app(\App\Services\Orders\OrderMerger::class);
-            $twins = \App\Models\Order::whereIn('id', $duplicates->pluck('id'))->get()->keyBy('id');
+            $merger = app(OrderMerger::class);
+            $twins = Order::whereIn('id', $duplicates->pluck('id'))->get()->keyBy('id');
             $duplicates->each(function ($d) use ($match, $merger, $twins, $order) {
                 $d->match = $match[$d->id] ?? null;
                 $d->mergeable = isset($twins[$d->id]) && $merger->refusal($order, $twins[$d->id]) === null; // this order can go into that one
@@ -554,7 +564,7 @@ class DeskController extends Controller
             // Read only for a stage without buttons of its own, so the working stages cost no more queries for it.
             'targets' => ($noButtons = ! (in_array($stage = OrderStatus::map()[$order->status_id]['key'], ['new', 'record_verified', 'no_answer', 'hold'], true) || ($stage === 'confirmed' && in_array($order->booking_state, ['none', 'failed'], true))))
                 ? $this->machine->allowedTargets($order, request()->user()) : [],
-            'stepReasons' => $noButtons ? ['cancel' => \App\Models\StatusReason::staffOptions('cancel'), 'hold' => \App\Models\StatusReason::staffOptions('hold'), 'status' => \App\Models\StatusReason::options('status'), 'return' => \App\Models\StatusReason::options('return')] : [],
+            'stepReasons' => $noButtons ? ['cancel' => StatusReason::staffOptions('cancel'), 'hold' => StatusReason::staffOptions('hold'), 'status' => StatusReason::options('status'), 'return' => StatusReason::options('return')] : [],
             // A Talked call saved on this order today (from the history above): Call verified confirms without the call panel.
             'talked' => $notes->contains(fn ($n) => $n->note_type === 'call' && (json_decode((string) $n->meta, true)['call_outcome'] ?? null) === 'answered' && $n->created_at >= today()->toDateTimeString()),
             'duplicates' => $duplicates,

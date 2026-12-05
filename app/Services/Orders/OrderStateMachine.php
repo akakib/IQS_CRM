@@ -86,6 +86,9 @@ class OrderStateMachine
             if ($from['key'] === 'cancelled' && $to['key'] === 'new' && app(OrderService::class)->pendingCourierCancel($fresh)) {
                 throw ValidationException::withMessages(['status' => __('The parcel still stands at the courier: delete it there and press "Deleted" first, then reopen.')]);
             }
+            if ($from['key'] === 'cancelled' && $fresh->exchange_of_id && ($why = app(AfterSaleService::class)->reopenRefusal($fresh))) {
+                throw ValidationException::withMessages(['status' => $why]);
+            }
             // An exchange of an order from before T5 CRM starts with that order's stand-in line: nobody can pack it.
             if ($to['key'] === 'confirmed' && $fresh->exchange_of_id && AfterSaleService::hasStandInItem($fresh->id)) {
                 throw ValidationException::withMessages(['status' => __('This exchange still has the old order\'s line, which is not a product. Put the real products on it with Edit order (add them, then remove that line), then confirm.')]);

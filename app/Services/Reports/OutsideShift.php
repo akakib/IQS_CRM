@@ -26,7 +26,7 @@ class OutsideShift
         $range = [$from->copy()->startOfDay(), $to->copy()->endOfDay()];
         $confirmed = DB::table('orders')->whereIn('confirmed_by', $userIds)->whereBetween('confirmed_at', $range)
             ->get(['id', 'order_no', 'confirmed_by as user_id', 'confirmed_at as at'])->map(fn ($r) => (array) $r + ['kind' => 'confirmed']);
-        $made = DB::table('orders')->whereIn('created_by', $userIds)->whereBetween('created_at', $range)
+        $made = DB::table('orders')->whereIn('created_by', $userIds)->whereNull('exchange_of_id')->whereBetween('created_at', $range)
             ->get(['id', 'order_no', 'created_by as user_id', 'created_at as at'])->map(fn ($r) => (array) $r + ['kind' => 'made']);
 
         return $confirmed->concat($made)

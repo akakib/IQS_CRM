@@ -5,7 +5,6 @@ namespace App\Services\Reports;
 use App\Models\OrderStatus;
 use App\Services\Orders\OrderTimeline;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -107,7 +106,7 @@ class PersonActivity
             ->where(fn ($q) => $q->whereNull('ended_at')->orWhere('ended_at', '>=', $from))->orderBy('started_at')->get(['started_at', 'ended_at']);
         $chatEvents = DB::table('chat_events as e')->leftJoin('status_reasons as r', 'r.id', '=', 'e.reason_id')
             ->where('e.user_id', $userId)->whereBetween('e.created_at', [$from, $to])->get(['e.kind', 'e.created_at', 'r.label_en as reason']);
-        $chatOrders = DB::table('orders')->where('created_by', $userId)->whereNotNull('chat_channel_id')->whereBetween('created_at', [$from, $to])->pluck('created_at');
+        $chatOrders = DB::table('orders')->where('created_by', $userId)->whereNotNull('chat_channel_id')->whereNull('exchange_of_id')->whereBetween('created_at', [$from, $to])->pluck('created_at');
         foreach ($chats as $c) {
             $start = Carbon::parse($c->started_at);
             $end = $c->ended_at ? Carbon::parse($c->ended_at) : now();

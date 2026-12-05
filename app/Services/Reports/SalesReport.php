@@ -3,8 +3,12 @@
 namespace App\Services\Reports;
 
 use App\Models\OrderStatus;
+use App\Services\Customers\CustomerStats;
+use App\Support\Units;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -24,17 +28,29 @@ class SalesReport
      */
     public static function packingNote(string $from): ?string
     {
-        $since = \Illuminate\Support\Facades\Cache::remember('packing-since', now()->addDay(), fn () => DB::table('orders')->min('packed_at'));
+        $since = Cache::remember('packing-since', now()->addDay(), fn () => DB::table('orders')->min('packed_at'));
         if (! $since || $from >= substr((string) $since, 0, 10)) {
             return null;
         }
 
         return __('Packing is recorded in T5 CRM from :d. Orders before that, and the old orders brought in from previous data, were packed outside it, so Packed counts only from that day.',
-            ['d' => \Illuminate\Support\Carbon::parse($since)->format('d M Y')]);
+            ['d' => Carbon::parse($since)->format('d M Y')]);
     }
 
     /** Orders on one page of a popup list. */
     public const PER_PAGE = 25;
+
+    /**
+     * The shop's day for the handover ends at this hour of the next morning (owner 2026-12-06): the rider may come
+     * at 8 PM or after midnight, and a parcel given at 00:30 still belongs to the day that was being closed.
+     */
+    public const HANDOVER_DAY_ENDS = 6;
+
+    /** The shop day a moment belongs to for the handover (before 6 in the morning: the day before). */
+    public static function shopDay(?\DateTimeInterface $at = null): Carbon
+    {
+        return Carbon::parse($at ?? now())->subHours(self::HANDOVER_DAY_ENDS)->startOfDay();
+    }
 
     /**
      * The orders that reached this step in the range (once each). An order cancelled since, or on hold now, is not
@@ -49,15 +65,17 @@ class SalesReport
     {
         $range = [$from.' 00:00:00', $to.' 23:59:59'];
         $cancelled = OrderStatus::idsFor(['cancelled', 'hold']) ?: [0]; // left out: cancelled, and on hold now
-        $event = fn (array $keys) => DB::table('order_events')->whereIn('to_status_id', OrderStatus::idsFor($keys))->whereBetween('created_at', $range)
+        // Given to the rider: the shop day, which runs to 6 the next morning (HANDOVER_DAY_ENDS).
+        $shopDays = [$from.' 0'.self::HANDOVER_DAY_ENDS.':00:00', Carbon::parse($to)->addDay()->toDateString().' 0'.(self::HANDOVER_DAY_ENDS - 1).':59:59'];
+        $event = fn (array $keys, ?array $in = null) => DB::table('order_events')->whereIn('to_status_id', OrderStatus::idsFor($keys))->whereBetween('created_at', $in ?? $range)
             ->when(! $withCancelled, fn ($q) => $q->whereNotIn('order_id', DB::table('orders')->select('id')->whereIn('status_id', $cancelled)))
             ->groupBy('order_id')->selectRaw('order_id, MIN(created_at) as at');
 
         return match ($stage) {
             'packed' => DB::table('orders')->whereBetween('packed_at', $range)->when(! $withCancelled, fn ($q) => $q->whereNotIn('status_id', $cancelled))->selectRaw('id as order_id, packed_at as at'),
             'delivered' => $event(['delivered', 'partial_delivered']),
-            // Given to the rider (the dashboard's top card; not a Sales report tile).
-            'handed_over' => $event(['handed_over']),
+            // Given to the rider (the dashboard's top card and the Daily sales sheet; not a Sales report tile).
+            'handed_over' => $event(['handed_over'], $shopDays),
             default => $event(['confirmed']),
         };
     }
@@ -124,9 +142,9 @@ class SalesReport
         return $products->groupBy(fn ($r) => $r->category ?: __('No category'))->map(fn ($rows, $cat) => ['name' => $cat] + $sum($rows) + [
             'items' => $rows->groupBy('product_id')->map(fn ($v) => ['name' => $v->first()->product, 'product_id' => $v->first()->product_id, 'image' => $v->first()->image_url] + $sum($v) + [
                 'sizes' => $v->sortByDesc('money')->map(fn ($r) => [
-                    'label' => $r->variant !== 'Default' ? $r->variant : (in_array($r->size_unit, ['g', 'ml'], true) ? \App\Support\Units::amount($r->size_unit === 'g' ? (float) $r->size_qty : 0, $r->size_unit === 'ml' ? (float) $r->size_qty : 0) : null),
-                    'qty' => \App\Support\Units::qty($r->qty, $r->unit),
-                    'unsized' => $r->size_unit === null && ! \App\Support\Units::measured($r->unit),
+                    'label' => $r->variant !== 'Default' ? $r->variant : (in_array($r->size_unit, ['g', 'ml'], true) ? Units::amount($r->size_unit === 'g' ? (float) $r->size_qty : 0, $r->size_unit === 'ml' ? (float) $r->size_qty : 0) : null),
+                    'qty' => Units::qty($r->qty, $r->unit),
+                    'unsized' => $r->size_unit === null && ! Units::measured($r->unit),
                 ])->values()->all(),
             ])->sortByDesc('money')->values()->all(),
         ])->sortByDesc('money')->values();
@@ -295,13 +313,16 @@ class SalesReport
         $first = DB::table('order_items as x')->join('product_variants as v', 'v.id', '=', 'x.variant_id')->join('products as p', 'p.id', '=', 'v.product_id')
             ->whereIn('x.order_id', $rows->pluck('id'))->orderBy('x.id')->get(['x.order_id', 'p.name', 'p.image_url'])->unique('order_id')->keyBy('order_id');
 
-        return ['rows' => $rows->each(function ($r) use ($first) { $r->first_item = $first[$r->id]->name ?? null; $r->first_image = $first[$r->id]->image_url ?? null; }), 'count' => (int) $count->n, 'returned' => (int) $count->returned, 'pages' => $pages];
+        return ['rows' => $rows->each(function ($r) use ($first) {
+            $r->first_item = $first[$r->id]->name ?? null;
+            $r->first_image = $first[$r->id]->image_url ?? null;
+        }), 'count' => (int) $count->n, 'returned' => (int) $count->returned, 'pages' => $pages];
     }
 
     /** An earlier order of the same customer was delivered (fully or partly). */
     private function returningSql(): string
     {
-        return \App\Services\Customers\CustomerStats::repeatBeforeSql('o');
+        return CustomerStats::repeatBeforeSql('o');
     }
 
     /** The order lines of the orders at this step, with their item. */
@@ -327,7 +348,7 @@ class SalesReport
     {
         $big = $small === 'g' ? 'kg' : 'l';
         $other = $small === 'g' ? "'ml', 'l'" : "'g', 'kg'";
-        $per = \App\Support\Units::GRAMS_PER[$big];
+        $per = Units::GRAMS_PER[$big];
 
         return "COALESCE(SUM(CASE WHEN i.unit = '{$small}' THEN i.qty WHEN i.unit = '{$big}' THEN i.qty * {$per} WHEN i.unit IN ({$other}) THEN 0"
             ." WHEN v.size_unit = '{$small}' THEN i.qty * v.size_qty ELSE 0 END), 0)";

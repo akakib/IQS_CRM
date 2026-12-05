@@ -4,22 +4,33 @@ namespace Tests\Feature;
 
 use App\Models\Order;
 use App\Models\OrderStatus;
+use App\Models\PriceList;
 use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\User;
+use App\Models\VariantPrice;
+use App\Services\Catalog\ProductService;
 use App\Services\Courier\BookingService;
+use App\Services\Orders\DeskService;
 use App\Services\Orders\OrderEditor;
 use App\Services\Orders\OrderService;
 use App\Services\Orders\OrderStateMachine;
 use App\Services\Packaging\BatchService;
+use App\Services\PermissionService;
+use App\Services\Reports\SalesReport;
+use App\Services\SettingsService;
 use App\Services\Telegram\TelegramService;
 use Database\Seeders\CatalogSeeder;
 use Database\Seeders\CustomerSeeder;
 use Database\Seeders\NotificationSeeder;
 use Database\Seeders\OrderConfigSeeder;
+use Database\Seeders\PointsSeeder;
 use Database\Seeders\RoleSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class PackagingTest extends TestCase
@@ -54,7 +65,7 @@ class PackagingTest extends TestCase
         $this->desk = $this->owner(['name' => 'Desk']);
         $this->packer = User::factory()->create(['name' => 'Packer', 'telegram_user_id' => '555']);
         $this->packer->roles()->attach(DB::table('roles')->where('system_key', 'packaging')->value('id'));
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
     }
 
     private function booked(string $phone, array $items): Order
@@ -129,7 +140,7 @@ class PackagingTest extends TestCase
 
     public function test_batches_go_by_lines_of_paper_never_split_an_order_and_print_on_80mm_without_customer_details(): void
     {
-        app(\App\Services\SettingsService::class)->set(['packaging.batch_lines' => 6, 'packaging.batch_orders' => 15]);
+        app(SettingsService::class)->set(['packaging.batch_lines' => 6, 'packaging.batch_orders' => 15]);
         // Oldest first: a (1 item = 2 lines), b (2 items = 3 lines), c (1 item = 2 lines). 6 lines: a + b fit (5), c waits.
         $a = $this->booked('01811111111', [['variant_id' => $this->dates->id, 'qty' => 2]]);
         $b = $this->booked('01822222222', [['variant_id' => $this->dates->id, 'qty' => 1], ['variant_id' => $this->nuts->id, 'qty' => 1]]);
@@ -149,16 +160,19 @@ class PackagingTest extends TestCase
             ->assertSee('Print 2 labels')->assertSee('Print the list')->assertDontSee('01811111111'); // the name rides along for the stickers, never the phone
 
         // Next press: c alone (02). Then nothing left.
-        $this->actingAs($this->desk)->get('/packaging')->assertSee('Next batch: 1 orders · 2 lines')->assertSeeText($first->batch_no.' · 0/2 packed'); $this->actingAs($this->packer);
+        $this->actingAs($this->desk)->get('/packaging')->assertSee('Next batch: 1 orders · 2 lines')->assertSeeText($first->batch_no.' · 0/2 packed');
+        $this->actingAs($this->packer);
         $this->post(route('packaging.next-batch'));
         $this->assertSame(2, DB::table('batches')->count());
         $this->assertNotNull($c->fresh()->batch_id);
-        $this->actingAs($this->desk)->get('/packaging')->assertSee('No new order to print.'); $this->actingAs($this->packer);
+        $this->actingAs($this->desk)->get('/packaging')->assertSee('No new order to print.');
+        $this->actingAs($this->packer);
 
         // One order bigger than the limit goes alone, never split.
         $big = $this->booked('01844444444', [['variant_id' => $this->dates->id, 'qty' => 1], ['variant_id' => $this->nuts->id, 'qty' => 1]]);
-        app(\App\Services\SettingsService::class)->set(['packaging.batch_lines' => 2]);
-        $this->actingAs($this->desk)->get('/packaging')->assertSee('Next batch: 1 orders · 3 lines'); $this->actingAs($this->packer);
+        app(SettingsService::class)->set(['packaging.batch_lines' => 2]);
+        $this->actingAs($this->desk)->get('/packaging')->assertSee('Next batch: 1 orders · 3 lines');
+        $this->actingAs($this->packer);
 
         // Its labels: the sticker points to the batch list for items that do not fit.
         $this->get(route('packaging.labels', ['orders' => $a->id]))->assertOk()->assertSee($first->batch_no)->assertDontSee('Dates')->assertSee('Batch list (80 mm)'); // no item list on the sticker, the batch no under the barcode
@@ -166,7 +180,7 @@ class PackagingTest extends TestCase
 
     public function test_today_sheet_ticks_packed_then_label_on_locks_them_and_only_a_manager_takes_one_back(): void
     {
-        \Illuminate\Support\Facades\Artisan::call('notifications:sync');
+        Artisan::call('notifications:sync');
         $a = $this->booked('01811111111', [['variant_id' => $this->dates->id, 'qty' => 2]]);
         $this->actingAs($this->packer)->post(route('packaging.next-batch'));
         $label = $this->label($a);
@@ -243,7 +257,7 @@ class PackagingTest extends TestCase
 
     public function test_a_packer_holds_from_ongoing_it_leaves_their_lists_and_comes_back_to_ongoing(): void
     {
-        \Illuminate\Support\Facades\Artisan::call('notifications:sync');
+        Artisan::call('notifications:sync');
         $a = $this->booked('01811111111', [['variant_id' => $this->dates->id, 'qty' => 1]]);
         $this->actingAs($this->packer)->post(route('packaging.next-batch'));
         $this->get('/packaging')->assertSee($a->order_no)->assertSee('Put on hold')->assertSee('Stock out')->assertSee('In godown or shop')->assertSee('Damaged or wrong item on the shelf')
@@ -333,7 +347,7 @@ class PackagingTest extends TestCase
         // A packaging manager (and the owner): any day before today, with a day picker.
         $manager = User::factory()->create(['name' => 'Taukir']);
         $manager->roles()->attach($this->role(['packaging.view', 'packaging.manage'], [], 'Packaging manager')->id); // as the Manager role holds them on production
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
         foreach ([$manager, $this->desk] as $who) {
             $this->actingAs($who);
             $page()->assertSee('Other day');
@@ -388,7 +402,7 @@ class PackagingTest extends TestCase
         $this->assertSame(2, DB::table('shipment_labels')->where('order_id', $a->id)->count());
 
         // A cancelled order in the batch gets no new label and no sticker.
-        DB::table('orders')->where('id', $b->id)->update(['current_version' => 2, 'status_id' => \App\Models\OrderStatus::idFor('cancelled')]);
+        DB::table('orders')->where('id', $b->id)->update(['current_version' => 2, 'status_id' => OrderStatus::idFor('cancelled')]);
         DB::table('shipment_labels')->where('order_id', $b->id)->update(['voided_at' => now()]);
         $st = collect($this->postJson(route('packaging.station-batch'), ['batch' => $id])->json('stickers'))->keyBy('order_no');
         $this->assertFalse($st->has($b->order_no));
@@ -442,13 +456,13 @@ class PackagingTest extends TestCase
 
     public function test_a_packers_bottom_bar_is_packaging_and_handover_only(): void
     {
-        $bar = fn ($html) => \Illuminate\Support\Str::between($html, 'app-bottom-nav', '</nav>');
+        $bar = fn ($html) => Str::between($html, 'app-bottom-nav', '</nav>');
         $html = $bar($this->actingAs($this->packer)->get('/packaging')->assertOk()->getContent());
         $this->assertStringContainsString('Handover', $html);
         $this->assertStringNotContainsString('Chats', $html);
         $this->assertStringNotContainsString('Products', $html);
-        $this->assertStringNotContainsString('>Home', str_replace(["
-", ' '], '', $html));
+        $this->assertStringNotContainsString('>Home', str_replace(['
+', ' '], '', $html));
     }
 
     public function test_a_manager_pauses_packaging_booking_goes_on_and_the_packer_gets_the_orders_on_resume(): void
@@ -472,7 +486,7 @@ class PackagingTest extends TestCase
         $this->assertNull($during->fresh()->batch_id);
         $this->assertNotNull($before->fresh()->batch_id);
         TelegramService::$sent = [];
-        \Illuminate\Support\Facades\Artisan::call('telegram:shop-summary');
+        Artisan::call('telegram:shop-summary');
         $this->assertStringContainsString('Still in the shop: 1', TelegramService::$sent[0]['text']);
 
         // Resume: it reaches the packer now, and the packing clock starts now.
@@ -502,7 +516,7 @@ class PackagingTest extends TestCase
         // Edited now (no manager needed): the packers hear it at once with the old and new label; the old one names the new one.
         $type = DB::table('notification_types')->where('system_key', 'order_needs_repack')->value('id');
         DB::table('notification_rules')->insert(['type_id' => $type, 'target' => 'user', 'user_id' => $this->packer->id, 'channel_in_app' => true, 'channel_telegram' => false, 'channel_sms' => false, 'is_active' => true]);
-        app(\App\Services\Orders\OrderEditor::class)->request($a->fresh(), ['items' => [['variant_id' => $this->dates->id, 'qty' => 3]]],
+        app(OrderEditor::class)->request($a->fresh(), ['items' => [['variant_id' => $this->dates->id, 'qty' => 3]]],
             DB::table('status_reasons')->where('reason_type', 'amendment')->where('system_key', 'customer_request')->value('id'), $this->desk, $a->fresh()->lock_version);
         $newLabel = $this->label($a);
         $this->assertNotSame($labelA, $newLabel);
@@ -516,7 +530,8 @@ class PackagingTest extends TestCase
         $a = $this->booked('01712345631', [['variant_id' => $this->dates->id, 'qty' => 1]]);
         $b = $this->booked('01712345632', [['variant_id' => $this->dates->id, 'qty' => 1]]);
         $c = $this->booked('01712345633', [['variant_id' => $this->dates->id, 'qty' => 1]]);
-        $this->actingAs($this->desk)->get(route('packaging.index'))->assertOk()->assertSee('Print selected'); $this->actingAs($this->packer);
+        $this->actingAs($this->desk)->get(route('packaging.index'))->assertOk()->assertSee('Print selected');
+        $this->actingAs($this->packer);
 
         // One order: only its label, and it can be printed again.
         $this->get(route('packaging.labels', ['orders' => $b->id]))->assertOk()->assertSee($this->label($b))->assertDontSee($this->label($a));
@@ -555,7 +570,7 @@ class PackagingTest extends TestCase
 
     public function test_a_missing_item_goes_out_of_stock_on_the_website_only_after_a_manager_says_yes(): void
     {
-        \Illuminate\Support\Facades\Artisan::call('notifications:sync');
+        Artisan::call('notifications:sync');
         DB::table('channel_product_links')->insert(['variant_id' => $this->dates->id, 'channel' => 'woocommerce', 'external_product_id' => '77', 'created_at' => now(), 'updated_at' => now()]);
         $a = $this->booked('01811111112', [['variant_id' => $this->dates->id, 'qty' => 2], ['variant_id' => $this->nuts->id, 'qty' => 1]]);
         $b = $this->booked('01811111113', [['variant_id' => $this->dates->id, 'qty' => 1]]);
@@ -601,7 +616,7 @@ class PackagingTest extends TestCase
 
     public function test_in_godown_or_shop_waits_on_top_of_on_hold_until_the_packer_brings_it(): void
     {
-        \Illuminate\Support\Facades\Artisan::call('notifications:sync');
+        Artisan::call('notifications:sync');
         $a = $this->booked('01811111116', [['variant_id' => $this->dates->id, 'qty' => 1], ['variant_id' => $this->nuts->id, 'qty' => 1]]);
         $b = $this->booked('01811111117', [['variant_id' => $this->nuts->id, 'qty' => 1]]);
         $this->actingAs($this->packer)->post(route('packaging.next-batch'));
@@ -637,7 +652,7 @@ class PackagingTest extends TestCase
     /** Owner 2026-12-06: an On hold card shows the whole order; a manager (no packing rights) sends it back to packing. */
     public function test_on_hold_card_shows_the_whole_order_and_a_manager_sends_it_back_to_packing(): void
     {
-        \Illuminate\Support\Facades\Artisan::call('notifications:sync');
+        Artisan::call('notifications:sync');
         $a = $this->booked('01811111131', [['variant_id' => $this->dates->id, 'qty' => 2], ['variant_id' => $this->nuts->id, 'qty' => 1]]);
         $this->actingAs($this->packer)->post(route('packaging.next-batch'));
         $stock = DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', 'stock_out')->value('id');
@@ -646,7 +661,7 @@ class PackagingTest extends TestCase
 
         $manager = User::factory()->create(['name' => 'Taukir']);
         $manager->roles()->attach($this->role(['orders.view', 'orders.edit', 'orders.approve', 'packaging.view'], [], 'Shop manager')->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
         $names = DB::table('order_items')->where('order_id', $a->id)->pluck('name_snapshot');
         $page = $this->actingAs($manager)->get('/packaging?show=hold')->assertOk()
             ->assertSee(route('orders.show', $a->id))->assertSee($a->fresh()->ship_name)->assertSee('Back to packing')->assertSee('× 2', false);
@@ -665,7 +680,7 @@ class PackagingTest extends TestCase
 
     public function test_stock_coming_in_sends_packer_held_orders_back_to_packing_and_tells_packers_and_moderators(): void
     {
-        \Illuminate\Support\Facades\Artisan::call('notifications:sync');
+        Artisan::call('notifications:sync');
         $a = $this->booked('01811111118', [['variant_id' => $this->dates->id, 'qty' => 1]]);
         $b = $this->booked('01811111119', [['variant_id' => $this->dates->id, 'qty' => 1], ['variant_id' => $this->nuts->id, 'qty' => 1]]);
         $c = $this->booked('01811111120', [['variant_id' => $this->nuts->id, 'qty' => 1]]);
@@ -678,7 +693,7 @@ class PackagingTest extends TestCase
         $label = DB::table('shipment_labels')->where('order_id', $a->id)->whereNull('voided_at')->value('barcode');
 
         // The manager marks dates out of stock, nuts too; then dates come back in.
-        $products = app(\App\Services\Catalog\ProductService::class);
+        $products = app(ProductService::class);
         $products->setAvailability([$this->dates->id, $this->nuts->id], 'out_of_stock', $this->desk->id);
         $products->setAvailability([$this->dates->id], 'in_stock', $this->desk->id);
         // A: only dates, back to packing with its label and booking. B: nuts still out, stays on hold. C: nuts, stays.
@@ -714,7 +729,7 @@ class PackagingTest extends TestCase
         $this->actingAs($this->packer)->post(route('packaging.next-batch'));
         $damaged = DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', 'item_damaged')->value('id');
         $this->post(route('packaging.hold', $a->id), ['reason_id' => $damaged])->assertSessionHasNoErrors();
-        $event = DB::table('order_events')->where('order_id', $a->id)->where('to_status_id', \App\Models\OrderStatus::idFor('hold'))->value('id');
+        $event = DB::table('order_events')->where('order_id', $a->id)->where('to_status_id', OrderStatus::idFor('hold'))->value('id');
         $at = fn ($t) => DB::table('order_events')->where('id', $event)->update(['created_at' => $t]);
         $at(now()->subHours(5));
         $this->get('/packaging?show=hold')->assertSee('On hold 5 h')->assertDontSee('bg-red-600 text-white">On hold', false);
@@ -806,7 +821,7 @@ class PackagingTest extends TestCase
 
         // More items: the cash to collect goes up after the courier was booked.
         app(OrderEditor::class)->request($order->fresh(), ['items' => [['variant_id' => $this->dates->id, 'qty' => 3]]], $reason, $this->desk, $order->fresh()->lock_version);
-        $this->assertNotNull(app(\App\Services\Orders\OrderService::class)->pendingCodUpdate($order->fresh()));
+        $this->assertNotNull(app(OrderService::class)->pendingCodUpdate($order->fresh()));
         $this->assertDatabaseHas('app_notifications', ['title' => 'Update the COD of '.$order->order_no.' at the courier']);
         $this->packIt($order->fresh(), $this->label($order->fresh())); // repacked with the new label
 
@@ -822,7 +837,7 @@ class PackagingTest extends TestCase
         $this->assertCount(1, $stops);
         $this->assertSame($this->packer->id, (int) $stops[0]->user_id);
         $this->assertStringStartsWith('Stopped at handover: COD changed to ৳1,800', $stops[0]->body);
-        $this->assertStringContainsString('Handover of '.now()->format('d M').', rider Rafiq', $stops[0]->body);
+        $this->assertStringContainsString('Handover of '.SalesReport::shopDay()->format('d M').', rider Rafiq', $stops[0]->body);
         $this->assertStringContainsString('Packed by '.$this->packer->name.' at ', $stops[0]->body);
         $this->assertStringEndsWith('Scanned 2 times', $stops[0]->body);
         $this->assertSame(1, DB::table('app_notifications')->where('title', $order->order_no.' stopped at handover')->distinct()->count('title'));
@@ -831,12 +846,12 @@ class PackagingTest extends TestCase
 
         // The packer cannot confirm it (no button, and the server refuses).
         $this->actingAs($this->packer)->post("/orders/{$order->id}/cod-updated")->assertForbidden();
-        $this->assertNotNull(app(\App\Services\Orders\OrderService::class)->pendingCodUpdate($order->fresh()));
+        $this->assertNotNull(app(OrderService::class)->pendingCodUpdate($order->fresh()));
 
         // Someone changed it in the courier panel and says so: the parcel can go.
         $this->actingAs($this->desk)->get("/orders/{$order->id}")->assertSee('Update the COD at');
         $this->post("/orders/{$order->id}/cod-updated")->assertSessionHas('success');
-        $this->assertNull(app(\App\Services\Orders\OrderService::class)->pendingCodUpdate($order->fresh()));
+        $this->assertNull(app(OrderService::class)->pendingCodUpdate($order->fresh()));
         $this->assertDatabaseHas('order_notes', ['order_id' => $order->id, 'note_type' => 'courier', 'user_id' => $this->desk->id]);
         $this->actingAs($this->packer)->postJson("/handover/{$session}/scan", ['code' => $this->label($order->fresh())])->assertJson(['ok' => true]);
     }
@@ -1030,7 +1045,7 @@ class PackagingTest extends TestCase
         $order = $this->booked('01712345678', [['variant_id' => $this->dates->id, 'qty' => 1]]);
         app(OrderStateMachine::class)->transition($order, 'cancelled', $this->desk, 'user',
             DB::table('status_reasons')->where('reason_type', 'cancel')->where('system_key', 'customer_cancelled')->value('id'));
-        $service = app(\App\Services\Orders\OrderService::class);
+        $service = app(OrderService::class);
 
         // The label no longer scans, people are told, and the order says what to do.
         $this->assertNull(DB::table('shipment_labels')->where('order_id', $order->id)->whereNull('voided_at')->value('id'));
@@ -1095,7 +1110,7 @@ class PackagingTest extends TestCase
         // The person who puts stock back (Ridoy) gets the full list with Back in stock.
         $stock = User::factory()->create(['name' => 'Stock keeper']);
         $stock->roles()->attach($this->role(['products.availability', 'packaging.view'], [], 'Stock keeper')->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
         $this->actingAs($stock)->get('/dashboard')->assertOk()->assertSee($this->dates->product->name)->assertSee('Back in stock');
 
         $this->actingAs($this->desk)->post('/products/availability', ['ids' => [$this->dates->id], 'status' => 'in_stock'])->assertSessionHas('success');
@@ -1169,8 +1184,8 @@ class PackagingTest extends TestCase
         $this->actingAs($this->packer)->get('/products/stock')->assertOk()->assertSeeInOrder(['Out of stock', 'In stock'])
             ->assertSee($this->dates->product->name)->assertDontSee('Not counted')->assertDontSee('History');
         // The selling price shows on both tabs.
-        $list = \App\Models\PriceList::firstOrCreate(['system_key' => \App\Models\PriceList::ONLINE], ['name' => 'Online']);
-        \App\Models\VariantPrice::updateOrCreate(['variant_id' => $this->dates->id, 'price_list_id' => $list->id], ['regular_price' => 1234]);
+        $list = PriceList::firstOrCreate(['system_key' => PriceList::ONLINE], ['name' => 'Online']);
+        VariantPrice::updateOrCreate(['variant_id' => $this->dates->id, 'price_list_id' => $list->id], ['regular_price' => 1234]);
         $this->get('/products/stock')->assertOk()->assertSee('৳1,234');
         $this->dates->forceFill(['availability_status' => 'in_stock'])->save();
         $this->get('/products/stock?show=in')->assertOk()->assertSee('৳1,234');
@@ -1200,7 +1215,7 @@ class PackagingTest extends TestCase
         // The label is printed (the sticker is with the packer) but nothing was pressed yet: taken back as booked by mistake.
         $a = $this->booked('01811111111', [['variant_id' => $this->dates->id, 'qty' => 1]]);
         DB::table('shipment_labels')->where('order_id', $a->id)->update(['printed_at' => now(), 'printed_by' => $this->packer->id]);
-        app(\App\Services\Orders\DeskService::class)->takeBack($a->fresh(), $this->desk, 'T5 TEST');
+        app(DeskService::class)->takeBack($a->fresh(), $this->desk, 'T5 TEST');
         $this->assertNotNull($a->fresh()->unpack_needed_at);
         $this->assertSame($this->packer->id, $a->fresh()->unpack_packer_id);
         $this->actingAs($this->packer)->get('/packaging?show=unpack')->assertOk()->assertSee($a->order_no)->assertSee('Put back done');
@@ -1239,7 +1254,7 @@ class PackagingTest extends TestCase
         $box = $this->dates->replicate()->fill(['sku' => 'DATE-BOX', 'name' => '6 pcs Full Box', 'unit' => 'box', 'is_default' => false, 'sort_order' => 1]);
         $box->save();
         DB::table('variant_prices')->insert(['variant_id' => $box->id, 'price_list_id' => DB::table('price_lists')->where('system_key', 'online')->value('id'), 'regular_price' => 3000, 'updated_at' => now()]);
-        app(\App\Services\Catalog\ProductService::class)->saveVariant($box->product, $box, ['sku' => 'DATE-BOX', 'name' => '6 pcs Full Box', 'unit' => 'box', 'stock_of_id' => $this->dates->id, 'stock_units' => 6, 'sort_order' => 1], null, 'manual');
+        app(ProductService::class)->saveVariant($box->product, $box, ['sku' => 'DATE-BOX', 'name' => '6 pcs Full Box', 'unit' => 'box', 'stock_of_id' => $this->dates->id, 'stock_units' => 6, 'sort_order' => 1], null, 'manual');
         $this->assertSame($this->dates->id, $box->fresh()->stock_of_variant_id);
         $this->actingAs($this->desk)->postJson('/products/stock/'.$this->dates->id, ['qty' => 10])->assertOk();
         $this->postJson('/products/stock/'.$box->id, ['qty' => 5])->assertStatus(422); // counted on the pieces, not here
@@ -1256,7 +1271,7 @@ class PackagingTest extends TestCase
 
         // The box put back: 10 pieces again, the box is back In stock.
         DB::table('orders')->where('id', $a->id)->update(['unpack_needed_at' => now(), 'status_id' => OrderStatus::idFor('cancelled')]);
-        app(\App\Services\Orders\DeskService::class)->markUnpacked($a->fresh(), $this->packer);
+        app(DeskService::class)->markUnpacked($a->fresh(), $this->packer);
         $this->assertSame(10.0, $this->dates->fresh()->stock_qty);
         $this->assertSame('in_stock', $box->fresh()->availability_status);
     }
@@ -1289,12 +1304,12 @@ class PackagingTest extends TestCase
         $this->actingAs($this->packer)->get('/packaging')->assertOk()->assertSee('Undo pack');
         $this->get('/packaging?show=unpack')->assertOk()->assertSee('Open these boxes and put the items back')->assertSee($b->order_no)->assertSee('Put back done');
         $this->get('/packaging/undo-pack-history')->assertOk()->assertDontSee($b->order_no);
-        app(\App\Services\Orders\DeskService::class)->markUnpacked($b->fresh(), $this->packer);
+        app(DeskService::class)->markUnpacked($b->fresh(), $this->packer);
         $this->assertSame(1.0, $this->dates->fresh()->stock_qty);
         $this->get('/packaging')->assertOk()->assertDontSee('Undo pack<', false);
         $this->get('/packaging/undo-pack-history')->assertOk()->assertSee($b->order_no)->assertSee('Put back by '.$this->packer->name);
         $this->assertSame('in_stock', $this->dates->fresh()->availability_status);
-        app(\App\Services\Orders\DeskService::class)->markUnpacked($b->fresh(), $this->packer); // twice changes nothing
+        app(DeskService::class)->markUnpacked($b->fresh(), $this->packer); // twice changes nothing
         $this->assertSame(1.0, $this->dates->fresh()->stock_qty);
 
         // Every change is listed with why and which order.
@@ -1319,7 +1334,7 @@ class PackagingTest extends TestCase
     private function returned(Order $o, string $when = 'now'): void
     {
         DB::table('orders')->where('id', $o->id)->update(['status_id' => OrderStatus::idFor('returned')]);
-        DB::table('order_events')->insert(['order_id' => $o->id, 'to_status_id' => OrderStatus::idFor('returned'), 'source' => 'webhook', 'created_at' => \Illuminate\Support\Carbon::parse($when)]);
+        DB::table('order_events')->insert(['order_id' => $o->id, 'to_status_id' => OrderStatus::idFor('returned'), 'source' => 'webhook', 'created_at' => Carbon::parse($when)]);
     }
 
     public function test_returns_are_found_by_the_courier_cn_and_many_whole_parcels_are_received_at_once(): void
@@ -1578,14 +1593,14 @@ class PackagingTest extends TestCase
 
         // Even if an old entry were left, Unpacked on a parcel that is on its way puts nothing back.
         DB::table('orders')->where('id', $a->id)->update(['unpack_needed_at' => now()]);
-        app(\App\Services\Orders\DeskService::class)->markUnpacked($a->fresh(), $this->packer);
+        app(DeskService::class)->markUnpacked($a->fresh(), $this->packer);
         $this->assertSame(3.0, $this->dates->fresh()->stock_qty);
         $this->assertNull($a->fresh()->unpack_needed_at);
     }
 
     public function test_a_label_typed_by_hand_is_marked_and_earns_no_packing_point(): void
     {
-        (new \Database\Seeders\PointsSeeder)->run();
+        (new PointsSeeder)->run();
         $a = $this->booked('01866666666', [['variant_id' => $this->dates->id, 'qty' => 1]]);
         $b = $this->booked('01877777777', [['variant_id' => $this->dates->id, 'qty' => 1]]);
         $this->actingAs($this->packer);
@@ -1637,7 +1652,8 @@ class PackagingTest extends TestCase
         $order->forceFill(['hold_note' => 'Back on Sunday'])->save();
 
         $this->assertDatabaseHas('app_notifications', ['user_id' => $this->packer->id, 'title' => $order->order_no.' on hold: set the parcel aside, do not send']);
-        $this->actingAs($this->desk)->get('/packaging')->assertSee('On hold'); $this->actingAs($this->packer);
+        $this->actingAs($this->desk)->get('/packaging')->assertSee('On hold');
+        $this->actingAs($this->packer);
         $this->get('/packaging?show=hold')->assertOk()->assertSee($order->order_no)->assertSee($this->label($order))->assertSee('Customer asked to wait')
             ->assertSee('Back on Sunday')->assertSee('Do not send it');
         $this->get('/packaging')->assertDontSee('Set the parcel aside');

@@ -1,11 +1,12 @@
-{{-- The daily sales sheet (SalesReportController::dailySheet): the day's booked orders and the orders on hold, for
-     paper or PDF the same way as every list. No business name on it. Opened to read first; Print / PDF to save. --}}
+{{-- The daily sales sheet (SalesReportController::dailySheet): the parcels given to the rider on the day (the shop
+     day runs to 6 the next morning), what is still in the shop, and the orders on hold for stock, for paper or PDF
+     the same way as every list. No business name on it. Opened to read first; Print / PDF to save. --}}
 @php
     $tk = fn ($n) => '৳'.number_format((float) $n, round((float) $n, 2) == floor((float) $n) ? 0 : 2);
     $colors = \App\Models\Order::CHANNEL_COLORS;
     $source = fn (?string $c) => '<span class="src" style="background:'.e($colors[$c] ?? '#9ca3af').'">'.e(\App\Models\Order::channelLabel($c)).'</span>';
     $go = fn (\Illuminate\Support\Carbon $d) => route('sales-report.daily-sheet', array_filter(['day' => $d->toDateString(), 'person' => request('person')]));
-    $isToday = $day->isToday();
+    $on = fn ($at) => \Illuminate\Support\Carbon::parse($at)->format('d M');
 @endphp
 <x-print-page :title="__('Daily sales sheet :d', ['d' => $day->format('d M Y')])" :autoprint="false" :back="route('sales-report.index', ['from' => $day->toDateString(), 'to' => $day->toDateString()])">
     <x-slot:actions>
@@ -21,6 +22,8 @@
         .tile .k { font-size: 9.5px; text-transform: uppercase; letter-spacing: .03em; color: #6b7280; }
         .tile .v { font-size: 15px; font-weight: 700; margin-top: 2px; white-space: nowrap; }
         .tile.main { background: #eaf3de; border-color: #b7d7a8; }
+        .shop { margin: 0 0 8px; padding: 6px 10px; border: 1px dashed #9ca3af; border-radius: 8px; font-size: 11.5px; color: #374151; }
+        .shop b { color: #111827; }
         .sources { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; font-size: 11px; color: #374151; }
         .src { display: inline-block; padding: 1px 7px; border-radius: 999px; color: #fff; font-weight: 600; font-size: 10px; white-space: nowrap; }
         .list td.c, .list th.c { text-align: center; }
@@ -40,7 +43,7 @@
 
     <div class="head">
         <h1>{{ __('Daily sales sheet') }}{{ $person ? ' · '.$person : '' }}</h1>
-        <span class="when">{{ $day->format('l, d F Y') }} · {{ __('orders booked with the courier this day') }}</span>
+        <span class="when">{{ $day->format('l, d F Y') }} · {{ __('parcels given to the rider this day') }}</span>
     </div>
 
     <div class="tiles">
@@ -51,6 +54,9 @@
         <div class="tile"><div class="k">{{ __('Paid in advance') }}</div><div class="v">{{ $tk($totals['advance']) }}</div></div>
         <div class="tile"><div class="k">{{ __('Cash to collect') }}</div><div class="v">{{ $tk($totals['cod']) }}</div></div>
     </div>
+    @if ($inShop['packed']->n || $inShop['toPack']->n)
+        <p class="shop">{{ __('Still in the shop now') }}: {{ __('packed, waiting for the rider') }} <b>{{ number_format($inShop['packed']->n) }}</b> ({{ $tk($inShop['packed']->money) }}) · {{ __('confirmed, waiting to be packed') }} <b>{{ number_format($inShop['toPack']->n) }}</b> ({{ $tk($inShop['toPack']->money) }})</p>
+    @endif
     @if ($bySource->isNotEmpty())
         <div class="sources">
             @foreach ($bySource as $channel => $s)
@@ -60,11 +66,11 @@
     @endif
 
     @if ($rows->isEmpty())
-        <p class="empty">{{ __('No order was booked with the courier on this day.') }}</p>
+        <p class="empty">{{ __('No parcel was given to the rider on this day.') }}</p>
     @else
         <table class="list">
             <thead><tr>
-                <th class="c">#</th><th>{{ __('Order') }}</th><th class="c">{{ __('Source') }}</th><th>{{ __('Customer') }}</th><th>CN</th>
+                <th class="c">#</th><th>{{ __('Order') }}</th><th>{{ __('Order date') }}</th><th class="c">{{ __('Source') }}</th><th>{{ __('Customer') }}</th><th>CN</th>
                 <th class="n">{{ __('Amount') }}</th><th class="n">{{ __('Delivery') }}</th><th class="n">{{ __('After delivery') }}</th><th>{{ __('Note') }}</th>@unless ($person)<th>{{ __('Moderator') }}</th>@endunless
             </tr></thead>
             <tbody>
@@ -72,6 +78,7 @@
                     <tr @class(['paid' => ! $o->cancelled && (float) $o->advance_verified > 0, 'off' => $o->cancelled])>
                         <td class="c">{{ $i + 1 }}</td>
                         <td class="mono">{{ $o->order_no }}</td>
+                        <td style="white-space:nowrap">{{ $on($o->placed_at) }}</td>
                         <td class="c">{!! $source($o->channel) !!}</td>
                         <td>{{ $o->ship_name }}</td>
                         <td class="mono">{{ $o->consignment_id ?: '-' }}</td>
@@ -84,7 +91,7 @@
                 @endforeach
             </tbody>
             <tfoot><tr>
-                <td colspan="5">{{ __('Total, :n orders', ['n' => number_format($totals['orders'])]) }}{{ $rows->where('cancelled', true)->count() ? ' ('.__('cancelled ones not counted').')' : '' }}</td>
+                <td colspan="6">{{ __('Total, :n orders', ['n' => number_format($totals['orders'])]) }}{{ $rows->where('cancelled', true)->count() ? ' ('.__('struck-out ones not counted').')' : '' }}</td>
                 <td class="n">{{ number_format($totals['amount'], 2) }}</td>
                 <td class="n">{{ number_format($totals['delivery'], 2) }}</td>
                 <td class="n">{{ number_format($totals['after'], 2) }}</td>
@@ -93,13 +100,13 @@
         </table>
     @endif
 
-    <h2>{{ __('On hold now') }} · {{ number_format($hold->count()) }}</h2>
+    <h2>{{ __('On hold for stock now') }} · {{ number_format($hold->count()) }}</h2>
     @if ($hold->isEmpty())
-        <p class="empty">{{ __('No order is on hold.') }}</p>
+        <p class="empty">{{ __('No order is on hold for stock.') }}</p>
     @else
         <table class="list hold">
             <thead><tr>
-                <th class="c">#</th><th>{{ __('Order') }}</th><th class="c">{{ __('Source') }}</th><th>{{ __('Customer') }}</th><th>CN</th>
+                <th class="c">#</th><th>{{ __('Order') }}</th><th>{{ __('Order date') }}</th><th class="c">{{ __('Source') }}</th><th>{{ __('Customer') }}</th><th>CN</th>
                 <th class="n">{{ __('Amount') }}</th><th class="n">{{ __('Delivery') }}</th><th>{{ __('Why on hold') }}</th>@unless ($person)<th>{{ __('Moderator') }}</th>@endunless
             </tr></thead>
             <tbody>
@@ -107,6 +114,7 @@
                     <tr>
                         <td class="c">{{ $i + 1 }}</td>
                         <td class="mono">{{ $o->order_no }}</td>
+                        <td style="white-space:nowrap">{{ $on($o->placed_at) }}</td>
                         <td class="c">{!! $source($o->channel) !!}</td>
                         <td>{{ $o->ship_name }}</td>
                         <td class="mono">{{ $o->consignment_id ?: '-' }}</td>

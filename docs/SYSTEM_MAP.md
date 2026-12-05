@@ -239,6 +239,14 @@ All items opens there too. Print / PDF and Excel give the step's items. Tab **My
 and last 30 days per channel and in total, plus stock now (`SalesReport::watch`, two grouped queries). How much
 an item holds is `product_variants.size_qty / size_unit` (grams or ml), read from the names (`Units::sizeFromName`).
 
+**Daily sales sheet** (`SalesReportController::dailySheet`, the Daily sheet button on the Sales report): the parcels
+that left the shop on the day = given to the rider (`SalesReport::stage('handed_over')`, the same rows as the
+dashboard's Handed over card), each with its Order date; cancelled or held since: struck out, not counted. **Shop
+day:** the handover's day runs to 6 the next morning (`SalesReport::HANDOVER_DAY_ENDS`, `shopDay()`), so a rider who
+comes after midnight still closes the day before; the Handover screen (open handover, `pickup_date`) uses the same
+day. Below: Still in the shop now (packed and waiting for the rider, confirmed and waiting to be packed), and the
+orders on hold for stock or a pre-order only (`STOCK_HOLDS`); advance, fake and customer holds are not on it.
+
 **Pause packaging** (`Packaging/PackagingPause`, `packaging_pauses`): a manager stops new orders reaching the packers'
 list; calls, confirming and booking go on. Orders booked while paused stay Ready for packaging but are hidden from the
 packers' list and To pack count (the packers are not told). Resume sets their packaging_sent_at to now.

@@ -4,11 +4,15 @@ namespace App\Http\Controllers;
 
 use App\Models\Order;
 use App\Models\OrderStatus;
+use App\Models\User;
 use App\Services\Packaging\ScanService;
+use App\Services\Reports\SalesReport;
 use App\Support\Phone;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
@@ -23,13 +27,13 @@ class HandoverController extends Controller
      * Everyone uses the same Handover page since 2026-11-29 (owner); a manager also hands over by hand and gets
      * Print / Excel and the totals on the earlier handovers, in English.
      */
-    private function simple(\App\Models\User $u): bool
+    private function simple(User $u): bool
     {
         return ! $u->isOwner() && ! $u->can('packaging.manage') && ! $u->can('orders.edit') && $u->can('packaging.view');
     }
 
     /** Known riders, most recently used first. A new name typed is saved by start(). */
-    private function riders(): \Illuminate\Support\Collection
+    private function riders(): Collection
     {
         return DB::table('riders')->orderByDesc('last_used_at')->orderBy('name')->limit(100)->get(['name', 'phone'])
             ->map(fn ($r) => ['name' => $r->name, 'phone' => (string) $r->phone])->values();
@@ -60,7 +64,8 @@ class HandoverController extends Controller
         // Today's open handover: straight back into it. One from an earlier day: it is finished first (owner 2026-11-29),
         // then a new one starts. None: the Ready list and the Scan button (which asks the rider first).
         $open = DB::table('handover_sessions')->whereNull('closed_at')->orderByDesc('id')->first(['id', 'rider_name', 'started_at']);
-        if ($open && \Illuminate\Support\Carbon::parse($open->started_at)->isToday()) {
+        // "Today" is the shop day (to 6 the next morning): a handover begun at 11:50 PM is still today's at 00:10.
+        if ($open && SalesReport::shopDay(Carbon::parse($open->started_at))->equalTo(SalesReport::shopDay())) {
             return redirect()->route('handover.show', $open->id);
         }
         $stale = $open;
@@ -85,7 +90,7 @@ class HandoverController extends Controller
         }
         $this->remember($data['rider_name'], $data['rider_phone'] ?? null);
         $id = DB::table('handover_sessions')->insertGetId([
-            'courier' => 'steadfast', 'pickup_date' => today(), 'rider_name' => $data['rider_name'] ?? null,
+            'courier' => 'steadfast', 'pickup_date' => SalesReport::shopDay(), 'rider_name' => $data['rider_name'] ?? null,
             'rider_phone' => Phone::normalize($data['rider_phone'] ?? null), 'started_by' => $request->user()->id, 'started_at' => now(),
         ]);
 
@@ -230,7 +235,7 @@ class HandoverController extends Controller
         return view('handover.manifest', ['session' => $s] + $this->manifestData($session));
     }
 
-    /** @return array{handed: \Illuminate\Support\Collection, missing: \Illuminate\Support\Collection, bad: \Illuminate\Support\Collection} */
+    /** @return array{handed: Collection, missing: Collection, bad: Collection} */
     private function manifestData(int $session): array
     {
         $handed = DB::table('scan_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')

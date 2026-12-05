@@ -3,10 +3,17 @@
 namespace App\Http\Controllers;
 
 use App\Models\Order;
+use App\Models\OrderStatus;
 use App\Services\Reports\SalesReport;
+use App\Support\ProductSearch;
+use App\Support\Xlsx;
 use Carbon\CarbonPeriod;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
@@ -18,6 +25,9 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
  */
 class SalesReportController extends Controller
 {
+    /** The holds that belong on the Daily sales sheet: waiting for stock or a pre-order, at the desk or at packing. */
+    private const STOCK_HOLDS = ['awaiting_stock', 'stock_out', 'item_not_found', 'item_damaged', 'in_godown'];
+
     public function __construct(private SalesReport $sales) {}
 
     public function index(Request $request): View
@@ -61,38 +71,38 @@ class SalesReportController extends Controller
     }
 
     /** My list: products and categories to pick from (?q=), as the search box wants them. */
-    public function watchOptions(Request $request): \Illuminate\Http\JsonResponse
+    public function watchOptions(Request $request): JsonResponse
     {
         $q = trim((string) $request->query('q'));
         $like = '%'.$q.'%';
-        $cats = \Illuminate\Support\Facades\DB::table('categories')->when($q !== '', fn ($w) => $w->where('name', 'like', $like))->orderBy('name')->limit(6)->get(['id', 'name']);
-        $products = \Illuminate\Support\Facades\DB::table('products as p')->whereNull('p.deleted_at')->where('p.status', '!=', 'archived')
-            ->when($q !== '', fn ($w) => $w->whereIn('p.id', \App\Support\ProductSearch::apply(\Illuminate\Support\Facades\DB::table('product_variants')->select('product_id'), $q)))
+        $cats = DB::table('categories')->when($q !== '', fn ($w) => $w->where('name', 'like', $like))->orderBy('name')->limit(6)->get(['id', 'name']);
+        $products = DB::table('products as p')->whereNull('p.deleted_at')->where('p.status', '!=', 'archived')
+            ->when($q !== '', fn ($w) => $w->whereIn('p.id', ProductSearch::apply(DB::table('product_variants')->select('product_id'), $q)))
             ->orderBy('p.name')->limit(14)->get(['p.id', 'p.name']);
 
         return response()->json($cats->map(fn ($c) => ['value' => 'category:'.$c->id, 'label' => $c->name, 'sub' => __('Category')])
             ->concat($products->map(fn ($p) => ['value' => 'product:'.$p->id, 'label' => $p->name, 'sub' => __('Product')]))->values());
     }
 
-    public function watchAdd(Request $request): \Illuminate\Http\RedirectResponse
+    public function watchAdd(Request $request): RedirectResponse
     {
         $data = $request->validate(['item' => ['required', 'regex:/^(product|category):\d+$/']]);
         [$kind, $id] = explode(':', $data['item']);
-        abort_unless(\Illuminate\Support\Facades\DB::table($kind === 'product' ? 'products' : 'categories')->where('id', $id)->exists(), 404);
-        \Illuminate\Support\Facades\DB::table('sales_watch_items')->insertOrIgnore(['user_id' => $request->user()->id, 'kind' => $kind, 'ref_id' => (int) $id, 'created_at' => now()]);
+        abort_unless(DB::table($kind === 'product' ? 'products' : 'categories')->where('id', $id)->exists(), 404);
+        DB::table('sales_watch_items')->insertOrIgnore(['user_id' => $request->user()->id, 'kind' => $kind, 'ref_id' => (int) $id, 'created_at' => now()]);
 
         return back()->with('success', __('Added to My list.'));
     }
 
-    public function watchRemove(Request $request, int $item): \Illuminate\Http\RedirectResponse
+    public function watchRemove(Request $request, int $item): RedirectResponse
     {
-        \Illuminate\Support\Facades\DB::table('sales_watch_items')->where('id', $item)->where('user_id', $request->user()->id)->delete(); // only your own list
+        DB::table('sales_watch_items')->where('id', $item)->where('user_id', $request->user()->id)->delete(); // only your own list
 
         return back()->with('success', __('Removed from My list.'));
     }
 
     /** A popup's orders: one day (or month), one item or one channel at the chosen step. */
-    public function orders(Request $request): \Illuminate\Http\Response
+    public function orders(Request $request): Response
     {
         [$from, $to, $stage] = $this->filters($request);
         $only = array_filter([
@@ -127,15 +137,15 @@ class SalesReportController extends Controller
             $p->grams > 0 ? round($p->grams / 1000, 3) : null, $p->ml > 0 ? round($p->ml / 1000, 3) : null, (float) $p->money,
         ]);
         // Three sheets (owner 2026-11-30): the orders one by one, the team per channel, and the items.
-        $statuses = \App\Models\OrderStatus::map();
+        $statuses = OrderStatus::map();
         $orders = $this->sales->orderRows($stage, $from, $to)->map(fn ($o) => [
-            Carbon::parse($o->at)->format('d M Y, g:i A'), $o->order_no, $o->consignment_id ?: '-', $o->ship_name, \App\Models\Order::channelLabel($o->channel), $o->person ?? '-',
+            Carbon::parse($o->at)->format('d M Y, g:i A'), $o->order_no, $o->consignment_id ?: '-', $o->ship_name, Order::channelLabel($o->channel), $o->person ?? '-',
             (float) $o->grand_total, (float) $o->cod_amount, __($statuses[$o->status_id]['name'] ?? '-'),
         ]);
         $team = $this->sales->team($stage, $from, $to);
         $teamHead = [__('Person')];
         foreach ($team['channels'] as $c) {
-            array_push($teamHead, \App\Models\Order::channelLabel($c).' '.__('orders'), \App\Models\Order::channelLabel($c).' '.__('amount'));
+            array_push($teamHead, Order::channelLabel($c).' '.__('orders'), Order::channelLabel($c).' '.__('amount'));
         }
         array_push($teamHead, __('Total orders'), __('Total amount'));
         $teamRow = function (string $name, array $r) use ($team) {
@@ -147,7 +157,7 @@ class SalesReportController extends Controller
             return [...$row, $r['orders'], $r['money']];
         };
         $teamRows = [...array_map(fn ($r) => $teamRow($r['name'], $r), $team['rows']), $teamRow(__('Total'), $team['total'])];
-        $file = \App\Support\Xlsx::writeSheets([
+        $file = Xlsx::writeSheets([
             [__('Orders'), [__('When'), __('Order'), 'CN', __('Customer'), __('Source'), __('Person'), __('Amount'), 'COD', __('Status now')], $orders, [22, 12, 14, 28, 18, 18, 12, 12, 18]],
             [__('Team'), $teamHead, $teamRows, [22, ...array_fill(0, count($teamHead) - 1, 16)]],
             [__('Items'), [__('Item'), 'SKU', __('Qty'), __('Kg'), __('Litre'), __('Amount')], $rows, [48, 16, 8, 10, 10, 12]],
@@ -164,26 +174,33 @@ class SalesReportController extends Controller
      * it, a note for money paid in advance, the totals; then the orders on hold now. For one person or everyone.
      * A page to print or save as PDF, the same way as every list here. No business name on it (owner's rule).
      */
+    /**
+     * The daily sales sheet (owner 2026-12-06): the parcels that left the shop on the day, which is what was given to
+     * the rider at the handover, whenever the shop closed (the shop day runs to 6 the next morning, as the dashboard's
+     * Handed over card counts it). Each row says the day the order was placed. Below: what is still in the shop now,
+     * and the orders on hold for stock or a pre-order (no other hold belongs on a sales sheet).
+     */
     public function dailySheet(Request $request): View
     {
-        $day = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $request->query('day')) ? Carbon::parse($request->query('day'))->startOfDay() : today();
+        $db = DB::class;
+        $day = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $request->query('day')) ? Carbon::parse($request->query('day'))->startOfDay() : SalesReport::shopDay();
         $person = (int) $request->query('person') ?: null;
-        $cancelled = \App\Models\OrderStatus::idsFor(['cancelled']);
+        $off = [OrderStatus::idFor('cancelled') => __('Cancelled after it left'), OrderStatus::idFor('hold') => __('On hold now')];
         $who = 'COALESCE(o.confirmed_by, o.moderator_id)';
-        $rows = \Illuminate\Support\Facades\DB::table('orders as o')->join('shipments as s', 's.id', '=', 'o.active_shipment_id')
-            ->leftJoin('users as u', 'u.id', '=', \Illuminate\Support\Facades\DB::raw($who))
-            ->whereBetween('s.booked_at', [$day->copy()->startOfDay(), $day->copy()->endOfDay()])
+        $rows = $db::table('orders as o')->joinSub($this->sales->stage('handed_over', $day->toDateString(), $day->toDateString(), true), 'h', 'h.order_id', '=', 'o.id')
+            ->leftJoin('shipments as s', 's.id', '=', 'o.active_shipment_id')->leftJoin('users as u', 'u.id', '=', $db::raw($who))
             ->when($person, fn ($q) => $q->whereRaw($who.' = ?', [$person]))
-            ->orderBy('s.booked_at')->orderBy('o.id')
-            ->get(['o.id', 'o.order_no', 'o.channel', 'o.ship_name', 's.consignment_id', 'o.grand_total', 'o.delivery_charge', 'o.advance_verified', 'o.status_id', 'u.name as person'])
-            ->map(function ($o) use ($cancelled) {
+            ->orderBy('h.at')->orderBy('o.id')
+            ->get(['o.id', 'o.order_no', 'o.created_at as placed_at', 'o.channel', 'o.ship_name', 's.consignment_id', 'o.grand_total', 'o.delivery_charge', 'o.advance_verified', 'o.status_id', 'u.name as person'])
+            ->map(function ($o) use ($off) {
                 $total = (float) $o->grand_total;
                 $advance = (float) $o->advance_verified;
-                $o->cancelled = in_array((int) $o->status_id, $cancelled, true);
+                // Left the shop, then cancelled or put on hold: shown, not counted (as the dashboard counts it).
+                $o->cancelled = isset($off[(int) $o->status_id]);
                 $o->after = $total - (float) $o->delivery_charge;
                 // What was paid before delivery, in plain words.
                 $o->note = match (true) {
-                    $o->cancelled => __('Cancelled after booking'),
+                    $o->cancelled => $off[(int) $o->status_id],
                     $advance <= 0 => '',
                     $advance >= $total - 0.5 => __('Full amount paid in advance'),
                     abs($advance - (float) $o->delivery_charge) < 1 => __('Delivery charge paid in advance'),
@@ -193,18 +210,25 @@ class SalesReportController extends Controller
                 return $o;
             });
         $counted = $rows->where('cancelled', false);
-        $hold = \Illuminate\Support\Facades\DB::table('orders as o')->leftJoin('shipments as s', 's.id', '=', 'o.active_shipment_id')
-            ->leftJoin('status_reasons as r', 'r.id', '=', 'o.hold_reason_id')->leftJoin('users as u', 'u.id', '=', 'o.moderator_id')
-            ->where('o.status_id', \App\Models\OrderStatus::idFor('hold'))->when($person, fn ($q) => $q->where('o.moderator_id', $person))
-            ->orderBy('o.id')->get(['o.order_no', 'o.channel', 'o.ship_name', 's.consignment_id', 'o.grand_total', 'o.delivery_charge', 'r.label_en as reason', 'o.hold_note', 'u.name as person']);
+
+        // Still in the shop now: packed and waiting for the rider, confirmed and waiting to be packed.
+        $inShop = fn (array $keys) => $db::table('orders as o')->whereIn('o.status_id', OrderStatus::idsFor($keys) ?: [0])
+            ->when($person, fn ($q) => $q->whereRaw($who.' = ?', [$person]))->selectRaw('COUNT(*) as n, COALESCE(SUM(o.grand_total), 0) as money')->first();
+
+        $hold = $db::table('orders as o')->leftJoin('shipments as s', 's.id', '=', 'o.active_shipment_id')
+            ->join('status_reasons as r', 'r.id', '=', 'o.hold_reason_id')->leftJoin('users as u', 'u.id', '=', 'o.moderator_id')
+            ->where('o.status_id', OrderStatus::idFor('hold'))->whereIn('r.system_key', self::STOCK_HOLDS)
+            ->when($person, fn ($q) => $q->where('o.moderator_id', $person))
+            ->orderBy('o.id')->get(['o.order_no', 'o.created_at as placed_at', 'o.channel', 'o.ship_name', 's.consignment_id', 'o.grand_total', 'o.delivery_charge', 'r.label_en as reason', 'o.hold_note', 'u.name as person']);
 
         return view('reports.daily-sheet', [
-            'day' => $day, 'rows' => $rows, 'hold' => $hold,
-            'person' => $person ? \Illuminate\Support\Facades\DB::table('users')->where('id', $person)->value('name') : null,
+            'day' => $day, 'rows' => $rows, 'hold' => $hold, 'isToday' => $day->equalTo(SalesReport::shopDay()),
+            'person' => $person ? $db::table('users')->where('id', $person)->value('name') : null,
             'totals' => ['orders' => $counted->count(), 'amount' => $counted->sum('grand_total'), 'delivery' => $counted->sum('delivery_charge'), 'after' => $counted->sum('after'),
                 'advance' => $counted->sum('advance_verified'), 'cod' => $counted->sum('grand_total') - $counted->sum('advance_verified')],
+            'inShop' => ['packed' => $inShop(['packed', 'ready_for_pickup']), 'toPack' => $inShop(['confirmed', 'ready_for_packaging'])],
             'bySource' => $counted->groupBy('channel')->map(fn ($g) => ['n' => $g->count(), 'amount' => $g->sum('grand_total')])->sortByDesc('n'),
-            'people' => \Illuminate\Support\Facades\DB::table('users')->where('is_active', true)->orderBy('name')->pluck('name', 'id'),
+            'people' => $db::table('users')->where('is_active', true)->orderBy('name')->pluck('name', 'id'),
         ]);
     }
 

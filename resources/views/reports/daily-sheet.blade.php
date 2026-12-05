@@ -1,7 +1,6 @@
-{{-- The daily sales sheet (SalesReportController::dailySheet): every parcel packed on the day with where it is
-     (given to the rider, or still in the shop), the parcels given that day but packed on another, and the orders on
-     hold for stock; the shop day runs to 6 the next morning. For paper or PDF the same way as every list. No
-     business name on it. Opened to read first; Print / PDF to save. --}}
+{{-- The daily sales sheet (SalesReportController::dailySheet): every parcel packed on the day (the shop day runs to
+     6 the next morning) with its order date, what waits to be packed, and the orders on hold for stock, for paper or
+     PDF the same way as every list. No business name on it. Opened to read first; Print / PDF to save. --}}
 @php
     $tk = fn ($n) => '৳'.number_format((float) $n, round((float) $n, 2) == floor((float) $n) ? 0 : 2);
     $colors = \App\Models\Order::CHANNEL_COLORS;
@@ -34,11 +33,6 @@
         .list tr.off td.note { text-decoration: none; }
         .list tfoot td { font-weight: 700; background: #f3f4f6; border-top: 2px solid #9ca3af; }
         .list td.note { font-size: 10px; color: #166534; font-weight: 600; }
-        .list td.rider { white-space: nowrap; font-weight: 600; color: #166534; }
-        .list td.rider.stay { color: #b45309; }
-        .list tr.off td.rider { color: #9ca3af; }
-        h2.plain { background: #e5e7eb; color: #374151; }
-        .list tr.off td.note { color: #b91c1c; }
         h2 { font-size: 13px; margin: 14px 0 6px; padding: 5px 8px; border-radius: 6px; background: #fef3c7; color: #92400e; }
         .empty { color: #6b7280; margin: 4px 0 0; }
         .list.hold th { background: #fef3c7; }
@@ -48,7 +42,7 @@
 
     <div class="head">
         <h1>{{ __('Daily sales sheet') }}{{ $person ? ' · '.$person : '' }}</h1>
-        <span class="when">{{ $day->format('l, d F Y') }} · {{ __('parcels packed this day, and whether the rider has them') }}</span>
+        <span class="when">{{ $day->format('l, d F Y') }} · {{ __('parcels packed this day') }}</span>
     </div>
 
     <div class="tiles">
@@ -59,12 +53,8 @@
         <div class="tile"><div class="k">{{ __('Paid in advance') }}</div><div class="v">{{ $tk($totals['advance']) }}</div></div>
         <div class="tile"><div class="k">{{ __('Cash to collect') }}</div><div class="v">{{ $tk($totals['cod']) }}</div></div>
     </div>
-    <p class="shop">
-        {{ __('Given to the rider this day') }}: <b>{{ number_format($given['n']) }}</b> ({{ $tk($given['money']) }})@if ($given['earlier']), {{ __(':n of them packed on another day', ['n' => number_format($given['earlier'])]) }}@endif
-        · {{ __('Packed this day, still in the shop') }}: <b>{{ number_format($stays['n']) }}</b>@if ($stays['n']) ({{ $tk($stays['money']) }})@endif
-    </p>
-    @if ($inShop['packed']->n || $inShop['toPack']->n)
-        <p class="shop">{{ __('In the shop now, from any day') }}: {{ __('packed, waiting for the rider') }} <b>{{ number_format($inShop['packed']->n) }}</b> ({{ $tk($inShop['packed']->money) }}) · {{ __('confirmed, waiting to be packed') }} <b>{{ number_format($inShop['toPack']->n) }}</b> ({{ $tk($inShop['toPack']->money) }})</p>
+    @if ($toPack->n)
+        <p class="shop">{{ __('Confirmed, waiting to be packed now') }}: <b>{{ number_format($toPack->n) }}</b> ({{ $tk($toPack->money) }})</p>
     @endif
     @if ($bySource->isNotEmpty())
         <div class="sources">
@@ -80,7 +70,7 @@
         <table class="list">
             <thead><tr>
                 <th class="c">#</th><th>{{ __('Order') }}</th><th>{{ __('Order date') }}</th><th class="c">{{ __('Source') }}</th><th>{{ __('Customer') }}</th><th>CN</th>
-                <th class="n">{{ __('Amount') }}</th><th class="n">{{ __('Delivery') }}</th><th class="n">{{ __('After delivery') }}</th><th>{{ __('Rider') }}</th><th>{{ __('Note') }}</th>@unless ($person)<th>{{ __('Moderator') }}</th>@endunless
+                <th class="n">{{ __('Amount') }}</th><th class="n">{{ __('Delivery') }}</th><th class="n">{{ __('After delivery') }}</th><th>{{ __('Note') }}</th>@unless ($person)<th>{{ __('Moderator') }}</th>@endunless
             </tr></thead>
             <tbody>
                 @foreach ($rows as $i => $o)
@@ -94,7 +84,6 @@
                         <td class="n">{{ number_format((float) $o->grand_total, 2) }}</td>
                         <td class="n">{{ number_format((float) $o->delivery_charge, 2) }}</td>
                         <td class="n">{{ number_format($o->after, 2) }}</td>
-                        <td @class(['rider', 'stay' => $o->stays])>{{ $o->rider }}</td>
                         <td class="note">{{ $o->note }}</td>
                         @unless ($person)<td>{{ $o->person ?? '-' }}</td>@endunless
                     </tr>
@@ -105,35 +94,8 @@
                 <td class="n">{{ number_format($totals['amount'], 2) }}</td>
                 <td class="n">{{ number_format($totals['delivery'], 2) }}</td>
                 <td class="n">{{ number_format($totals['after'], 2) }}</td>
-                <td colspan="{{ $person ? 2 : 3 }}"></td>
+                <td colspan="{{ $person ? 1 : 2 }}"></td>
             </tr></tfoot>
-        </table>
-    @endif
-
-    @if ($earlier->isNotEmpty())
-        <h2 class="plain">{{ __('Given to the rider this day, packed on another day') }} · {{ number_format($earlier->count()) }}</h2>
-        <table class="list">
-            <thead><tr>
-                <th class="c">#</th><th>{{ __('Order') }}</th><th>{{ __('Order date') }}</th><th class="c">{{ __('Source') }}</th><th>{{ __('Customer') }}</th><th>CN</th>
-                <th class="n">{{ __('Amount') }}</th><th class="n">{{ __('Delivery') }}</th><th>{{ __('Packed on') }}</th><th>{{ __('Note') }}</th>@unless ($person)<th>{{ __('Moderator') }}</th>@endunless
-            </tr></thead>
-            <tbody>
-                @foreach ($earlier as $i => $o)
-                    <tr @class(['paid' => ! $o->cancelled && (float) $o->advance_verified > 0, 'off' => $o->cancelled])>
-                        <td class="c">{{ $i + 1 }}</td>
-                        <td class="mono">{{ $o->order_no }}</td>
-                        <td style="white-space:nowrap">{{ $on($o->placed_at) }}</td>
-                        <td class="c">{!! $source($o->channel) !!}</td>
-                        <td>{{ $o->ship_name }}</td>
-                        <td class="mono">{{ $o->consignment_id ?: '-' }}</td>
-                        <td class="n">{{ number_format((float) $o->grand_total, 2) }}</td>
-                        <td class="n">{{ number_format((float) $o->delivery_charge, 2) }}</td>
-                        <td style="white-space:nowrap">{{ $o->packed_at ? $on($o->packed_at) : '-' }}</td>
-                        <td class="note">{{ $o->note }}</td>
-                        @unless ($person)<td>{{ $o->person ?? '-' }}</td>@endunless
-                    </tr>
-                @endforeach
-            </tbody>
         </table>
     @endif
 

@@ -202,7 +202,7 @@ class SalesReportTest extends TestCase
         $this->assertSame(2, DB::table('sales_watch_items')->where('user_id', $owner->id)->count());
     }
 
-    public function test_the_daily_sheet_lists_the_days_packed_parcels_against_the_handover_with_order_dates_and_the_stock_holds(): void
+    public function test_the_daily_sheet_lists_the_days_packed_parcels_with_order_dates_and_the_stock_holds(): void
     {
         (new CatalogSeeder)->run();
         (new CustomerSeeder)->run();
@@ -248,30 +248,25 @@ class SalesReportTest extends TestCase
         DB::table('orders')->where('id', $advance->id)->update(['active_shipment_id' => null, 'hold_reason_id' => $reason('advance_wait'), 'hold_note' => 'HOLD FOR DC']);
 
         $r = $this->actingAs($owner)->get(route('sales-report.daily-sheet'))->assertOk();
-        $r->assertSee('Daily sales sheet')->assertSee('parcels packed this day, and whether the rider has them')->assertSee('মুসলিমা খাতুন')->assertSee($a->order_no)->assertSee('33'.$a->id)
+        $r->assertSee('Daily sales sheet')->assertSee('parcels packed this day')->assertSee('মুসলিমা খাতুন')->assertSee($a->order_no)->assertSee('33'.$a->id)
             ->assertSee('Order date')->assertSee(now()->subDays(2)->format('d M'))
             ->assertSee('Full amount paid in advance')->assertSee('৳500 paid in advance')->assertSee('Delivery charge paid in advance')
-            ->assertSee('Cancelled now')->assertDontSee('Left yesterday')->assertDontSee('After midnight')->assertDontSee($toPack->order_no)
-            // Packed against handed over: each packed parcel says where it is.
-            ->assertSee('Given')->assertSee('Still packed')->assertSee('In the shop')->assertSee('Packed this day, still in the shop')
-            ->assertSee('Given to the rider this day, packed on another day')->assertSee('Packed before')->assertSee('1 of them packed on another day')
+            // Packed today is on it, with the rider or not; packed another day is not, even when it left today.
+            ->assertSee('Cancelled now')->assertSee('Still packed')->assertDontSee('Packed before')->assertDontSee('Left yesterday')->assertDontSee('After midnight')->assertDontSee($toPack->order_no)
+            ->assertSee('Confirmed, waiting to be packed now')
             // Only the holds for stock belong on the sheet.
             ->assertSee('On hold for stock now')->assertSee('WAITING DATES')->assertDontSee('HOLD FOR DC')
             ->assertSee('Website')->assertSee('Messenger')->assertSee('WhatsApp')->assertSee('Rasel');
         // Packed today, the cancelled one left out: 4 orders of 1,130 each, 130 delivery each, 1,760 paid before.
         $t = $r->viewData('totals');
         $this->assertSame([4, 4520.0, 520.0, 4000.0, 1760.0, 2760.0], [$t['orders'], (float) $t['amount'], (float) $t['delivery'], (float) $t['after'], (float) $t['advance'], (float) $t['cod']]);
-        // Given today: 3 of today's and the one packed before. One of today's stays.
-        $this->assertSame([4, 4520.0, 1], [$r->viewData('given')['n'], (float) $r->viewData('given')['money'], $r->viewData('given')['earlier']]);
-        $this->assertSame([1, 1130.0], [$r->viewData('stays')['n'], (float) $r->viewData('stays')['money']]);
-        $this->assertSame([1, 1], [(int) $r->viewData('inShop')['packed']->n, (int) $r->viewData('inShop')['toPack']->n]);
-        // The dashboard's Handed over card counts the same parcels on the same shop day.
+        $this->assertSame(1, (int) $r->viewData('toPack')->n);
+        // The dashboard's Handed over card: the shop day runs to 6 the next morning, so the rider after midnight is yesterday's.
         $sales = app(SalesReport::class);
         $this->assertSame(4, $sales->count('handed_over', today()->toDateString(), today()->toDateString()));
         $this->assertSame(2, $sales->count('handed_over', today()->subDay()->toDateString(), today()->subDay()->toDateString()));
-        // Yesterday's sheet: its packed parcels, the one given after midnight as Given, the one left behind with the day it went.
-        $this->get(route('sales-report.daily-sheet', ['day' => today()->subDay()->toDateString()]))->assertSee('Left yesterday')->assertSee('After midnight')
-            ->assertSee('Packed before')->assertSee('Given '.today()->format('d M'))->assertDontSee($a->order_no);
+        // Yesterday's sheet: what was packed yesterday.
+        $this->get(route('sales-report.daily-sheet', ['day' => today()->subDay()->toDateString()]))->assertSee('Left yesterday')->assertSee('After midnight')->assertSee('Packed before')->assertDontSee($a->order_no);
         $this->get(route('sales-report.daily-sheet', ['person' => $owner->id]))->assertSee($a->order_no)->assertSee('Daily sales sheet · Rasel');
         $this->get(route('sales-report.daily-sheet', ['day' => '2020-01-01']))->assertSee('No parcel was packed on this day.');
         $this->get(route('sales-report.daily-sheet', ['day' => 'abc']))->assertOk()->assertSee($a->order_no);

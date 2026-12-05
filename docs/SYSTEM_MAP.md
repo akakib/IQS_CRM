@@ -239,15 +239,14 @@ All items opens there too. Print / PDF and Excel give the step's items. Tab **My
 and last 30 days per channel and in total, plus stock now (`SalesReport::watch`, two grouped queries). How much
 an item holds is `product_variants.size_qty / size_unit` (grams or ml), read from the names (`Units::sizeFromName`).
 
-**Daily sales sheet** (`SalesReportController::dailySheet`, the Daily sheet button on the Sales report): printed when
-the packing is done, often before the rider comes, so it lists every parcel packed on the day (`orders.packed_at`) and
-says for each where it is: Given (to the rider that day), Given + a later date, or In the shop. Below it, the parcels
-given that day but packed on another day, so all that left the shop is on it; Given this day is the same rows as the
-dashboard's Handed over card (`SalesReport::stage('handed_over')`). Each row has its Order date; cancelled or held
-since: struck out, not counted. **Shop day:** the day runs to 6 the next morning (`SalesReport::HANDOVER_DAY_ENDS`,
-`shopDay()`), so a rider who comes after midnight still closes the day before; the Handover screen (open handover,
-`pickup_date`) uses the same day. Last: In the shop now from any day (packed, to pack), and the orders on hold for
-stock or a pre-order only (`STOCK_HOLDS`); advance, fake and customer holds are not on it.
+**Daily sales sheet** (`SalesReportController::dailySheet`, the Daily sheet button on the Sales report): every parcel
+packed on the day (`orders.packed_at`), whenever its order came in, each with its Order date; cancelled or held since:
+struck out, not counted. Who took the parcels is the Handover's job and is not on the sheet (owner 2026-12-06). Below:
+Confirmed, waiting to be packed now, and the orders on hold for stock or a pre-order only (`STOCK_HOLDS`); advance,
+fake and customer holds are not on it. **Shop day:** the day runs to 6 the next morning
+(`SalesReport::HANDOVER_DAY_ENDS`, `shopDay()`) for this sheet, the dashboard's Handed over card
+(`SalesReport::stage('handed_over')`) and the Handover screen (open handover, `pickup_date`), so a rider who comes
+after midnight still closes the day before.
 
 **Pause packaging** (`Packaging/PackagingPause`, `packaging_pauses`): a manager stops new orders reaching the packers'
 list; calls, confirming and booking go on. Orders booked while paused stay Ready for packaging but are hidden from the

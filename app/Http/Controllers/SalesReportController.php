@@ -175,12 +175,10 @@ class SalesReportController extends Controller
      * A page to print or save as PDF, the same way as every list here. No business name on it (owner's rule).
      */
     /**
-     * The daily sales sheet (owner 2026-12-06). It is printed when the packing is done, often before the rider comes,
-     * so it lists every parcel packed on the day and says for each whether the rider has it (Given) or it is still
-     * In the shop: packed against handed over, side by side. A parcel packed on another day and given on this one is
-     * listed below, so everything that left the shop on the day is on the sheet. The day is the shop day (to 6 the
-     * next morning, SalesReport::shopDay), and Given this day is the dashboard's Handed over card, order for order.
-     * Each row says the day the order was placed. Last: the orders on hold for stock or a pre-order (no other hold).
+     * The daily sales sheet (owner 2026-12-06): every parcel packed on the day, each with the day its order was placed,
+     * whenever the order came in (orders of last night packed today are today's). Who took the parcels is the
+     * Handover's job, not this sheet's. The day is the shop day (to 6 the next morning, SalesReport::shopDay).
+     * Below: what waits to be packed now, and the orders on hold for stock or a pre-order (no other hold).
      */
     public function dailySheet(Request $request): View
     {
@@ -188,50 +186,32 @@ class SalesReportController extends Controller
         $person = (int) $request->query('person') ?: null;
         $window = [$day->copy()->addHours(SalesReport::HANDOVER_DAY_ENDS), $day->copy()->addDay()->addHours(SalesReport::HANDOVER_DAY_ENDS)->subSecond()];
         $off = [OrderStatus::idFor('cancelled') => __('Cancelled now'), OrderStatus::idFor('hold') => __('On hold now')];
-        $waiting = OrderStatus::idsFor(['packed', 'ready_for_pickup']);
         $who = 'COALESCE(o.confirmed_by, o.moderator_id)';
-        // Given to the rider on this shop day (cancelled and held since too: they are shown struck out).
-        $givenToday = DB::query()->fromSub($this->sales->stage('handed_over', $day->toDateString(), $day->toDateString(), true), 'h')->pluck('at', 'order_id');
-        $orders = fn () => DB::table('orders as o')->leftJoin('shipments as s', 's.id', '=', 'o.active_shipment_id')->leftJoin('users as u', 'u.id', '=', DB::raw($who))
-            ->when($person, fn ($q) => $q->whereRaw($who.' = ?', [$person]))
-            ->select(['o.id', 'o.order_no', 'o.created_at as placed_at', 'o.packed_at', 'o.channel', 'o.ship_name', 's.consignment_id', 'o.grand_total', 'o.delivery_charge', 'o.advance_verified', 'o.status_id', 'u.name as person'])
-            ->selectSub(DB::table('order_events as e')->whereColumn('e.order_id', 'o.id')->where('e.to_status_id', OrderStatus::idFor('handed_over'))->selectRaw('MAX(e.created_at)'), 'given_at');
-        $shape = function ($o) use ($off, $givenToday, $waiting) {
-            $total = (float) $o->grand_total;
-            $advance = (float) $o->advance_verified;
-            // Cancelled or put on hold since: shown, not counted (as the dashboard counts it).
-            $o->cancelled = isset($off[(int) $o->status_id]);
-            $o->after = $total - (float) $o->delivery_charge;
-            $o->given = isset($givenToday[$o->id]);
-            // Where the parcel is: with the rider (this day or a later one), or still in the shop.
-            $o->rider = match (true) {
-                $o->given => __('Given'),
-                in_array((int) $o->status_id, $waiting, true) => __('In the shop'),
-                (bool) $o->given_at => __('Given :d', ['d' => Carbon::parse($o->given_at)->format('d M')]),
-                default => '-',
-            };
-            $o->stays = ! $o->cancelled && in_array((int) $o->status_id, $waiting, true);
-            // What was paid before delivery, in plain words.
-            $o->note = match (true) {
-                $o->cancelled => $off[(int) $o->status_id],
-                $advance <= 0 => '',
-                $advance >= $total - 0.5 => __('Full amount paid in advance'),
-                abs($advance - (float) $o->delivery_charge) < 1 => __('Delivery charge paid in advance'),
-                default => __('৳:a paid in advance', ['a' => number_format($advance)]),
-            };
+        $rows = DB::table('orders as o')->leftJoin('shipments as s', 's.id', '=', 'o.active_shipment_id')->leftJoin('users as u', 'u.id', '=', DB::raw($who))
+            ->whereBetween('o.packed_at', $window)->when($person, fn ($q) => $q->whereRaw($who.' = ?', [$person]))
+            ->orderBy('o.packed_at')->orderBy('o.id')
+            ->get(['o.id', 'o.order_no', 'o.created_at as placed_at', 'o.channel', 'o.ship_name', 's.consignment_id', 'o.grand_total', 'o.delivery_charge', 'o.advance_verified', 'o.status_id', 'u.name as person'])
+            ->map(function ($o) use ($off) {
+                $total = (float) $o->grand_total;
+                $advance = (float) $o->advance_verified;
+                // Cancelled or put on hold since it was packed: shown, not counted.
+                $o->cancelled = isset($off[(int) $o->status_id]);
+                $o->after = $total - (float) $o->delivery_charge;
+                // What was paid before delivery, in plain words.
+                $o->note = match (true) {
+                    $o->cancelled => $off[(int) $o->status_id],
+                    $advance <= 0 => '',
+                    $advance >= $total - 0.5 => __('Full amount paid in advance'),
+                    abs($advance - (float) $o->delivery_charge) < 1 => __('Delivery charge paid in advance'),
+                    default => __('৳:a paid in advance', ['a' => number_format($advance)]),
+                };
 
-            return $o;
-        };
-        $rows = $orders()->whereBetween('o.packed_at', $window)->orderBy('o.packed_at')->orderBy('o.id')->get()->map($shape);
-        // Given on this day, packed on another (left behind earlier, or packed again).
-        $earlierIds = $givenToday->keys()->diff($rows->pluck('id'));
-        $earlier = $earlierIds->isEmpty() ? collect() : $orders()->whereIn('o.id', $earlierIds)->orderBy('o.id')->get()->map($shape);
+                return $o;
+            });
         $counted = $rows->where('cancelled', false);
-        $given = $counted->where('given', true)->concat($earlier->where('cancelled', false));
-        $stays = $counted->where('stays', true);
 
-        // Now, whatever the day: packed and waiting for the rider, confirmed and waiting to be packed.
-        $inShop = fn (array $keys) => DB::table('orders as o')->whereIn('o.status_id', OrderStatus::idsFor($keys) ?: [0])
+        // Confirmed and waiting to be packed now: tomorrow's work, whatever day this sheet is of.
+        $toPack = DB::table('orders as o')->whereIn('o.status_id', OrderStatus::idsFor(['confirmed', 'ready_for_packaging']) ?: [0])
             ->when($person, fn ($q) => $q->whereRaw($who.' = ?', [$person]))->selectRaw('COUNT(*) as n, COALESCE(SUM(o.grand_total), 0) as money')->first();
 
         $hold = DB::table('orders as o')->leftJoin('shipments as s', 's.id', '=', 'o.active_shipment_id')
@@ -241,13 +221,10 @@ class SalesReportController extends Controller
             ->orderBy('o.id')->get(['o.order_no', 'o.created_at as placed_at', 'o.channel', 'o.ship_name', 's.consignment_id', 'o.grand_total', 'o.delivery_charge', 'r.label_en as reason', 'o.hold_note', 'u.name as person']);
 
         return view('reports.daily-sheet', [
-            'day' => $day, 'rows' => $rows, 'earlier' => $earlier, 'hold' => $hold, 'isToday' => $day->equalTo(SalesReport::shopDay()),
+            'day' => $day, 'rows' => $rows, 'hold' => $hold, 'toPack' => $toPack, 'isToday' => $day->equalTo(SalesReport::shopDay()),
             'person' => $person ? DB::table('users')->where('id', $person)->value('name') : null,
             'totals' => ['orders' => $counted->count(), 'amount' => $counted->sum('grand_total'), 'delivery' => $counted->sum('delivery_charge'), 'after' => $counted->sum('after'),
                 'advance' => $counted->sum('advance_verified'), 'cod' => $counted->sum('grand_total') - $counted->sum('advance_verified')],
-            'given' => ['n' => $given->count(), 'money' => $given->sum('grand_total'), 'earlier' => $earlier->where('cancelled', false)->count()],
-            'stays' => ['n' => $stays->count(), 'money' => $stays->sum('grand_total')],
-            'inShop' => ['packed' => $inShop(['packed', 'ready_for_pickup']), 'toPack' => $inShop(['confirmed', 'ready_for_packaging'])],
             'bySource' => $counted->groupBy('channel')->map(fn ($g) => ['n' => $g->count(), 'amount' => $g->sum('grand_total')])->sortByDesc('n'),
             'people' => DB::table('users')->where('is_active', true)->orderBy('name')->pluck('name', 'id'),
         ]);

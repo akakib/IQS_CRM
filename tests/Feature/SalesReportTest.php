@@ -247,15 +247,25 @@ class SalesReportTest extends TestCase
         $advance = $make('web', '01711000010', 'No advance', null, null, 'hold');
         DB::table('orders')->where('id', $advance->id)->update(['active_shipment_id' => null, 'hold_reason_id' => $reason('advance_wait'), 'hold_note' => 'HOLD FOR DC']);
 
+        // A second variant is out of stock: the order held for it names it. A piece the packer reported is named too.
+        Product::factory()->withVariant(900, ['sku' => 'FIG-1KG', 'availability_status' => 'out_of_stock'])->create(['name' => 'Anjeer 1kg']);
+        $fig = ProductVariant::firstWhere('sku', 'FIG-1KG');
+        DB::table('order_items')->where('order_id', $stock->id)->update(['variant_id' => $fig->id, 'name_snapshot' => 'Anjeer 1kg']);
+        $missing = $make('web', '01711000012', 'Piece missing', null, null, 'hold');
+        DB::table('orders')->where('id', $missing->id)->update(['hold_reason_id' => $reason('stock_out'), 'hold_note' => 'Out of stock: Dates 500g']);
+        DB::table('stock_issue_reports')->insert(['order_id' => $missing->id, 'variant_id' => $v->id, 'status' => 'open', 'created_at' => now()]);
+        DB::table('order_items')->where('order_id', $missing->id)->update(['name_snapshot' => 'Dates 500g']);
+
         $r = $this->actingAs($owner)->get(route('sales-report.daily-sheet'))->assertOk();
-        $r->assertSee('Daily sales sheet')->assertSee('parcels packed this day')->assertSee('মুসলিমা খাতুন')->assertSee($a->order_no)->assertSee('33'.$a->id)
-            ->assertSee('Order date')->assertSee(now()->subDays(2)->format('d M'))
+        $this->assertSame(['Waiting for stock: Anjeer 1kg · WAITING DATES', 'Waiting for stock: Dates 500g'], $r->viewData('hold')->pluck('why')->all());
+        $r->assertSee('Daily packaging sheet')->assertSee('parcels packed this day')->assertSee('মুসলিমা খাতুন')->assertSee($a->order_no)->assertSee('33'.$a->id)
+            ->assertSee('Order placed')->assertSee(now()->subDays(2)->format('d M'))
             ->assertSee('Full amount paid in advance')->assertSee('৳500 paid in advance')->assertSee('Delivery charge paid in advance')
             // Packed today is on it, with the rider or not; packed another day is not, even when it left today.
             ->assertSee('Cancelled now')->assertSee('Still packed')->assertDontSee('Packed before')->assertDontSee('Left yesterday')->assertDontSee('After midnight')->assertDontSee($toPack->order_no)
             ->assertSee('Confirmed, waiting to be packed now')
             // Only the holds for stock belong on the sheet.
-            ->assertSee('On hold for stock now')->assertSee('WAITING DATES')->assertDontSee('HOLD FOR DC')
+            ->assertSee('On hold for an item now')->assertSee('WAITING DATES')->assertDontSee('HOLD FOR DC')
             ->assertSee('Website')->assertSee('Messenger')->assertSee('WhatsApp')->assertSee('Rasel');
         // Packed today, the cancelled one left out: 4 orders of 1,130 each, 130 delivery each, 1,760 paid before.
         $t = $r->viewData('totals');
@@ -267,12 +277,12 @@ class SalesReportTest extends TestCase
         $this->assertSame(2, $sales->count('handed_over', today()->subDay()->toDateString(), today()->subDay()->toDateString()));
         // Yesterday's sheet: what was packed yesterday.
         $this->get(route('sales-report.daily-sheet', ['day' => today()->subDay()->toDateString()]))->assertSee('Left yesterday')->assertSee('After midnight')->assertSee('Packed before')->assertDontSee($a->order_no);
-        $this->get(route('sales-report.daily-sheet', ['person' => $owner->id]))->assertSee($a->order_no)->assertSee('Daily sales sheet · Rasel');
+        $this->get(route('sales-report.daily-sheet', ['person' => $owner->id]))->assertSee($a->order_no)->assertSee('Daily packaging sheet · Rasel');
         $this->get(route('sales-report.daily-sheet', ['day' => '2020-01-01']))->assertSee('No parcel was packed on this day.');
         $this->get(route('sales-report.daily-sheet', ['day' => 'abc']))->assertOk()->assertSee($a->order_no);
         // No business name on it; the Sales report has the button.
         $r->assertDontSee('Iqbal')->assertDontSee('IQS');
-        $this->get(route('sales-report.index'))->assertSee('Daily sheet')->assertSee(route('sales-report.daily-sheet', ['day' => today()->toDateString()]), false);
+        $this->get(route('sales-report.index'))->assertSee('Packaging sheet')->assertSee(route('sales-report.daily-sheet', ['day' => today()->toDateString()]), false);
         // Past midnight the shop is still closing the same day: the sheet opens on it, and a handover started then is that day's.
         $shopDay = today()->toDateString();
         $this->travelTo(today()->addDay()->setTime(0, 40));

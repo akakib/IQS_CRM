@@ -239,10 +239,11 @@ All items opens there too. Print / PDF and Excel give the step's items. Tab **My
 and last 30 days per channel and in total, plus stock now (`SalesReport::watch`, two grouped queries). How much
 an item holds is `product_variants.size_qty / size_unit` (grams or ml), read from the names (`Units::sizeFromName`).
 
-**Daily sales sheet** (`SalesReportController::dailySheet`, the Daily sheet button on the Sales report): every parcel
-packed on the day (`orders.packed_at`), whenever its order came in, each with its Order date; cancelled or held since:
+**Daily packaging sheet** (`SalesReportController::dailySheet`, the Packaging sheet button on the Sales report; it was the Daily sales sheet): every parcel
+packed on the day (`orders.packed_at`), whenever its order came in, each with the day its order was placed; cancelled or held since:
 struck out, not counted. Who took the parcels is the Handover's job and is not on the sheet (owner 2026-12-06). Below:
-Confirmed, waiting to be packed now, and the orders on hold for stock or a pre-order only (`STOCK_HOLDS`); advance,
+Confirmed, waiting to be packed now, and the orders on hold because of an item only (`STOCK_HOLDS`: stock, pre-order), each naming the item (the
+packer's `stock_issue_reports`, else the order's items out of stock or pre-order now, else the hold note); advance,
 fake and customer holds are not on it. **Shop day:** the day runs to 6 the next morning
 (`SalesReport::HANDOVER_DAY_ENDS`, `shopDay()`) for this sheet, the dashboard's Handed over card
 (`SalesReport::stage('handed_over')`) and the Handover screen (open handover, `pickup_date`), so a rider who comes

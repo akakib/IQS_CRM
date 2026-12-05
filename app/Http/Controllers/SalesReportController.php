@@ -25,7 +25,7 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
  */
 class SalesReportController extends Controller
 {
-    /** The holds that belong on the Daily sales sheet: waiting for stock or a pre-order, at the desk or at packing. */
+    /** The holds that belong on the Daily packaging sheet: an item of the order is the reason (stock, pre-order), at the desk or at packing. */
     private const STOCK_HOLDS = ['awaiting_stock', 'stock_out', 'item_not_found', 'item_damaged', 'in_godown'];
 
     public function __construct(private SalesReport $sales) {}
@@ -175,10 +175,12 @@ class SalesReportController extends Controller
      * A page to print or save as PDF, the same way as every list here. No business name on it (owner's rule).
      */
     /**
-     * The daily sales sheet (owner 2026-12-06): every parcel packed on the day, each with the day its order was placed,
+     * The daily packaging sheet (owner 2026-12-06; it was the Daily sales sheet): every parcel packed on the day, each with the day its order was placed,
      * whenever the order came in (orders of last night packed today are today's). Who took the parcels is the
      * Handover's job, not this sheet's. The day is the shop day (to 6 the next morning, SalesReport::shopDay).
-     * Below: what waits to be packed now, and the orders on hold for stock or a pre-order (no other hold).
+     * Below: what waits to be packed now, and the orders on hold because of an item (stock, pre-order; no other
+     * hold), each naming the item: the pieces the packer reported, else the order's items that are out of stock or
+     * pre-order now, else the note written with the hold.
      */
     public function dailySheet(Request $request): View
     {
@@ -218,7 +220,21 @@ class SalesReportController extends Controller
             ->join('status_reasons as r', 'r.id', '=', 'o.hold_reason_id')->leftJoin('users as u', 'u.id', '=', 'o.moderator_id')
             ->where('o.status_id', OrderStatus::idFor('hold'))->whereIn('r.system_key', self::STOCK_HOLDS)
             ->when($person, fn ($q) => $q->where('o.moderator_id', $person))
-            ->orderBy('o.id')->get(['o.order_no', 'o.created_at as placed_at', 'o.channel', 'o.ship_name', 's.consignment_id', 'o.grand_total', 'o.delivery_charge', 'r.label_en as reason', 'o.hold_note', 'u.name as person']);
+            ->orderBy('o.id')->get(['o.id', 'o.order_no', 'o.created_at as placed_at', 'o.channel', 'o.ship_name', 's.consignment_id', 'o.grand_total', 'o.delivery_charge', 'r.label_en as reason', 'o.hold_note', 'u.name as person']);
+        // Which item holds each order (owner 2026-12-06): two queries for the whole list.
+        $reported = $hold->isEmpty() ? collect() : DB::table('stock_issue_reports as x')->join('product_variants as v', 'v.id', '=', 'x.variant_id')->join('products as p', 'p.id', '=', 'v.product_id')
+            ->leftJoin('order_items as i', fn ($j) => $j->on('i.order_id', '=', 'x.order_id')->on('i.variant_id', '=', 'x.variant_id'))
+            ->whereIn('x.order_id', $hold->pluck('id'))->whereNotIn('x.status', ['brought', 'dismissed'])->orderBy('x.id')
+            ->get(['x.order_id', DB::raw('COALESCE(i.name_snapshot, p.name) as item')])->groupBy('order_id');
+        $short = $hold->isEmpty() ? collect() : DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
+            ->whereIn('i.order_id', $hold->pluck('id'))->whereIn('v.availability_status', ['out_of_stock', 'backorder'])->orderBy('i.id')
+            ->get(['i.order_id', 'i.name_snapshot as item'])->groupBy('order_id');
+        $hold->each(function ($o) use ($reported, $short) {
+            $items = ($reported[$o->id] ?? $short[$o->id] ?? collect())->pluck('item')->unique()->join(', ');
+            // The note the system wrote when it held the order only repeats the item: left out when the item is named.
+            $note = $items !== '' && preg_match('/^(Out of stock:|Pre-order:|Item went out of stock|Item became pre-order)/', (string) $o->hold_note) ? '' : (string) $o->hold_note;
+            $o->why = ($o->reason ? __($o->reason) : '-').($items !== '' ? ': '.$items : '').($note !== '' ? ' · '.$note : '');
+        });
 
         return view('reports.daily-sheet', [
             'day' => $day, 'rows' => $rows, 'hold' => $hold, 'toPack' => $toPack, 'isToday' => $day->equalTo(SalesReport::shopDay()),

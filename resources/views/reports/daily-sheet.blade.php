@@ -1,5 +1,5 @@
-{{-- The daily sales sheet (SalesReportController::dailySheet): every parcel packed on the day (the shop day runs to
-     6 the next morning) with its order date, what waits to be packed, and the orders on hold for stock, for paper or
+{{-- The daily packaging sheet (SalesReportController::dailySheet): every parcel packed on the day (the shop day runs to
+     6 the next morning) with its order date, what waits to be packed, and the orders on hold because of an item, for paper or
      PDF the same way as every list. No business name on it. Opened to read first; Print / PDF to save. --}}
 @php
     $tk = fn ($n) => '৳'.number_format((float) $n, round((float) $n, 2) == floor((float) $n) ? 0 : 2);
@@ -8,7 +8,7 @@
     $go = fn (\Illuminate\Support\Carbon $d) => route('sales-report.daily-sheet', array_filter(['day' => $d->toDateString(), 'person' => request('person')]));
     $on = fn ($at) => \Illuminate\Support\Carbon::parse($at)->format('d M');
 @endphp
-<x-print-page :title="__('Daily sales sheet :d', ['d' => $day->format('d M Y')])" :autoprint="false" :back="route('sales-report.index', ['from' => $day->toDateString(), 'to' => $day->toDateString()])">
+<x-print-page :title="__('Daily packaging sheet :d', ['d' => $day->format('d M Y')])" :autoprint="false" :back="route('sales-report.index', ['from' => $day->toDateString(), 'to' => $day->toDateString()])">
     <x-slot:actions>
         <a href="{{ $go($day->copy()->subDay()) }}">&lsaquo; {{ __('Day before') }}</a>
         @unless ($isToday)<a href="{{ $go($day->copy()->addDay()) }}">{{ __('Day after') }} &rsaquo;</a>@endunless
@@ -41,7 +41,7 @@
     </x-slot:styles>
 
     <div class="head">
-        <h1>{{ __('Daily sales sheet') }}{{ $person ? ' · '.$person : '' }}</h1>
+        <h1>{{ __('Daily packaging sheet') }}{{ $person ? ' · '.$person : '' }}</h1>
         <span class="when">{{ $day->format('l, d F Y') }} · {{ __('parcels packed this day') }}</span>
     </div>
 
@@ -69,7 +69,7 @@
     @else
         <table class="list">
             <thead><tr>
-                <th class="c">#</th><th>{{ __('Order') }}</th><th>{{ __('Order date') }}</th><th class="c">{{ __('Source') }}</th><th>{{ __('Customer') }}</th><th>CN</th>
+                <th class="c">#</th><th>{{ __('Order') }}</th><th class="c">{{ __('Source') }}</th><th>{{ __('Order placed') }}</th><th>{{ __('Customer') }}</th><th>CN</th>
                 <th class="n">{{ __('Amount') }}</th><th class="n">{{ __('Delivery') }}</th><th class="n">{{ __('After delivery') }}</th><th>{{ __('Note') }}</th>@unless ($person)<th>{{ __('Moderator') }}</th>@endunless
             </tr></thead>
             <tbody>
@@ -77,8 +77,8 @@
                     <tr @class(['paid' => ! $o->cancelled && (float) $o->advance_verified > 0, 'off' => $o->cancelled])>
                         <td class="c">{{ $i + 1 }}</td>
                         <td class="mono">{{ $o->order_no }}</td>
-                        <td style="white-space:nowrap">{{ $on($o->placed_at) }}</td>
                         <td class="c">{!! $source($o->channel) !!}</td>
+                        <td style="white-space:nowrap">{{ $on($o->placed_at) }}</td>
                         <td>{{ $o->ship_name }}</td>
                         <td class="mono">{{ $o->consignment_id ?: '-' }}</td>
                         <td class="n">{{ number_format((float) $o->grand_total, 2) }}</td>
@@ -99,13 +99,13 @@
         </table>
     @endif
 
-    <h2>{{ __('On hold for stock now') }} · {{ number_format($hold->count()) }}</h2>
+    <h2>{{ __('On hold for an item now') }} · {{ number_format($hold->count()) }}</h2>
     @if ($hold->isEmpty())
-        <p class="empty">{{ __('No order is on hold for stock.') }}</p>
+        <p class="empty">{{ __('No order is on hold for an item.') }}</p>
     @else
         <table class="list hold">
             <thead><tr>
-                <th class="c">#</th><th>{{ __('Order') }}</th><th>{{ __('Order date') }}</th><th class="c">{{ __('Source') }}</th><th>{{ __('Customer') }}</th><th>CN</th>
+                <th class="c">#</th><th>{{ __('Order') }}</th><th class="c">{{ __('Source') }}</th><th>{{ __('Order placed') }}</th><th>{{ __('Customer') }}</th><th>CN</th>
                 <th class="n">{{ __('Amount') }}</th><th class="n">{{ __('Delivery') }}</th><th>{{ __('Why on hold') }}</th>@unless ($person)<th>{{ __('Moderator') }}</th>@endunless
             </tr></thead>
             <tbody>
@@ -113,13 +113,13 @@
                     <tr>
                         <td class="c">{{ $i + 1 }}</td>
                         <td class="mono">{{ $o->order_no }}</td>
-                        <td style="white-space:nowrap">{{ $on($o->placed_at) }}</td>
                         <td class="c">{!! $source($o->channel) !!}</td>
+                        <td style="white-space:nowrap">{{ $on($o->placed_at) }}</td>
                         <td>{{ $o->ship_name }}</td>
                         <td class="mono">{{ $o->consignment_id ?: '-' }}</td>
                         <td class="n">{{ number_format((float) $o->grand_total, 2) }}</td>
                         <td class="n">{{ number_format((float) $o->delivery_charge, 2) }}</td>
-                        <td>{{ $o->reason ? __($o->reason) : '-' }}{{ $o->hold_note ? ' · '.$o->hold_note : '' }}</td>
+                        <td>{{ $o->why }}</td>
                         @unless ($person)<td>{{ $o->person ?? '-' }}</td>@endunless
                     </tr>
                 @endforeach

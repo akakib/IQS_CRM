@@ -39,11 +39,13 @@
                 $lines = collect($svc->openQty($order))->filter(fn ($l) => $l['open'] > 0);
                 $refundable = $svc->refundable($order);
                 $deliveryOpen = $svc->deliveryOpen($order);
+                // From before T5 CRM: its line is not a product, so an exchange always waits to be given the real products.
+                $standIn = $order->imported_at && $svc::hasStandInItem($order->id);
                 $reopen = (int) old('as_order') === $order->id;
             @endphp
             <div x-data="{
                     open: @js($reopen), kind: @js(old('kind', '')), reason: @js(old('reason', 'problem')), back: @js(old('item_back', 'back')),
-                    wePay: @js((bool) old('we_pay_delivery', true)), change: @js((bool) old('change_items', false)), refundDelivery: @js((bool) old('refund_delivery', false)),
+                    wePay: @js((bool) old('we_pay_delivery', true)), change: @js($standIn || (bool) old('change_items', false)), refundDelivery: @js((bool) old('refund_delivery', false)),
                     qty: @js(collect($lines)->map(fn ($l, $id) => (float) old('items.'.$id, 0))->all()),
                     unit: @js(collect($lines)->map(fn ($l) => $l['exact'])->all()),
                     delivery: {{ $deliveryOpen ? (float) $order->delivery_charge : 0 }}, max: {{ $refundable }}, amount: @js(old('amount', '')), typed: @js(old('amount') !== null),
@@ -115,12 +117,19 @@
                                         <button type="button" @click="wePay = true" :class="wePay ? 'border-primary bg-primary-soft text-primary' : 'border-gray-300 text-gray-700'" class="h-8 rounded-lg border px-3 text-xs font-medium">{{ __('Free for the customer') }}</button>
                                         <button type="button" @click="wePay = false" :class="! wePay ? 'border-primary bg-primary-soft text-primary' : 'border-gray-300 text-gray-700'" class="h-8 rounded-lg border px-3 text-xs font-medium">{{ __('Customer pays it') }}</button>
                                     </div>
+                                    @if ($standIn)
+                                        <input type="hidden" name="change_items" value="1">
+                                        <p class="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{{ __('This order is from before T5 CRM, so its products are not known here. The new order waits in your Call tab: put the real products on it with Edit order, then confirm.') }}</p>
+                                    @else
                                     <label class="mt-4 flex items-center gap-2 text-sm text-gray-700">
                                         <input type="checkbox" name="change_items" value="1" x-model="change" class="rounded border-gray-300 text-primary focus:ring-primary">
                                         {{ __('Customer wants a different item or size') }}
                                     </label>
+                                    @endif
                                     <p x-show="! change" class="mt-2 text-xs text-gray-500">{{ __('A new order is made with the same pieces at the same price, paid by the exchange, so the customer pays only the delivery (or nothing). Once approved it is confirmed by itself and goes to booking and packaging: no call needed.') }}</p>
-                                    <p x-show="change" x-cloak class="mt-2 text-xs text-gray-500">{{ __('The new order waits in your Call tab: change the item or size on it, then confirm. The customer pays or gets back the difference.') }}</p>
+                                    @unless ($standIn)
+                                        <p x-show="change" x-cloak class="mt-2 text-xs text-gray-500">{{ __('The new order waits in your Call tab: change the item or size on it, then confirm. The customer pays or gets back the difference.') }}</p>
+                                    @endunless
                                 </div>
                             </template>
 

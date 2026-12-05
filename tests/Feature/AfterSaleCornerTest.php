@@ -8,6 +8,7 @@ use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\User;
 use App\Services\Orders\AfterSaleService;
+use App\Services\Orders\HistoryOrderImport;
 use App\Services\Orders\OrderEditor;
 use App\Services\Orders\OrderService;
 use App\Services\Orders\OrderStateMachine;
@@ -21,6 +22,7 @@ use Database\Seeders\PointsSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
 
 /**
@@ -91,7 +93,11 @@ class AfterSaleCornerTest extends TestCase
     private function ask(Order $o, array $data): ?string
     {
         session()->forget('errors');
-        $this->actingAs($this->manager)->post(route('after-sales.ask', $o), $data + ['reason' => 'problem', 'item_back' => 'back', 'note' => 'T5 TEST']);
+        $response = $this->actingAs($this->manager)->post(route('after-sales.ask', $o), $data + ['reason' => 'problem', 'item_back' => 'back', 'note' => 'T5 TEST']);
+        // A refusal in words is a validation error; anything else is a crash and fails the test.
+        if ($response->exception && ! $response->exception instanceof ValidationException) {
+            throw $response->exception;
+        }
         $errors = session('errors');
 
         return $errors ? implode(' | ', $errors->all()) : null;
@@ -307,5 +313,45 @@ class AfterSaleCornerTest extends TestCase
         // Not approved: the pieces and the money are free again.
         $this->actingAs($this->manager)->post(route('after-sales.decide', DB::table('after_sales')->where('order_id', $o->id)->value('id')), ['approve' => 0]);
         $this->assertEquals(1470, $this->left($o));
+    }
+
+    public function test_an_order_from_before_the_crm_is_exchanged_by_putting_real_products_on_the_new_order(): void
+    {
+        // Brought in from the old system: one stand-in line, its words in the name, the whole 580 (delivery inside) as its price.
+        Product::factory()->withVariant(0, ['sku' => HistoryOrderImport::PLACEHOLDER_SKU, 'stock_qty' => 0])->create(['name' => 'Imported from Steadfast']);
+        $standIn = ProductVariant::firstWhere('sku', HistoryOrderImport::PLACEHOLDER_SKU);
+        $o = $this->delivered(['keep_prices' => true, 'delivery_charge' => 0], items: [['variant_id' => $standIn->id, 'qty' => 1, 'unit_price' => 580]]);
+        $o->forceFill(['imported_at' => now(), 'order_no' => 'S900001'])->save();
+        DB::table('order_items')->where('order_id', $o->id)->update(['name_snapshot' => 'afgani anjir 100 gram']);
+        $line = (int) DB::table('order_items')->where('order_id', $o->id)->value('id');
+
+        // The popup says so and leaves no choice; without the tick it still waits (it is never confirmed by itself).
+        $this->actingAs($this->manager)->get(route('orders.show', $o))->assertSee('This order is from before T5 CRM')->assertDontSee('Customer wants a different item or size');
+        $this->assertNull($this->ask($o, ['kind' => 'exchange', 'we_pay_delivery' => 1, 'items' => [$line => 1]]));
+        $x = Order::where('exchange_of_id', $o->id)->firstOrFail();
+        $this->assertSame('record_verified', OrderStatus::map()[$x->status_id]['key']);
+        $this->assertTrue((bool) DB::table('after_sales')->where('exchange_order_id', $x->id)->value('change_items'));
+        $this->assertDatabaseHas('order_notes', ['order_id' => $x->id, 'body' => 'The first order is from before T5 CRM, so its line (afgani anjir 100 gram) is not a product: put the real products on this order with Edit order, remove that line, then confirm. Its price there (৳580) had the delivery charge inside.']);
+
+        // Nobody can pack a stand-in line: confirming is refused in words until the real product is on it.
+        try {
+            app(OrderStateMachine::class)->transition($x->fresh(), 'confirmed', $this->manager, 'user');
+            $this->fail('A stand-in line was confirmed.');
+        } catch (ValidationException $e) {
+            $this->assertStringContainsString('Put the real products on it with Edit order', $e->errors()['status'][0]);
+        }
+        app(OrderEditor::class)->request($x->fresh(), ['items' => [['variant_id' => $this->v['A']->id, 'qty' => 1]]], (int) DB::table('status_reasons')->where('reason_type', 'amendment')->value('id'), $this->manager, $x->fresh()->lock_version);
+        app(OrderStateMachine::class)->transition($x->fresh(), 'confirmed', $this->manager, 'user');
+        $x = $x->fresh();
+        $this->assertNotSame('record_verified', OrderStatus::map()[$x->status_id]['key']);
+        // A is 500, the old parcel was 580 with its delivery inside: 80 shows as owed, for a manager to judge.
+        $this->assertEquals([500, 0, 80], [(float) $x->grand_total, (float) $x->cod_amount, (float) $x->refund_due]);
+
+        // A refund of the old order needs none of this: at most its whole price.
+        $o2 = $this->delivered(['keep_prices' => true, 'delivery_charge' => 0], items: [['variant_id' => $standIn->id, 'qty' => 1, 'unit_price' => 580]]);
+        $o2->forceFill(['imported_at' => now(), 'order_no' => 'S900002'])->save();
+        $l2 = (int) DB::table('order_items')->where('order_id', $o2->id)->value('id');
+        $this->assertStringContainsString('At most ৳580.00', $this->ask($o2, ['kind' => 'refund', 'amount' => 600, 'items' => [$l2 => 1]]));
+        $this->assertNull($this->ask($o2, ['kind' => 'refund', 'amount' => 580, 'items' => [$l2 => 1]]));
     }
 }

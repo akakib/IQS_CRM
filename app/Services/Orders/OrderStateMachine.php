@@ -5,7 +5,10 @@ namespace App\Services\Orders;
 use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Models\User;
+use App\Services\Customers\CustomerStats;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -51,7 +54,7 @@ class OrderStateMachine
             // A booking run holds it this very moment: a cancel or hold now would leave a parcel at the courier
             // that the order knows nothing about. Seconds normally; a stuck claim is released after 5 minutes.
             if ($source === 'user' && $fresh->booking_claim && $fresh->booking_claimed_at
-                && \Illuminate\Support\Carbon::parse($fresh->booking_claimed_at)->gt(now()->subMinutes(5))) {
+                && Carbon::parse($fresh->booking_claimed_at)->gt(now()->subMinutes(5))) {
                 throw ValidationException::withMessages(['status' => __('The courier is being booked right now. Try again in a few seconds.')]);
             }
 
@@ -82,6 +85,10 @@ class OrderStateMachine
             }
             if ($from['key'] === 'cancelled' && $to['key'] === 'new' && app(OrderService::class)->pendingCourierCancel($fresh)) {
                 throw ValidationException::withMessages(['status' => __('The parcel still stands at the courier: delete it there and press "Deleted" first, then reopen.')]);
+            }
+            // An exchange of an order from before T5 CRM starts with that order's stand-in line: nobody can pack it.
+            if ($to['key'] === 'confirmed' && $fresh->exchange_of_id && AfterSaleService::hasStandInItem($fresh->id)) {
+                throw ValidationException::withMessages(['status' => __('This exchange still has the old order\'s line, which is not a product. Put the real products on it with Edit order (add them, then remove that line), then confirm.')]);
             }
             if ($to['key'] === 'confirmed' && $fresh->taken_back_at) {
                 throw ValidationException::withMessages(['status' => __('The old parcel still stands at the courier: delete it there and press "Deleted" first, so this order never has two parcels.')]);
@@ -145,7 +152,7 @@ class OrderStateMachine
             }
 
             // Delivered or returned changes what the customer's counts say, everywhere.
-            \App\Services\Customers\CustomerStats::refresh([$fresh->customer_id]);
+            CustomerStats::refresh([$fresh->customer_id]);
 
             $order->setRawAttributes($fresh->getAttributes(), true);
 
@@ -225,7 +232,7 @@ class OrderStateMachine
 
     private function hasConsignment(Order $order): bool
     {
-        return \Illuminate\Support\Facades\Schema::hasTable('shipments')
+        return Schema::hasTable('shipments')
             && DB::table('shipments')->where('order_id', $order->id)->where('is_active', true)->whereNotNull('consignment_id')->exists();
     }
 }

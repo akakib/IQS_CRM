@@ -94,6 +94,17 @@ class AfterSaleService
             && in_array(OrderStatus::map()[$order->status_id]['key'] ?? null, ['cancelled', 'returned'], true);
     }
 
+    /**
+     * Does the order carry the stand-in line of an order brought in from before T5 CRM (its real products are only
+     * words in the line's name)? An exchange of such a line cannot be packed as it is: the products are put on the
+     * new order by hand first.
+     */
+    public static function hasStandInItem(int $orderId): bool
+    {
+        return DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
+            ->where('i.order_id', $orderId)->where('v.sku', HistoryOrderImport::PLACEHOLDER_SKU)->exists();
+    }
+
     /** May the delivery charge still be given back on this order: there is one, and no earlier case took it. */
     public function deliveryOpen(Order $order): bool
     {
@@ -207,7 +218,8 @@ class AfterSaleService
                 'order_id' => $order->id, 'kind' => $data['kind'], 'reason' => $data['reason'],
                 'item_back' => $items ? $data['item_back'] : 'kept',
                 'we_pay_delivery' => $data['kind'] === 'exchange' && ! empty($data['we_pay_delivery']),
-                'change_items' => $data['kind'] === 'exchange' && ! empty($data['change_items']),
+                // An order from before T5 CRM has no real products on it: its exchange always waits to be given them.
+                'change_items' => $data['kind'] === 'exchange' && (! empty($data['change_items']) || self::hasStandInItem($order->id)),
                 'refund_delivery' => $data['kind'] === 'refund' && ! empty($data['refund_delivery']),
                 'amount' => $amount, 'note' => $data['note'] ?? null, 'status' => 'pending', 'requested_by' => $by->id,
                 'created_at' => now(), 'updated_at' => now(),
@@ -331,7 +343,10 @@ class AfterSaleService
         // Known customer, delivered before, and they asked for it: no verification and no call.
         $this->machine->transition($new, 'record_verified', $asker, 'system', null, __('Exchange for :no, approved by :n.', ['no' => $order->order_no, 'n' => $by->name]));
         if ($case->change_items) {
-            $this->orders->note($new, 'system', __('The customer wants a different item or size: change the order, then confirm it.'), $by);
+            $this->orders->note($new, 'system', self::hasStandInItem($new->id)
+                ? __('The first order is from before T5 CRM, so its line (:i) is not a product: put the real products on this order with Edit order, remove that line, then confirm. Its price there (৳:a) had the delivery charge inside.', [
+                    'i' => DB::table('order_items')->where('order_id', $order->id)->value('name_snapshot'), 'a' => number_format((float) $case->amount)])
+                : __('The customer wants a different item or size: change the order, then confirm it.'), $by);
         } else {
             // Confirmed by itself: booking and packaging follow as on any order (an item out of stock puts it on hold).
             try {

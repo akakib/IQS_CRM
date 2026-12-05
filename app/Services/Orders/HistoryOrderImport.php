@@ -3,10 +3,10 @@
 namespace App\Services\Orders;
 
 use App\Models\Order;
-use App\Models\OrderStatus;
 use App\Services\Customers\CustomerStats;
 use App\Support\Phone;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
@@ -30,7 +30,7 @@ class HistoryOrderImport
 {
     public const NOTE = 'Imported from previous data';
 
-    private const PLACEHOLDER_SKU = 'SF-IMPORT';
+    public const PLACEHOLDER_SKU = 'SF-IMPORT';
 
     private const FINAL = ['delivered' => 'delivered', 'partial_delivered' => 'partial_delivered', 'cancelled' => 'returned', 'returned' => 'returned'];
 
@@ -205,7 +205,7 @@ class HistoryOrderImport
                     }
                 }
             }
-            if ($limit !== null && $out['imported'] + $out['chat_orders'] >= $limit) {
+            if ($limit !== null && $limit <= $out['imported'] + $out['chat_orders']) {
                 break;
             }
             $out['chat_orders']++;
@@ -279,7 +279,7 @@ class HistoryOrderImport
     }
 
     /** The one stand-in item for a product the catalog no longer has (the line keeps the product's own name). */
-    private function placeholder(\Illuminate\Support\Collection $variants): object
+    private function placeholder(Collection $variants): object
     {
         $productId = DB::table('products')->insertGetId(['name' => 'Imported item (not in the catalog)', 'slug' => 'imported-item-'.uniqid(), 'status' => 'archived', 'created_at' => now(), 'updated_at' => now()]);
         $id = DB::table('product_variants')->insertGetId(['product_id' => $productId, 'sku' => self::PLACEHOLDER_SKU, 'name' => 'Default', 'unit' => 'pcs', 'is_active' => false, 'created_at' => now(), 'updated_at' => now()]);

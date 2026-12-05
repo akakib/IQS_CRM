@@ -492,6 +492,8 @@
                                     @endif
                                 </dl>
                             @endif
+                            {{-- Exchange or refund on a phone too (the wider screens have it under the amount). --}}
+                            <x-after-sale :order="$order" class="mt-3 border-t border-gray-100 pt-3" />
                         </div>
                         <div class="flex items-start justify-between gap-3 max-sm:hidden">
                             <div class="min-w-0 flex-1">

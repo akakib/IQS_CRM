@@ -409,6 +409,7 @@ class MarketingTest extends TestCase
         }
         $this->assertSame(0, DB::table('ad_spend_daily')->where('source', 'fake')->count());
         $this->assertSame(1, DB::table('ad_spend_daily')->count()); // the typed day only
+        $this->assertSame(1, DB::table('ad_cost_days')->count()); // and the days whose spend is gone cost nothing any more
     }
 
     public function test_csv_import_pull_and_pages(): void

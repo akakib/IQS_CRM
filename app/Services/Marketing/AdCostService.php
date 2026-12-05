@@ -356,6 +356,9 @@ class AdCostService
     {
         $costs = DB::table('ad_spend_daily')->when($from, fn ($q) => $q->where('spend_date', '>=', $from))
             ->groupBy('spend_date')->selectRaw('spend_date, SUM(bdt_cost) as c')->pluck('c', 'spend_date');
+        // A day whose spend was deleted costs nothing any more: its row goes, or the dashboard would keep showing it.
+        DB::table('ad_cost_days')->when($from, fn ($q) => $q->where('day', '>=', $from))
+            ->whereNotIn('day', $costs->keys()->map(fn ($d) => substr((string) $d, 0, 10))->all())->delete();
         if ($costs->isEmpty()) {
             return;
         }

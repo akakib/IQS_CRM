@@ -427,7 +427,9 @@ class PackagingTest extends TestCase
             $this->assertArrayHasKey('cn', $s);
             $this->assertNotSame('', $s['bars']);
         }
-        $this->assertStringNotContainsString('018', json_encode($again['stickers']));
+        foreach (['01811111111', '01822222222', '01833333333'] as $phone) {
+            $this->assertStringNotContainsString($phone, json_encode($again['stickers'])); // the whole phone: a courier no can hold 018 by chance
+        }
         // Opening a batch to look does not print or mark anything.
         $this->assertSame(0, DB::table('shipment_labels')->whereNotNull('printed_at')->count());
 

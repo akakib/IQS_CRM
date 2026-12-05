@@ -5,8 +5,11 @@ namespace App\Services\Orders;
 use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Models\User;
+use App\Services\Courier\BookingService;
 use App\Services\NotificationService;
+use App\Services\Points\PointHooks;
 use App\Support\Phone;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -38,7 +41,7 @@ class OrderEditor
             if ($order->lock_version !== $expectedLock) {
                 throw ValidationException::withMessages(['order' => __('This order was changed by someone else. Reload and try again.')]);
             }
-            if ($order->booking_claim && $order->booking_claimed_at && \Illuminate\Support\Carbon::parse($order->booking_claimed_at)->gt(now()->subMinutes(5))) {
+            if ($order->booking_claim && $order->booking_claimed_at && Carbon::parse($order->booking_claimed_at)->gt(now()->subMinutes(5))) {
                 throw ValidationException::withMessages(['order' => __('The courier is being booked right now. Try again in a few seconds.')]);
             }
             $status = OrderStatus::map()[$order->status_id];
@@ -62,8 +65,10 @@ class OrderEditor
             $contentChanged = collect($changes)->contains(fn ($c) => in_array($c['type'], ['added', 'removed', 'qty', 'price'], true));
             // A website order keeps the delivery charge it was sold with, unless the delivery area changes.
             $keepSoldCharge = $order->channel === 'web' && (int) $shipping['zone_id'] === (int) $order->zone_id;
+            // An exchange sent free for the customer stays free when its item or size is changed.
+            $freeExchange = $order->exchange_of_id && DB::table('after_sales')->where('exchange_order_id', $order->id)->where('we_pay_delivery', true)->exists();
             $totals = $this->calculator->totals($newItems, $shipping['zone_id'], $orderDiscount,
-                $keepSoldCharge ? (float) $order->delivery_charge : null);
+                $freeExchange ? 0.0 : ($keepSoldCharge ? (float) $order->delivery_charge : null));
             // A bigger discount than the limit needs a manager, same as when the order is created.
             $discountTooBig = $totals['discount_total'] > (float) settings('orders.discount_limit') && $totals['discount_total'] > (float) $order->discount_total + 0.001;
             $needsApproval = ($status['edit_policy'] === 'approval' || $discountTooBig) && ! $by->can('orders.approve');
@@ -168,10 +173,11 @@ class OrderEditor
         $this->orders->snapshot($order, $version, $by->id);
 
         // The old label no longer scans: have the new one ready so the packer can print it without asking anyone.
-        $oldLabel = null; $newLabel = null;
+        $oldLabel = null;
+        $newLabel = null;
         if ($order->active_shipment_id && in_array($order->status_id, OrderStatus::groupIds('packaging'), true)) {
             $oldLabel = DB::table('shipment_labels')->where('order_id', $order->id)->whereNull('voided_at')->orderByDesc('id')->first(['barcode', 'printed_at', 'applied_at']);
-            $newLabel = app(\App\Services\Courier\BookingService::class)->issueLabel($order, $order->active_shipment_id, null, __('Order edited (version :v)', ['v' => $version]));
+            $newLabel = app(BookingService::class)->issueLabel($order, $order->active_shipment_id, null, __('Order edited (version :v)', ['v' => $version]));
         }
 
         $reason = DB::table('status_reasons')->where('id', $a->reason_id)->value('label_en');
@@ -181,7 +187,7 @@ class OrderEditor
             .' · '.__('reason: :r', ['r' => $reason])
             .($a->approval_status === 'approved' ? ' · '.__('approved by :n', ['n' => $by->name]) : '')), $by, ['amendment_id' => $amendmentId, 'version' => $version]);
 
-        app(\App\Services\Points\PointHooks::class)->amended($order, (int) $a->reason_id, $wasPacked);
+        app(PointHooks::class)->amended($order, (int) $a->reason_id, $wasPacked);
 
         if ((float) $order->refund_due > 0) {
             $this->orders->note($order, 'payment', __('Advance is more than the new total: refund ৳:r due.', ['r' => $order->refund_due]), null);
@@ -190,7 +196,7 @@ class OrderEditor
             $this->notifications->send('cod_update_needed', __('Update the COD of :no at the courier', ['no' => $order->order_no]),
                 __('৳:a → ৳:b. Change it in the courier panel, then press "COD updated" on the order.', ['a' => number_format($oldCod), 'b' => number_format((float) $order->cod_amount)]), [
                     'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'priority' => 'urgent',
-                    'user_ids' => array_values(array_unique(array_filter([$order->moderator_id, $by->id, ...app(\App\Services\Orders\DeskService::class)->managerIds()]))),
+                    'user_ids' => array_values(array_unique(array_filter([$order->moderator_id, $by->id, ...app(DeskService::class)->managerIds()]))),
                 ]);
         }
         // The packers hear at once what this edit means for a box or a label already made.

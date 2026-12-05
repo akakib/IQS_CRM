@@ -3,7 +3,6 @@
 namespace App\Services\Orders;
 
 use App\Models\Order;
-use App\Models\OrderStatus;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -25,6 +24,13 @@ class RefundService
     public function closed(Order $order): void
     {
         $this->calculator->applyPayments($order->refresh());
+        if (AfterSaleService::isUndoneExchange($order)) {
+            $first = Order::find($order->exchange_of_id);
+            $this->orders->note($order, 'system', __('This exchange parcel did not reach the customer: the pieces can be exchanged or refunded again on :no.', ['no' => $first?->order_no]), null);
+            if ($first) {
+                $this->orders->note($first, 'system', __('Exchange order :x did not reach the customer (cancelled or returned): its pieces can be exchanged or refunded again here.', ['x' => $order->order_no]), null);
+            }
+        }
         if ((float) $order->refund_due > 0) {
             $this->orders->note($order, 'payment', __('৳:a paid in advance is owed back: give it back or keep it as credit (Payments, Refunds).', ['a' => number_format((float) $order->refund_due)]), null);
         }

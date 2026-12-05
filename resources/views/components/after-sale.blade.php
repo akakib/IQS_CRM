@@ -9,6 +9,10 @@
     // No query at all for an order that is neither delivered nor an exchange (most orders on the desk).
     $cases = ! in_array($key, \App\Services\Orders\AfterSaleService::STATES, true) ? collect() : \Illuminate\Support\Facades\DB::table('after_sales as a')->leftJoin('orders as x', 'x.id', '=', 'a.exchange_order_id')
         ->where('a.order_id', $order->id)->orderBy('a.id')->get(['a.id', 'a.kind', 'a.amount', 'a.status', 'a.item_back', 'a.received_at', 'a.exchange_order_id', 'x.order_no as exchange_no']);
+    // Exchanges whose new parcel never reached the customer: their pieces can be asked for again.
+    $undone = $cases->where('kind', 'exchange')->where('status', 'approved')->isEmpty() ? collect() : app(\App\Services\Orders\AfterSaleService::class)->undone($order->id)->pluck('id');
+    // Delivered in part: the pieces that came back must be received first, so only kept pieces can be asked for.
+    $waitsReturn = $key === 'partial_delivered' && ! $order->return_received_at;
     $parent = $order->exchange_of_id ? \Illuminate\Support\Facades\DB::table('orders')->where('id', $order->exchange_of_id)->value('order_no') : null;
 @endphp
 
@@ -22,25 +26,30 @@
                 <span class="font-medium text-gray-800">{{ $c->kind === 'exchange' ? __('Exchange') : __('Refund ৳:a', ['a' => number_format((float) $c->amount)]) }}</span>
                 · {{ ['pending' => __('waiting for a manager'), 'approved' => __('approved'), 'rejected' => __('not approved')][$c->status] }}
                 @if ($c->exchange_no) · <a href="{{ route('orders.show', $c->exchange_order_id) }}" class="font-mono text-primary underline">{{ $c->exchange_no }}</a>@endif
-                @if ($c->status === 'approved' && $c->item_back === 'back') · {{ $c->received_at ? __('pieces back') : __('pieces not back yet') }}@endif
+                @if ($undone->contains($c->id)) · <span class="text-amber-700">{{ __('new parcel did not reach the customer: can be asked again') }}</span>
+                @elseif ($c->status === 'approved' && $c->item_back === 'back') · {{ $c->received_at ? __('pieces back') : __('pieces not back yet') }}@endif
             </p>
         @endforeach
 
-        @if ($canAsk)
+        @if ($canAsk && $waitsReturn)
+            <p class="mt-2 text-right text-xs text-gray-500">{{ __('Exchange or refund: receive the returned pieces on Returns first.') }}</p>
+        @elseif ($canAsk)
             @php
                 $svc = app(\App\Services\Orders\AfterSaleService::class);
                 $lines = collect($svc->openQty($order))->filter(fn ($l) => $l['open'] > 0);
                 $refundable = $svc->refundable($order);
+                $deliveryOpen = $svc->deliveryOpen($order);
                 $reopen = (int) old('as_order') === $order->id;
             @endphp
             <div x-data="{
                     open: @js($reopen), kind: @js(old('kind', '')), reason: @js(old('reason', 'problem')), back: @js(old('item_back', 'back')),
                     wePay: @js((bool) old('we_pay_delivery', true)), change: @js((bool) old('change_items', false)), refundDelivery: @js((bool) old('refund_delivery', false)),
                     qty: @js(collect($lines)->map(fn ($l, $id) => (float) old('items.'.$id, 0))->all()),
-                    unit: @js(collect($lines)->map(fn ($l) => $l['unit'])->all()),
-                    delivery: {{ (float) $order->delivery_charge }}, max: {{ $refundable }}, amount: @js(old('amount', '')), typed: @js(old('amount') !== null),
+                    unit: @js(collect($lines)->map(fn ($l) => $l['exact'])->all()),
+                    delivery: {{ $deliveryOpen ? (float) $order->delivery_charge : 0 }}, max: {{ $refundable }}, amount: @js(old('amount', '')), typed: @js(old('amount') !== null),
                     get value() { let v = 0; for (const id in this.qty) v += (parseFloat(this.qty[id]) || 0) * this.unit[id]; return Math.round(v * 100) / 100 },
                     get suggested() { return Math.min(this.max, Math.round((this.value + (this.refundDelivery ? this.delivery : 0)) * 100) / 100) },
+                    money(n) { return Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 }) },
                     pickReason(r) { this.reason = r; this.wePay = r === 'problem' },
                 }" x-effect="if (! typed) amount = suggested || ''" class="mt-2 flex justify-end">
                 <button type="button" @click="open = true" class="h-8 rounded-lg border border-primary/40 bg-white px-3 text-xs font-medium text-primary hover:bg-primary-soft">{{ __('Exchange or refund') }}</button>
@@ -117,14 +126,16 @@
 
                             <template x-if="kind === 'refund'">
                                 <div>
-                                    <label class="mt-4 flex items-center gap-2 text-sm text-gray-700">
-                                        <input type="checkbox" name="refund_delivery" value="1" x-model="refundDelivery" class="rounded border-gray-300 text-primary focus:ring-primary">
-                                        {{ __('Give back the delivery charge too (৳:d)', ['d' => number_format((float) $order->delivery_charge)]) }}
-                                    </label>
+                                    @if ($deliveryOpen)
+                                        <label class="mt-4 flex items-center gap-2 text-sm text-gray-700">
+                                            <input type="checkbox" name="refund_delivery" value="1" x-model="refundDelivery" class="rounded border-gray-300 text-primary focus:ring-primary">
+                                            {{ __('Give back the delivery charge too (৳:d)', ['d' => number_format((float) $order->delivery_charge)]) }}
+                                        </label>
+                                    @endif
                                     <label class="mt-3 block text-sm font-medium text-gray-700">{{ __('Money back (৳)') }}
-                                        <input type="number" name="amount" x-model="amount" @input="typed = true" min="1" :max="max" step="any" class="mt-1 h-10 w-full rounded-lg border border-gray-300 px-3 text-sm tabular-nums focus:border-primary focus:outline-none">
+                                        <input type="number" name="amount" x-model="amount" @input="typed = true" min="1" :max="suggested" step="any" class="mt-1 h-10 w-full rounded-lg border border-gray-300 px-3 text-sm tabular-nums focus:border-primary focus:outline-none">
                                     </label>
-                                    <p class="mt-1 text-xs text-gray-500">{{ __('The pieces chosen come to ৳') }}<span x-text="value"></span> · {{ __('at most ৳:m (what the customer paid, less earlier refunds)', ['m' => number_format($refundable)]) }}</p>
+                                    <p class="mt-1 text-xs text-gray-500">{{ __('At most ৳') }}<span x-text="money(suggested)"></span>{{ __(': what the customer paid for the pieces chosen') }}<span x-show="refundDelivery">{{ __(' and the delivery charge') }}</span>. {{ __('Less can be typed. Left on this order after earlier refunds and exchanges: ৳:m.', ['m' => number_format($refundable, 2)]) }}</p>
                                 </div>
                             </template>
 

@@ -7,6 +7,7 @@ use App\Models\OrderStatus;
 use App\Models\User;
 use App\Services\Catalog\StockService;
 use App\Services\NotificationService;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -22,6 +23,10 @@ use Illuminate\Validation\ValidationException;
  *             different item or size (change_items) does it wait at Record verified for the person who asked.
  *   Refund:   the amount is owed on the order (OrderCalculator::applyPayments) and paid out on Payments > Refunds:
  *             give back (method, TrxID) or keep as the customer's credit.
+ * Money never goes back twice (owner 2026-12-06): a refund is at most what the chosen pieces were sold for (and the
+ * delivery charge, once); the worth of exchanged pieces leaves the first order's refundable money and sits on the
+ * exchange order; an exchange whose new parcel was cancelled or came back did not happen (undone()).
+ * A parcel delivered in part must have its returned pieces received first, so only kept pieces can be asked for.
  * Old pieces that come back are marked here: Good goes on the shelf, Damaged does not.
  * Money and stock stay right in Analysis (OrderProfit): the credit is not revenue, good pieces back lower the cost.
  */
@@ -39,21 +44,68 @@ class AfterSaleService
         private NotificationService $notifications,
     ) {}
 
-    /** Pieces of each line that can still be exchanged or refunded: delivered, less earlier open or approved cases. */
+    /**
+     * Pieces of each line that can still be exchanged or refunded: delivered, less earlier open or approved cases
+     * (an exchange whose new parcel never reached the customer gives its pieces back, see undone()).
+     * unit is what the customer paid for one piece: the line's price less its share of the order's discount
+     * (exact is the same, unrounded, for adding up).
+     */
     public function openQty(Order $order): array
     {
         $lines = DB::table('order_items')->where('order_id', $order->id)->get(['id', 'qty', 'line_total', 'name_snapshot', 'variant_id']);
         $back = DB::table('return_items')->where('order_id', $order->id)->where('condition', '<>', 'kept')->groupBy('order_item_id')->selectRaw('order_item_id, SUM(qty) as n')->pluck('n', 'order_item_id');
         $taken = DB::table('after_sale_items as i')->join('after_sales as a', 'a.id', '=', 'i.after_sale_id')->where('a.order_id', $order->id)
-            ->where('a.status', '<>', 'rejected')->groupBy('i.order_item_id')->selectRaw('i.order_item_id, SUM(i.qty) as n')->pluck('n', 'order_item_id');
+            ->where('a.status', '<>', 'rejected')->whereNotIn('a.id', $this->undone($order->id)->pluck('id'))
+            ->groupBy('i.order_item_id')->selectRaw('i.order_item_id, SUM(i.qty) as n')->pluck('n', 'order_item_id');
+        // Items the customer paid for (after every discount) over the lines' own prices: 1 unless the order has a discount of its own.
+        $listed = (float) $lines->sum('line_total');
+        $share = $listed > 0 ? min(1, max(0, (float) $order->grand_total - (float) $order->delivery_charge) / $listed) : 0;
 
-        return $lines->mapWithKeys(fn ($l) => [$l->id => [
-            'name' => $l->name_snapshot, 'variant_id' => $l->variant_id, 'unit' => (float) $l->qty > 0 ? round((float) $l->line_total / (float) $l->qty, 2) : 0,
-            'open' => max(0, round((float) $l->qty - (float) ($back[$l->id] ?? 0) - (float) ($taken[$l->id] ?? 0), 3)),
-        ]])->all();
+        return $lines->mapWithKeys(function ($l) use ($back, $taken, $share) {
+            $exact = (float) $l->qty > 0 ? (float) $l->line_total / (float) $l->qty * $share : 0;
+
+            return [$l->id => [
+                'name' => $l->name_snapshot, 'variant_id' => $l->variant_id, 'unit' => round($exact, 2), 'exact' => round($exact, 6),
+                'open' => max(0, round((float) $l->qty - (float) ($back[$l->id] ?? 0) - (float) ($taken[$l->id] ?? 0), 3)),
+            ]];
+        })->all();
     }
 
-    /** What the customer paid on this order and has not had back (cash collected + advance - refunds - refunds still open). */
+    /**
+     * Approved exchanges of this order whose new parcel never reached the customer (its order was cancelled or came
+     * back) while the old pieces are still with the customer: the exchange did not happen. Its pieces can be asked
+     * for again and its credit is no longer money moved off this order. Read from the new order's status, so a
+     * courier correction (returned, then delivered after all) puts it back by itself.
+     */
+    public function undone(int $orderId): Collection
+    {
+        return DB::table('after_sales as a')->join('orders as x', 'x.id', '=', 'a.exchange_order_id')
+            ->where('a.order_id', $orderId)->where('a.kind', 'exchange')->where('a.status', 'approved')
+            ->whereIn('x.status_id', [OrderStatus::idFor('cancelled'), OrderStatus::idFor('returned')])
+            ->where(fn ($q) => $q->where('a.item_back', 'kept')->orWhereNull('a.received_at'))
+            ->get(['a.id', 'a.amount', 'a.exchange_order_id', 'x.order_no']);
+    }
+
+    /** Is this order the new parcel of an exchange that did not happen (see undone())? Its exchange credit is then owed to nobody. */
+    public static function isUndoneExchange(Order $order): bool
+    {
+        return $order->exchange_of_id && DB::table('after_sales')->where('exchange_order_id', $order->id)->where('kind', 'exchange')
+            ->where(fn ($q) => $q->where('item_back', 'kept')->orWhereNull('received_at'))->exists()
+            && in_array(OrderStatus::map()[$order->status_id]['key'] ?? null, ['cancelled', 'returned'], true);
+    }
+
+    /** May the delivery charge still be given back on this order: there is one, and no earlier case took it. */
+    public function deliveryOpen(Order $order): bool
+    {
+        return (float) $order->delivery_charge > 0
+            && ! DB::table('after_sales')->where('order_id', $order->id)->where('kind', 'refund')->where('refund_delivery', true)->where('status', '<>', 'rejected')->exists();
+    }
+
+    /**
+     * What the customer paid on this order and has not had back: cash collected + advance - refunds - refunds still
+     * open - the worth of the pieces sent again as an exchange (that money now sits on the exchange order as its
+     * credit, and can be given back there; never on both).
+     */
     public function refundable(Order $order): float
     {
         $collected = (float) (DB::table('shipments')->where('id', $order->active_shipment_id)->value('collected_amount') ?? $order->cod_amount);
@@ -62,7 +114,29 @@ class AfterSaleService
         // Approved and not yet paid out is still in refund_due; once paid it is in $refunded.
         $owed = max(0, (float) $order->refund_due);
 
-        return round(max(0, $collected + (float) $order->advance_verified - $refunded - $owed - $open), 2);
+        return round(max(0, $collected + (float) $order->advance_verified - $refunded - $owed - $open - $this->movedToExchanges($order)), 2);
+    }
+
+    /** Money of this order that now sits on its exchange orders as their credit (asked or approved). */
+    private function movedToExchanges(Order $order): float
+    {
+        $undone = $this->undone($order->id)->keyBy('id');
+        $moved = 0.0;
+        foreach (DB::table('after_sales')->where('order_id', $order->id)->where('kind', 'exchange')->where('status', '<>', 'rejected')->get(['id', 'amount']) as $c) {
+            if (! isset($undone[$c->id])) {
+                $moved += (float) $c->amount;
+
+                continue;
+            }
+            // The exchange did not happen, but money given back on its order beyond what the customer paid there came out of the credit.
+            $x = $undone[$c->id]->exchange_order_id;
+            $out = (float) DB::table('order_payments')->where('order_id', $x)->where('payment_type', 'refund')->where('status', 'verified')->sum('amount');
+            $in = (float) DB::table('order_payments')->where('order_id', $x)->whereIn('payment_type', ['advance', 'adjustment'])->where('status', 'verified')
+                ->where('method_id', '<>', $this->exchangeMethodId())->sum('amount');
+            $moved += min((float) $c->amount, max(0, $out - $in));
+        }
+
+        return $moved;
     }
 
     /**
@@ -75,6 +149,9 @@ class AfterSaleService
             $key = OrderStatus::map()[$order->status_id]['key'];
             if (! in_array($key, self::STATES, true)) {
                 throw ValidationException::withMessages(['order' => __('Exchange and refund are for delivered orders only.')]);
+            }
+            if ($key === 'partial_delivered' && ! $order->return_received_at) {
+                throw ValidationException::withMessages(['order' => __('This parcel was delivered in part and the pieces that came back are not received yet. Receive them on Returns first, so the pieces the customer kept are known.')]);
             }
             $open = $this->openQty($order);
             $items = [];
@@ -91,7 +168,7 @@ class AfterSaleService
                     throw ValidationException::withMessages(['items' => __(':i: only :n left to exchange or refund.', ['i' => $open[$lineId]['name'], 'n' => $open[$lineId]['open'] + 0])]);
                 }
                 $items[$lineId] = $qty;
-                $value += $open[$lineId]['unit'] * $qty;
+                $value += $open[$lineId]['exact'] * $qty;
             }
             $value = round($value, 2);
 
@@ -108,9 +185,20 @@ class AfterSaleService
                 if ($wanted <= 0) {
                     throw ValidationException::withMessages(['amount' => __('Type how much money goes back.')]);
                 }
+                if (! empty($data['refund_delivery']) && ! $this->deliveryOpen($order)) {
+                    throw ValidationException::withMessages(['items' => (float) $order->delivery_charge > 0
+                        ? __('The delivery charge of this order was already given back.') : __('This order has no delivery charge to give back.')]);
+                }
                 $max = $this->refundable($order);
                 if ($wanted > $max) {
-                    throw ValidationException::withMessages(['amount' => __('At most ৳:m can go back on this order (what the customer paid, less earlier refunds).', ['m' => number_format($max, 2)])]);
+                    throw ValidationException::withMessages(['amount' => __('At most ৳:m can go back on this order (what the customer paid, less earlier refunds and exchanges).', ['m' => number_format($max, 2)])]);
+                }
+                // Never more than what the chosen pieces were sold for (and the delivery charge, when ticked).
+                $worth = round($value + (empty($data['refund_delivery']) ? 0 : (float) $order->delivery_charge), 2);
+                if ($wanted > $worth) {
+                    throw ValidationException::withMessages(['amount' => empty($data['refund_delivery'])
+                        ? __('At most ৳:m can go back for the pieces chosen: that is what the customer paid for them.', ['m' => number_format($worth, 2)])
+                        : __('At most ৳:m can go back for the pieces chosen and the delivery charge: that is what the customer paid for them.', ['m' => number_format($worth, 2)])]);
                 }
                 $amount = $wanted;
             }
@@ -216,20 +304,25 @@ class AfterSaleService
     private function makeExchangeOrder(Order $order, object $case, User $by): Order
     {
         $lines = DB::table('after_sale_items as a')->join('order_items as i', 'i.id', '=', 'a.order_item_id')->where('a.after_sale_id', $case->id)
-            ->get(['a.qty', 'i.variant_id', 'i.qty as line_qty', 'i.line_total']);
+            ->get(['a.qty', 'a.order_item_id', 'i.variant_id']);
+        // The price the customer paid for a piece (after the first order's discount), so a different item costs the true difference.
+        $paid = $this->openQty($order);
         $asker = User::find($case->requested_by) ?? $by;
         $new = $this->orders->create([
             'channel' => $order->channel, 'chat_channel_id' => $order->chat_channel_id, 'phone' => $order->ship_phone, 'alt_phone' => $order->ship_alt_phone,
             'name' => $order->ship_name, 'address_line' => $order->ship_address, 'district' => $order->ship_district, 'thana' => $order->ship_thana,
             'zone_id' => $order->zone_id, 'keep_prices' => true, 'exchange_of_id' => $order->id, 'ad_source' => $order->ad_source,
-            'items' => $lines->map(fn ($l) => ['variant_id' => $l->variant_id, 'qty' => (float) $l->qty,
-                'unit_price' => (float) $l->line_qty > 0 ? round((float) $l->line_total / (float) $l->line_qty, 2) : 0])->all(),
+            'items' => $lines->map(fn ($l) => ['variant_id' => $l->variant_id, 'qty' => (float) $l->qty, 'unit_price' => $paid[$l->order_item_id]['unit'] ?? 0])->all(),
             'delivery_charge' => $case->we_pay_delivery ? 0.0 : null,
             'customer_note' => __('Exchange for :no', ['no' => $order->order_no]).($case->item_back === 'back' ? ' · '.__('take back the old piece') : ''),
         ], $asker);
 
+        // The credit is exactly the new order's pieces (a paisa of rounding on a discounted order may differ from what was asked).
+        $credit = round(max(0, (float) $new->grand_total - (float) $new->delivery_charge), 2);
+        DB::table('after_sales')->where('id', $case->id)->update(['amount' => $credit]);
+        $case->amount = $credit;
         DB::table('order_payments')->insert([
-            'order_id' => $new->id, 'payment_type' => 'adjustment', 'method_id' => $this->exchangeMethodId(), 'amount' => $case->amount,
+            'order_id' => $new->id, 'payment_type' => 'adjustment', 'method_id' => $this->exchangeMethodId(), 'amount' => $credit,
             'status' => 'verified', 'verified_by' => $by->id, 'verified_at' => now(), 'received_at' => now(),
             'note' => __('Exchange for :no', ['no' => $order->order_no]), 'created_by' => $by->id, 'created_at' => now(), 'updated_at' => now(),
         ]);

@@ -34,7 +34,7 @@
                             <p class="mt-1 text-xs text-gray-500">
                                 {{ __('Asked by :n', ['n' => $r->asker ?? '-']) }} · {{ \Illuminate\Support\Carbon::parse($r->created_at)->format('d M, g:i A') }}
                                 @if ($r->status !== 'pending') · {{ $r->status === 'approved' ? __('Approved by :n', ['n' => $r->decider ?? '-']) : __('Not approved by :n', ['n' => $r->decider ?? '-']) }}@endif
-                                @if ($r->exchange_no) · {{ __('new order') }} <a href="{{ route('orders.show', $r->exchange_order_id) }}" class="font-mono text-primary hover:underline">{{ $r->exchange_no }}</a>@endif
+                                @if ($r->exchange_no) · {{ __('new order') }} <a href="{{ route('orders.show', $r->exchange_order_id) }}" class="font-mono text-primary hover:underline">{{ $r->exchange_no }}</a>@if (in_array(\App\Models\OrderStatus::map()[$r->exchange_status_id]['key'] ?? null, ['cancelled', 'returned'], true)) <span class="text-amber-700">({{ __('did not reach the customer') }})</span>@endif @endif
                                 @if ($r->received_at) · {{ __('pieces back :d', ['d' => \Illuminate\Support\Carbon::parse($r->received_at)->format('d M')]) }}@endif
                             </p>
                         </div>

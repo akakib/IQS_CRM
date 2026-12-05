@@ -3,6 +3,7 @@
 namespace App\Services\Orders;
 
 use App\Models\Order;
+use App\Models\OrderStatus;
 use Illuminate\Support\Facades\DB;
 
 /** Order money is always derived: items + delivery rule + verified payments. */
@@ -52,12 +53,19 @@ class OrderCalculator
 
         $grand = (float) $order->grand_total;
         // Cancelled or returned: nothing was sold, so all that was paid is owed back.
-        $closed = in_array(\App\Models\OrderStatus::map()[$order->status_id]['key'] ?? null, ['cancelled', 'returned'], true);
+        $closed = in_array(OrderStatus::map()[$order->status_id]['key'] ?? null, ['cancelled', 'returned'], true);
         $order->advance_verified = round($advance, 2);
         $order->cod_amount = round(max(0, $grand - $advance), 2);
         // A refund a manager approved after delivery (AfterSaleService) is owed too, on top of any overpaid advance.
         $approved = (float) DB::table('after_sales')->where('order_id', $order->id)->where('kind', 'refund')->where('status', 'approved')->sum('amount');
-        $order->refund_due = round(max(0, max(0, $checked - ($closed ? 0 : $grand)) + $approved - $refunded), 2);
+        // An exchange order that never reached the customer: its exchange credit was never the customer's money here
+        // (the pieces are open again on the first order), so only what they really paid on it is owed back.
+        $kept = 0.0;
+        if ($closed && $order->exchange_of_id && AfterSaleService::isUndoneExchange($order)) {
+            $kept = (float) DB::table('order_payments as p')->join('payment_methods as m', 'm.id', '=', 'p.method_id')->where('p.order_id', $order->id)
+                ->where('m.system_key', 'exchange')->where('p.status', 'verified')->sum('p.amount');
+        }
+        $order->refund_due = round(max(0, max(0, $checked - ($closed ? $kept : $grand)) + $approved - $refunded), 2);
         $order->payment_status = match (true) {
             $order->refund_due > 0 => 'refund_due',
             $closed && $refunded > 0 => 'refunded',

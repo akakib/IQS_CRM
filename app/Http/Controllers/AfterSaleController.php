@@ -52,14 +52,18 @@ class AfterSaleController extends Controller
         $base = fn () => DB::table('after_sales as a')->join('orders as o', 'o.id', '=', 'a.order_id')
             ->leftJoin('users as r', 'r.id', '=', 'a.requested_by')->leftJoin('users as d', 'd.id', '=', 'a.decided_by')
             ->leftJoin('orders as x', 'x.id', '=', 'a.exchange_order_id')
-            ->select(['a.*', 'o.order_no', 'o.ship_name', 'o.ship_district', 'o.grand_total', 'r.name as asker', 'd.name as decider', 'x.order_no as exchange_no']);
+            ->select(['a.*', 'o.order_no', 'o.ship_name', 'o.ship_district', 'o.grand_total', 'r.name as asker', 'd.name as decider', 'x.order_no as exchange_no', 'x.status_id as exchange_status_id']);
+        $closed = [OrderStatus::idFor('cancelled'), OrderStatus::idFor('returned')];
         $counts = [
             'waiting' => DB::table('after_sales')->where('status', 'pending')->count(),
-            'back' => DB::table('after_sales')->where('status', 'approved')->where('item_back', 'back')->whereNull('received_at')->count(),
+            'back' => DB::table('after_sales as a')->leftJoin('orders as x', 'x.id', '=', 'a.exchange_order_id')->where('a.status', 'approved')->where('a.item_back', 'back')
+                ->whereNull('a.received_at')->where(fn ($q) => $q->whereNull('x.id')->orWhereNotIn('x.status_id', $closed))->count(),
         ];
         $rows = match ($tab) {
             'waiting' => $base()->where('a.status', 'pending')->orderBy('a.id'),
-            'back' => $base()->where('a.status', 'approved')->where('a.item_back', 'back')->whereNull('a.received_at')->orderBy('a.decided_at'),
+            // An exchange whose new parcel was cancelled or came back: the rider took nothing, so nothing is awaited.
+            'back' => $base()->where('a.status', 'approved')->where('a.item_back', 'back')->whereNull('a.received_at')
+                ->where(fn ($q) => $q->whereNull('x.id')->orWhereNotIn('x.status_id', $closed))->orderBy('a.decided_at'),
             default => $base()->orderByDesc('a.id'),
         };
         $rows = $rows->paginate(in_array((int) $request->query('per_page'), [10, 25, 50, 100], true) ? (int) $request->query('per_page') : 25)->withQueryString();

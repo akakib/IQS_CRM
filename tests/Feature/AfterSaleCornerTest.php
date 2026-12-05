@@ -1,0 +1,311 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Order;
+use App\Models\OrderStatus;
+use App\Models\Product;
+use App\Models\ProductVariant;
+use App\Models\User;
+use App\Services\Orders\AfterSaleService;
+use App\Services\Orders\OrderEditor;
+use App\Services\Orders\OrderService;
+use App\Services\Orders\OrderStateMachine;
+use App\Services\Orders\RefundService;
+use App\Services\Packaging\ReturnService;
+use App\Services\PermissionService;
+use Database\Seeders\CatalogSeeder;
+use Database\Seeders\CustomerSeeder;
+use Database\Seeders\OrderConfigSeeder;
+use Database\Seeders\PointsSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Tests\TestCase;
+
+/**
+ * Exchange and refund, the corner cases (owner 2026-12-06): money never goes back twice. One order of four items,
+ * A 500, B 400, C 300, D 200 and 70 delivery (1,470), put through every mix of exchange and refund.
+ */
+class AfterSaleCornerTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private User $agent;
+
+    private User $manager;
+
+    /** @var array<string, ProductVariant> */
+    private array $v = [];
+
+    private AfterSaleService $svc;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        (new CatalogSeeder)->run();
+        (new CustomerSeeder)->run();
+        (new OrderConfigSeeder)->run();
+        (new PointsSeeder)->run();
+        Artisan::call('notifications:sync');
+        OrderStatus::forget();
+        $this->agent = User::factory()->create(['name' => 'Mahim']);
+        $this->agent->roles()->attach($this->role(['orders.view' => 'own', 'orders.create', 'orders.edit'], [], 'Moderator')->id);
+        $role = $this->role(['orders.view', 'orders.edit', 'orders.approve', 'payments.verify'], [], 'Manager');
+        $role->forceFill(['system_key' => 'manager'])->save();
+        $this->manager = User::factory()->create(['name' => 'Boss']);
+        $this->manager->roles()->attach($role->id);
+        app(PermissionService::class)->bump();
+        foreach (['A' => 500, 'B' => 400, 'C' => 300, 'D' => 200, 'E' => 800] as $n => $p) {
+            Product::factory()->withVariant($p, ['sku' => 'T5-'.$n, 'stock_qty' => 10])->create(['name' => 'Item '.$n]);
+            $this->v[$n] = ProductVariant::firstWhere('sku', 'T5-'.$n);
+        }
+        $this->svc = app(AfterSaleService::class);
+    }
+
+    /** @param  list<array>|null  $items */
+    private function delivered(array $extra = [], string $status = 'delivered', ?array $items = null): Order
+    {
+        $order = app(OrderService::class)->create($extra + [
+            'channel' => 'messenger', 'phone' => '017'.random_int(10000000, 99999999), 'name' => 'T5 TEST', 'address_line' => 'House 1, Dhanmondi',
+            'zone_id' => (int) DB::table('delivery_zones')->where('system_key', 'inside_dhaka')->value('id'),
+            'items' => $items ?? collect(['A', 'B', 'C', 'D'])->map(fn ($n) => ['variant_id' => $this->v[$n]->id, 'qty' => 1])->all(),
+        ], $this->manager);
+        $order->forceFill(['moderator_id' => $this->agent->id, 'status_id' => OrderStatus::idFor($status)])->save();
+
+        return $order->fresh();
+    }
+
+    private function line(Order $o, string $n): int
+    {
+        return (int) DB::table('order_items')->where('order_id', $o->id)->where('variant_id', $this->v[$n]->id)->value('id');
+    }
+
+    /** @param  list<string>  $names */
+    private function lines(Order $o, array $names): array
+    {
+        return collect($names)->mapWithKeys(fn ($n) => [$this->line($o, $n) => 1])->all();
+    }
+
+    /** Asked by the manager (approved at once). Returns the refusal in words, or null when it went through. */
+    private function ask(Order $o, array $data): ?string
+    {
+        session()->forget('errors');
+        $this->actingAs($this->manager)->post(route('after-sales.ask', $o), $data + ['reason' => 'problem', 'item_back' => 'back', 'note' => 'T5 TEST']);
+        $errors = session('errors');
+
+        return $errors ? implode(' | ', $errors->all()) : null;
+    }
+
+    private function exchange(Order $o, array $names, array $extra = []): Order
+    {
+        $this->assertNull($this->ask($o, $extra + ['kind' => 'exchange', 'we_pay_delivery' => 1, 'items' => $this->lines($o, $names)]));
+
+        return Order::where('exchange_of_id', $o->id)->latest('id')->firstOrFail();
+    }
+
+    private function left(Order $o): float
+    {
+        return $this->svc->refundable($o->fresh());
+    }
+
+    private function cancel(Order $x): void
+    {
+        app(OrderStateMachine::class)->transition($x->fresh(), 'cancelled', $this->manager, 'user', (int) DB::table('status_reasons')->where('reason_type', 'cancel')->value('id'), 'T5 TEST cancel');
+    }
+
+    public function test_the_worth_of_exchanged_pieces_cannot_also_be_refunded(): void
+    {
+        $o = $this->delivered();
+        $this->assertEquals(1470, $this->left($o));
+
+        // One, then two, then the last: each is its own new order, and the money left on the first order goes down with it.
+        $x1 = $this->exchange($o, ['A']);
+        $this->assertEquals([500, 0], [(float) $x1->grand_total, (float) $x1->cod_amount]);
+        $this->assertEquals(970, $this->left($o));
+        $this->exchange($o, ['B', 'C']);
+        $this->assertEquals(270, $this->left($o));
+        $this->assertStringContainsString('only 0 left', $this->ask($o, ['kind' => 'exchange', 'items' => $this->lines($o, ['B'])]));
+        $x4 = $this->exchange($o, ['D'], ['we_pay_delivery' => 0]);
+        $this->assertEquals([270, 70], [(float) $x4->grand_total, (float) $x4->cod_amount]); // the customer pays this one's delivery
+        $this->assertEquals(70, $this->left($o));
+
+        // All four were sent again: the whole price cannot go back too. Only the delivery charge is left, once.
+        $this->assertStringContainsString('At most ৳70.00', $this->ask($o, ['kind' => 'refund', 'refund_delivery' => 1, 'amount' => 1470, 'item_back' => 'kept']));
+        $this->assertNull($this->ask($o, ['kind' => 'refund', 'refund_delivery' => 1, 'amount' => 70, 'item_back' => 'kept']));
+        $this->assertEquals(70, (float) $o->fresh()->refund_due);
+        $this->assertStringContainsString('already given back', $this->ask($o, ['kind' => 'refund', 'refund_delivery' => 1, 'amount' => 1, 'item_back' => 'kept']));
+
+        // The money of piece A now sits on its exchange order: when that parcel is bad too, it goes back there, once.
+        $x1->forceFill(['status_id' => OrderStatus::idFor('delivered')])->save();
+        $this->assertEquals(500, $this->left($x1));
+        $xl = (int) DB::table('order_items')->where('order_id', $x1->id)->value('id');
+        $this->assertStringContainsString('At most ৳500.00', $this->ask($x1, ['kind' => 'refund', 'amount' => 501, 'items' => [$xl => 1]]));
+        $this->assertNull($this->ask($x1, ['kind' => 'refund', 'amount' => 500, 'items' => [$xl => 1]]));
+        $this->assertEquals([0.0, 0.0], [$this->left($x1), $this->left($o)]);
+    }
+
+    public function test_a_refund_is_at_most_what_the_chosen_pieces_were_sold_for(): void
+    {
+        $o = $this->delivered();
+        // D is 200: not 1,400 for it. With the delivery charge ticked, 270.
+        $this->assertStringContainsString('At most ৳200.00 can go back for the pieces chosen', $this->ask($o, ['kind' => 'refund', 'amount' => 1400, 'items' => $this->lines($o, ['D'])]));
+        $this->assertStringContainsString('At most ৳270.00', $this->ask($o, ['kind' => 'refund', 'refund_delivery' => 1, 'amount' => 271, 'items' => $this->lines($o, ['D'])]));
+        $this->assertSame(0, DB::table('after_sales')->count()); // a refused ask leaves nothing behind
+        // Less is fine (a part of the price back, the customer keeps it).
+        $this->assertNull($this->ask($o, ['kind' => 'refund', 'amount' => 100, 'item_back' => 'kept', 'items' => $this->lines($o, ['D'])]));
+        // One, two, then the rest with the delivery: the whole 1,470 and not a taka more.
+        $this->assertNull($this->ask($o, ['kind' => 'refund', 'amount' => 500, 'items' => $this->lines($o, ['A'])]));
+        $this->assertNull($this->ask($o, ['kind' => 'refund', 'refund_delivery' => 1, 'amount' => 770, 'items' => $this->lines($o, ['B', 'C'])]));
+        $this->assertEquals([1370.0, 100.0], [(float) $o->fresh()->refund_due, $this->left($o)]);
+        $this->assertStringContainsString('Choose the pieces', $this->ask($o, ['kind' => 'refund', 'amount' => 100, 'item_back' => 'kept']));
+
+        // Exchange two, refund the other two: the rest of the money is only the delivery charge.
+        $o = $this->delivered();
+        $this->exchange($o, ['A', 'B']);
+        $this->assertNull($this->ask($o, ['kind' => 'refund', 'amount' => 500, 'items' => $this->lines($o, ['C', 'D'])]));
+        $this->assertEquals(70, $this->left($o));
+        $this->assertStringContainsString('At most ৳70.00', $this->ask($o, ['kind' => 'refund', 'refund_delivery' => 1, 'amount' => 970, 'item_back' => 'kept']));
+    }
+
+    public function test_an_exchange_parcel_that_never_reached_the_customer_did_not_happen(): void
+    {
+        $o = $this->delivered();
+        $x = $this->exchange($o, ['A']);
+        $this->assertEquals(970, $this->left($o));
+        $this->actingAs($this->manager)->get(route('after-sales.index', ['tab' => 'back']))->assertSee($o->order_no);
+
+        $this->cancel($x);
+        // Nothing is owed on the cancelled parcel (its credit was never cash), the piece is open again and so is its money.
+        $this->assertEquals(0, (float) $x->fresh()->refund_due);
+        $this->assertEquals(1, $this->svc->openQty($o->fresh())[$this->line($o, 'A')]['open']);
+        $this->assertEquals(1470, $this->left($o));
+        $this->assertDatabaseHas('order_notes', ['order_id' => $o->id, 'body' => 'Exchange order '.$x->order_no.' did not reach the customer (cancelled or returned): its pieces can be exchanged or refunded again here.']);
+        $this->get(route('after-sales.index', ['tab' => 'back']))->assertDontSee($o->order_no);
+        $this->get(route('orders.show', $o))->assertSee('new parcel did not reach the customer: can be asked again');
+        $this->get(route('refunds.index'))->assertDontSee($x->order_no);
+
+        // Asked again: a second new order, and the first order's money moves once.
+        $x2 = $this->exchange($o, ['A']);
+        $this->assertNotSame($x->id, $x2->id);
+        $this->assertEquals(970, $this->left($o));
+
+        // The same when the courier brings the new parcel back.
+        $x2->forceFill(['status_id' => OrderStatus::idFor('returned')])->save();
+        app(RefundService::class)->closed($x2->fresh());
+        $this->assertEquals([0.0, 1470.0], [(float) $x2->fresh()->refund_due, $this->left($o)]);
+
+        // But once the old piece is back with us, the exchange stands: the customer has neither piece nor money, so the credit is owed.
+        $o = $this->delivered();
+        $x = $this->exchange($o, ['A']);
+        $case = DB::table('after_sales')->where('exchange_order_id', $x->id)->first();
+        $this->post(route('after-sales.receive', $case->id), ['lines' => [DB::table('after_sale_items')->where('after_sale_id', $case->id)->value('id') => ['good' => 1]]])->assertSessionHas('success');
+        $this->cancel($x);
+        $this->assertEquals([500.0, 970.0], [(float) $x->fresh()->refund_due, $this->left($o)]);
+        $this->assertEquals(0, $this->svc->openQty($o->fresh())[$this->line($o, 'A')]['open']);
+    }
+
+    public function test_a_different_item_costs_or_gives_back_the_true_difference(): void
+    {
+        $reason = (int) DB::table('status_reasons')->where('reason_type', 'amendment')->value('id');
+        $swap = function (Order $x, string $to) use ($reason): Order {
+            app(OrderEditor::class)->request($x->fresh(), ['items' => [['variant_id' => $this->v[$to]->id, 'qty' => 1]]], $reason, $this->agent, $x->fresh()->lock_version);
+
+            return $x->fresh();
+        };
+
+        // Free delivery stays free when the item is changed. A (500) for D (200): 300 goes back to the customer.
+        $o = $this->delivered();
+        $x = $swap($this->exchange($o, ['A'], ['change_items' => 1]), 'D');
+        $this->assertSame('record_verified', OrderStatus::map()[$x->status_id]['key']);
+        $this->assertEquals([0, 200, 0, 300], [(float) $x->delivery_charge, (float) $x->grand_total, (float) $x->cod_amount, (float) $x->refund_due]);
+        $this->assertEquals(970, $this->left($o)); // the 500 left the first order whatever it became
+
+        // A (500) for E (800): the customer pays 300 more, nothing for the delivery.
+        $o = $this->delivered();
+        $x = $swap($this->exchange($o, ['A'], ['change_items' => 1]), 'E');
+        $this->assertEquals([0, 800, 300, 0], [(float) $x->delivery_charge, (float) $x->grand_total, (float) $x->cod_amount, (float) $x->refund_due]);
+
+        // The customer pays the delivery: it is charged before and after the change.
+        $o = $this->delivered();
+        $x = $this->exchange($o, ['A'], ['change_items' => 1, 'we_pay_delivery' => 0]);
+        $this->assertEquals([70, 70], [(float) $x->delivery_charge, (float) $x->cod_amount]);
+        $x = $swap($x, 'E');
+        $this->assertEquals([70, 870, 370], [(float) $x->delivery_charge, (float) $x->grand_total, (float) $x->cod_amount]);
+
+        // The 300 difference was given back, then the parcel was cancelled before it left: that 300 stays off the first order.
+        $o = $this->delivered();
+        $x = $swap($this->exchange($o, ['A'], ['change_items' => 1]), 'D');
+        $this->actingAs($this->manager)->post(route('refunds.refund', $x), ['amount' => 300, 'method_id' => (int) DB::table('payment_methods')->where('system_key', 'bkash')->value('id'), 'transaction_id' => 'T5TEST02'])->assertSessionHas('success');
+        $this->cancel($x);
+        $this->assertEquals([0.0, 1170.0], [(float) $x->fresh()->refund_due, $this->left($o)]);
+    }
+
+    public function test_a_discounted_order_counts_each_piece_at_what_was_paid_for_it(): void
+    {
+        // 200 off the whole order: 1,400 of items sold for 1,200, plus 70 delivery.
+        $o = $this->delivered(['order_discount' => 200]);
+        $this->assertEquals(1270, (float) $o->grand_total);
+        $this->assertEquals([428.57, 342.86, 257.14, 171.43], collect($this->svc->openQty($o))->pluck('unit')->all());
+
+        // Piece A was sold for 428.57, not 500.
+        $this->assertStringContainsString('At most ৳428.57', $this->ask($o, ['kind' => 'refund', 'amount' => 500, 'items' => $this->lines($o, ['A'])]));
+        // All four and the delivery: exactly what was paid.
+        $this->assertNull($this->ask($o, ['kind' => 'refund', 'refund_delivery' => 1, 'amount' => 1270, 'items' => $this->lines($o, ['A', 'B', 'C', 'D'])]));
+        $this->assertEquals([1270.0, 0.0], [(float) $o->fresh()->refund_due, $this->left($o)]);
+
+        // Exchanged: the new order carries the paid prices, is paid in full by the exchange, and only the delivery is left on the first.
+        $o = $this->delivered(['order_discount' => 200]);
+        $x = $this->exchange($o, ['A', 'B', 'C', 'D']);
+        $this->assertEquals([1200, 1200, 0, 0], [(float) $x->grand_total, (float) $x->advance_verified, (float) $x->cod_amount, (float) $x->refund_due]);
+        $this->assertEquals(70, $this->left($o));
+
+        // A discount on one line only: 2 x A for 900 (450 each), B untouched.
+        $o = $this->delivered(items: [['variant_id' => $this->v['A']->id, 'qty' => 2, 'line_discount' => 100], ['variant_id' => $this->v['B']->id, 'qty' => 1]]);
+        $this->assertEquals([450.0, 400.0], collect($this->svc->openQty($o))->pluck('unit')->all());
+        $x = $this->exchange($o, ['A']);
+        $this->assertEquals([450, 0], [(float) $x->grand_total, (float) $x->cod_amount]);
+        $this->assertEquals((float) $o->grand_total - 450, $this->left($o));
+    }
+
+    public function test_a_parcel_delivered_in_part_gives_only_the_kept_pieces(): void
+    {
+        // The customer kept A and B and paid 970; C and D came back.
+        $o = $this->delivered(status: 'partial_delivered');
+        $o->forceFill(['active_shipment_id' => DB::table('shipments')->insertGetId(['order_id' => $o->id, 'courier' => 'steadfast', 'consignment_id' => '900001',
+            'cod_amount' => 1470, 'collected_amount' => 970, 'is_active' => true, 'created_at' => now(), 'updated_at' => now()])])->save();
+
+        // Until the returned pieces are received nobody knows which were kept: refused in words, and the order says why.
+        $this->assertStringContainsString('Receive them on Returns first', $this->ask($o, ['kind' => 'exchange', 'items' => $this->lines($o, ['C'])]));
+        $this->actingAs($this->manager)->get(route('orders.show', $o))->assertSee('receive the returned pieces on Returns first')->assertDontSee('What does the customer get?');
+
+        app(ReturnService::class)->receive($o->fresh(), [$this->line($o, 'A') => 'kept', $this->line($o, 'B') => 'kept', $this->line($o, 'C') => 'good', $this->line($o, 'D') => 'good'], $this->manager);
+        $this->assertEquals([1, 1, 0, 0], collect($this->svc->openQty($o->fresh()))->pluck('open')->all());
+        $this->assertStringContainsString('only 0 left', $this->ask($o, ['kind' => 'exchange', 'items' => $this->lines($o, ['C'])]));
+
+        // A is sent again (500 leaves the 970), B and the delivery go back as money: nothing is left.
+        $this->exchange($o, ['A']);
+        $this->assertEquals(470, $this->left($o));
+        $this->assertNull($this->ask($o, ['kind' => 'refund', 'refund_delivery' => 1, 'amount' => 470, 'items' => $this->lines($o, ['B'])]));
+        $this->assertEquals(0, $this->left($o));
+    }
+
+    public function test_an_exchange_of_an_exchange_and_two_asks_at_once(): void
+    {
+        // The second parcel was bad too: a third is sent, and the money moves on with it.
+        $o = $this->delivered();
+        $x = $this->exchange($o, ['A']);
+        $x->forceFill(['status_id' => OrderStatus::idFor('delivered')])->save();
+        $x2 = $this->exchange($x->fresh(), ['A']);
+        $this->assertEquals([500, 0], [(float) $x2->grand_total, (float) $x2->cod_amount]);
+        $this->assertEquals([970.0, 0.0], [$this->left($o), $this->left($x)]);
+
+        // A moderator's exchange still waiting for a manager already holds its money: a refund of everything is refused meanwhile.
+        $o = $this->delivered();
+        $this->actingAs($this->agent)->post(route('after-sales.ask', $o), ['kind' => 'exchange', 'reason' => 'problem', 'item_back' => 'back', 'note' => 'T5 TEST', 'items' => $this->lines($o, ['A', 'B'])])->assertSessionHas('success');
+        $this->assertEquals(570, $this->left($o));
+        // Not approved: the pieces and the money are free again.
+        $this->actingAs($this->manager)->post(route('after-sales.decide', DB::table('after_sales')->where('order_id', $o->id)->value('id')), ['approve' => 0]);
+        $this->assertEquals(1470, $this->left($o));
+    }
+}

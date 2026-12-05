@@ -136,26 +136,26 @@ class AfterSaleTest extends TestCase
         $order = $this->delivered();
         $paid = (float) $order->grand_total;
         $this->actingAs($this->agent)->post(route('after-sales.ask', $order), [
-            'kind' => 'refund', 'reason' => 'problem', 'item_back' => 'kept', 'refund_delivery' => 1, 'amount' => 500, 'note' => 'T5 TEST: keep it, money back', 'items' => [$this->line($order, $this->honey) => 1],
+            'kind' => 'refund', 'reason' => 'problem', 'item_back' => 'kept', 'refund_delivery' => 1, 'amount' => 450, 'note' => 'T5 TEST: keep it, money back', 'items' => [$this->line($order, $this->honey) => 1],
         ])->assertSessionHas('success');
         $this->assertEquals(0, (float) $order->fresh()->refund_due); // not before a manager approves
 
         // More than was paid is refused in words.
-        $this->post(route('after-sales.ask', $order), ['kind' => 'refund', 'reason' => 'other', 'item_back' => 'kept', 'refund_delivery' => 1, 'amount' => $paid, 'note' => 'too much'])
+        $this->post(route('after-sales.ask', $order), ['kind' => 'refund', 'reason' => 'other', 'item_back' => 'kept', 'amount' => $paid, 'note' => 'too much', 'items' => [$this->line($order, $this->dates) => 3]])
             ->assertSessionHasErrors('amount');
 
         $case = DB::table('after_sales')->first();
         $this->actingAs($this->manager)->post(route('after-sales.decide', $case->id), ['approve' => 1])->assertSessionHas('success');
-        $this->assertEquals(500, (float) $order->fresh()->refund_due);
+        $this->assertEquals(450, (float) $order->fresh()->refund_due);
         $this->get(route('refunds.index'))->assertOk()->assertSee($order->order_no);
 
         $method = (int) DB::table('payment_methods')->where('system_key', 'bkash')->value('id');
-        $this->post(route('refunds.refund', $order), ['amount' => 500, 'method_id' => $method, 'transaction_id' => 'T5TEST01'])->assertSessionHas('success');
+        $this->post(route('refunds.refund', $order), ['amount' => 450, 'method_id' => $method, 'transaction_id' => 'T5TEST01'])->assertSessionHas('success');
         $this->assertEquals(0, (float) $order->fresh()->refund_due);
 
         DB::table('order_events')->insert(['order_id' => $order->id, 'from_status_id' => null, 'to_status_id' => $order->status_id, 'source' => 'system', 'created_at' => now()]);
         $row = app(OrderProfit::class)->orders(now()->toDateString(), now()->toDateString())->get()->firstWhere('id', $order->id);
-        $this->assertEquals($paid - 500, (float) $row->revenue);
+        $this->assertEquals($paid - 450, (float) $row->revenue);
     }
 
     public function test_only_delivered_orders_and_not_approved_frees_the_pieces(): void

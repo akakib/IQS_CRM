@@ -202,7 +202,7 @@ class SalesReportTest extends TestCase
         $this->assertSame(2, DB::table('sales_watch_items')->where('user_id', $owner->id)->count());
     }
 
-    public function test_the_daily_sheet_lists_what_left_the_shop_on_the_day_with_order_dates_and_the_stock_holds(): void
+    public function test_the_daily_sheet_lists_the_days_packed_parcels_against_the_handover_with_order_dates_and_the_stock_holds(): void
     {
         (new CatalogSeeder)->run();
         (new CustomerSeeder)->run();
@@ -213,57 +213,67 @@ class SalesReportTest extends TestCase
         $v = ProductVariant::firstWhere('sku', 'DATE-500');
         $owner = $this->owner(['name' => 'Rasel']);
         $status = fn (string $key) => OrderStatus::idFor($key);
-        // An order with its parcel; $givenAt: when it was given to the rider (null: still in the shop).
-        $make = function (string $channel, string $phone, string $name, $givenAt = null, string $now = 'handed_over') use ($v, $owner, $status) {
+        // An order with its parcel: when it was packed, when it was given to the rider (null: not yet), its status now.
+        $make = function (string $channel, string $phone, string $name, $packedAt = null, $givenAt = null, ?string $now = null) use ($v, $owner, $status) {
             $o = app(OrderService::class)->create(['channel' => $channel, 'phone' => $phone, 'name' => $name, 'address_line' => 'R', 'items' => [['variant_id' => $v->id, 'qty' => 2]]], $owner);
-            $s = DB::table('shipments')->insertGetId(['order_id' => $o->id, 'courier' => 'steadfast', 'consignment_id' => '33'.$o->id, 'cod_amount' => $o->grand_total, 'is_active' => 1, 'booked_at' => now()->subDay(), 'created_at' => now(), 'updated_at' => now()]);
-            DB::table('orders')->where('id', $o->id)->update(['active_shipment_id' => $s, 'confirmed_by' => $owner->id, 'delivery_charge' => 130, 'grand_total' => 1130, 'status_id' => $status($now)]);
+            $s = DB::table('shipments')->insertGetId(['order_id' => $o->id, 'courier' => 'steadfast', 'consignment_id' => '33'.$o->id, 'cod_amount' => $o->grand_total, 'is_active' => 1, 'booked_at' => now()->subDays(2), 'created_at' => now(), 'updated_at' => now()]);
+            DB::table('orders')->where('id', $o->id)->update(['active_shipment_id' => $s, 'confirmed_by' => $owner->id, 'delivery_charge' => 130, 'grand_total' => 1130, 'packed_at' => $packedAt,
+                'status_id' => $status($now ?? ($givenAt ? 'handed_over' : 'packed'))]);
             if ($givenAt) {
                 DB::table('order_events')->insert(['order_id' => $o->id, 'from_status_id' => $status('packed'), 'to_status_id' => $status('handed_over'), 'source' => 'scan', 'created_at' => $givenAt]);
             }
 
             return $o->fresh();
         };
-        $a = $make('web', '01711000001', 'মুসলিমা খাতুন', now());
-        $b = $make('messenger', '01711000002', 'Sadia', now());
-        $c = $make('whatsapp', '01711000003', 'Sanjida', now());
-        $d = $make('web', '01711000004', 'Gone', now(), 'cancelled');
+        $noon = today()->setTime(15, 0);
+        $a = $make('web', '01711000001', 'মুসলিমা খাতুন', $noon, now());
+        $b = $make('messenger', '01711000002', 'Sadia', $noon, now());
+        $c = $make('whatsapp', '01711000003', 'Sanjida', $noon, now());
+        $d = $make('web', '01711000004', 'Gone', $noon, now(), 'cancelled');
         DB::table('orders')->where('id', $a->id)->update(['advance_verified' => 1130, 'created_at' => now()->subDays(2)]);   // all paid before; placed 2 days ago
         DB::table('orders')->where('id', $b->id)->update(['advance_verified' => 500]);    // part paid
         DB::table('orders')->where('id', $c->id)->update(['advance_verified' => 130]);    // the delivery charge only
-        $old = $make('web', '01711000005', 'Left yesterday', now()->subDay());
-        // The rider came after midnight: given at 00:30 today, it belongs to yesterday's shop day.
-        $night = $make('web', '01711000007', 'After midnight', today()->setTime(0, 30));
-        // Booked and packed today, still in the shop: not a sale of the day yet.
-        $packed = $make('web', '01711000008', 'Still packed', null, 'packed');
-        $toPack = $make('web', '01711000009', 'To pack', null, 'confirmed');
+        // Packed today, the rider has not taken it: on the sheet, marked In the shop.
+        $stays = $make('web', '01711000008', 'Still packed', $noon);
+        // Packed yesterday and left behind, given today: listed below as packed on another day.
+        $late = $make('web', '01711000011', 'Packed before', $noon->copy()->subDay(), now());
+        $old = $make('web', '01711000005', 'Left yesterday', $noon->copy()->subDay(), now()->subDay());
+        // The rider came after midnight: packed last evening, given at 00:30 today, it belongs to yesterday's shop day.
+        $night = $make('web', '01711000007', 'After midnight', $noon->copy()->subDay(), today()->setTime(0, 30));
+        $toPack = $make('web', '01711000009', 'To pack', null, null, 'confirmed');
         $reason = fn (string $key) => DB::table('status_reasons')->where('system_key', $key)->value('id');
-        $stock = $make('web', '01711000006', 'No stock', null, 'hold');
+        $stock = $make('web', '01711000006', 'No stock', null, null, 'hold');
         DB::table('orders')->where('id', $stock->id)->update(['active_shipment_id' => null, 'hold_reason_id' => $reason('stock_out'), 'hold_note' => 'WAITING DATES']);
-        $advance = $make('web', '01711000010', 'No advance', null, 'hold');
+        $advance = $make('web', '01711000010', 'No advance', null, null, 'hold');
         DB::table('orders')->where('id', $advance->id)->update(['active_shipment_id' => null, 'hold_reason_id' => $reason('advance_wait'), 'hold_note' => 'HOLD FOR DC']);
 
         $r = $this->actingAs($owner)->get(route('sales-report.daily-sheet'))->assertOk();
-        $r->assertSee('Daily sales sheet')->assertSee('parcels given to the rider this day')->assertSee('মুসলিমা খাতুন')->assertSee($a->order_no)->assertSee('33'.$a->id)
+        $r->assertSee('Daily sales sheet')->assertSee('parcels packed this day, and whether the rider has them')->assertSee('মুসলিমা খাতুন')->assertSee($a->order_no)->assertSee('33'.$a->id)
             ->assertSee('Order date')->assertSee(now()->subDays(2)->format('d M'))
             ->assertSee('Full amount paid in advance')->assertSee('৳500 paid in advance')->assertSee('Delivery charge paid in advance')
-            ->assertSee('Cancelled after it left')->assertDontSee('Left yesterday')->assertDontSee('After midnight')->assertDontSee('Still packed')->assertDontSee($toPack->order_no)
-            ->assertSee('Still in the shop now')->assertSee('packed, waiting for the rider')
+            ->assertSee('Cancelled now')->assertDontSee('Left yesterday')->assertDontSee('After midnight')->assertDontSee($toPack->order_no)
+            // Packed against handed over: each packed parcel says where it is.
+            ->assertSee('Given')->assertSee('Still packed')->assertSee('In the shop')->assertSee('Packed this day, still in the shop')
+            ->assertSee('Given to the rider this day, packed on another day')->assertSee('Packed before')->assertSee('1 of them packed on another day')
             // Only the holds for stock belong on the sheet.
             ->assertSee('On hold for stock now')->assertSee('WAITING DATES')->assertDontSee('HOLD FOR DC')
             ->assertSee('Website')->assertSee('Messenger')->assertSee('WhatsApp')->assertSee('Rasel');
-        // Totals leave the cancelled one out: 3 orders of 1,130 each, 130 delivery each, 1,630 paid before.
+        // Packed today, the cancelled one left out: 4 orders of 1,130 each, 130 delivery each, 1,760 paid before.
         $t = $r->viewData('totals');
-        $this->assertSame([3, 3390.0, 390.0, 3000.0, 1760.0, 1630.0], [$t['orders'], (float) $t['amount'], (float) $t['delivery'], (float) $t['after'], (float) $t['advance'], (float) $t['cod']]);
+        $this->assertSame([4, 4520.0, 520.0, 4000.0, 1760.0, 2760.0], [$t['orders'], (float) $t['amount'], (float) $t['delivery'], (float) $t['after'], (float) $t['advance'], (float) $t['cod']]);
+        // Given today: 3 of today's and the one packed before. One of today's stays.
+        $this->assertSame([4, 4520.0, 1], [$r->viewData('given')['n'], (float) $r->viewData('given')['money'], $r->viewData('given')['earlier']]);
+        $this->assertSame([1, 1130.0], [$r->viewData('stays')['n'], (float) $r->viewData('stays')['money']]);
         $this->assertSame([1, 1], [(int) $r->viewData('inShop')['packed']->n, (int) $r->viewData('inShop')['toPack']->n]);
         // The dashboard's Handed over card counts the same parcels on the same shop day.
         $sales = app(SalesReport::class);
-        $this->assertSame(3, $sales->count('handed_over', today()->toDateString(), today()->toDateString()));
+        $this->assertSame(4, $sales->count('handed_over', today()->toDateString(), today()->toDateString()));
         $this->assertSame(2, $sales->count('handed_over', today()->subDay()->toDateString(), today()->subDay()->toDateString()));
-        // Yesterday's sheet has the parcel given after midnight too. One person, a day with nothing, rubbish for a date.
-        $this->get(route('sales-report.daily-sheet', ['day' => today()->subDay()->toDateString()]))->assertSee('Left yesterday')->assertSee('After midnight')->assertDontSee($a->order_no);
+        // Yesterday's sheet: its packed parcels, the one given after midnight as Given, the one left behind with the day it went.
+        $this->get(route('sales-report.daily-sheet', ['day' => today()->subDay()->toDateString()]))->assertSee('Left yesterday')->assertSee('After midnight')
+            ->assertSee('Packed before')->assertSee('Given '.today()->format('d M'))->assertDontSee($a->order_no);
         $this->get(route('sales-report.daily-sheet', ['person' => $owner->id]))->assertSee($a->order_no)->assertSee('Daily sales sheet · Rasel');
-        $this->get(route('sales-report.daily-sheet', ['day' => '2020-01-01']))->assertSee('No parcel was given to the rider on this day.');
+        $this->get(route('sales-report.daily-sheet', ['day' => '2020-01-01']))->assertSee('No parcel was packed on this day.');
         $this->get(route('sales-report.daily-sheet', ['day' => 'abc']))->assertOk()->assertSee($a->order_no);
         // No business name on it; the Sales report has the button.
         $r->assertDontSee('Iqbal')->assertDontSee('IQS');

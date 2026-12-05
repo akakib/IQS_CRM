@@ -66,6 +66,7 @@
             x-data="{
                 rows: {{ \Illuminate\Support\Js::from($initialVariants) }},
                 blank: {{ \Illuminate\Support\Js::from($blankPrices) }},
+                web: {{ \Illuminate\Support\Js::from((object) ($websiteLinks ?? [])) }},
                 add() { this.rows.push({ id: null, name: '', sku: '', barcode: '', shelf_code: '', unit: 'pcs', pack_qty: 1, weight_g: '', cost_price: '', size_qty: '', size_unit: '', stock_of_id: null, stock_units: '', is_active: true, prices: JSON.parse(JSON.stringify(this.blank)) }) },
             }">
             <div class="mb-4 flex items-start justify-between gap-3">
@@ -87,6 +88,8 @@
                             <div class="min-w-0 flex-1 basis-40">
                                 <p class="truncate font-semibold text-gray-900" x-text="row.name || @js(__('New variant'))"></p>
                                 <p class="truncate text-xs text-gray-500" x-text="(i === 0 ? @js(__('Main variant')) : @js(__('Variant')) + ' ' + (i + 1)) + (row.sku ? ' · ' + row.sku : '')"></p>
+                                {{-- Linked to the website (owner 2026-12-06): deleting it would lose its website orders, so the server refuses while it is live there. --}}
+                                <p x-show="row.id && web[row.id]" x-cloak class="mt-1 inline-flex items-center rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 ring-1 ring-blue-200" x-text="@js(__('On website')) + ' · ' + web[row.id]"></p>
                             </div>
                             @can('products.availability')
                                 <div x-show="row.id" class="grid w-full grid-cols-3 overflow-hidden rounded-lg border border-gray-300 text-center text-sm sm:w-auto">

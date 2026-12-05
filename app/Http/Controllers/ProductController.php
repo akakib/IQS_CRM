@@ -91,6 +91,12 @@ class ProductController extends Controller
 
     public function update(ProductRequest $request, Product $product): RedirectResponse
     {
+        // A variant removed in the form that is still on the website is refused, with the reason (WebsiteLinkGuard).
+        $kept = collect($request->validated('variants'))->pluck('id')->filter()->map(fn ($id) => (int) $id);
+        $removed = $product->variants()->pluck('id')->diff($kept);
+        if ($reasons = app(\App\Services\Catalog\WebsiteLinkGuard::class)->blockers($removed)) {
+            return back()->withInput()->withErrors(['variants' => $reasons]);
+        }
         $this->products->save($product, $request->validated(), $request->validated('variants'), $request->user()->id);
 
         return back()->with('success', __('Product ":name" saved.', ['name' => $product->name]));
@@ -98,6 +104,9 @@ class ProductController extends Controller
 
     public function destroy(Product $product): RedirectResponse
     {
+        if ($reasons = app(\App\Services\Catalog\WebsiteLinkGuard::class)->blockers($product->variants()->pluck('id'))) {
+            return back()->withErrors(['variants' => $reasons]);
+        }
         DB::transaction(function () use ($product) {
             $product->variants()->get()->each->delete();
             $product->delete();
@@ -168,6 +177,7 @@ class ProductController extends Controller
         return [
             'product' => $product,
             'variants' => $variants,
+            'websiteLinks' => \App\Services\Catalog\WebsiteLinkGuard::labels(collect($variants)->pluck('id')),
             'priceLists' => $lists,
             'categoryOptions' => Category::where('is_active', true)->orderBy('name')->pluck('name', 'id')->all(),
         ];

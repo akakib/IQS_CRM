@@ -24,6 +24,7 @@ class AfterSaleController extends Controller
             'reason' => ['required', Rule::in(array_keys(AfterSaleService::REASONS))],
             'item_back' => ['required', Rule::in(['back', 'kept'])],
             'we_pay_delivery' => ['nullable', 'boolean'],
+            'change_items' => ['nullable', 'boolean'],
             'refund_delivery' => ['nullable', 'boolean'],
             'amount' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
             'note' => ['required', 'string', 'min:3', 'max:500'],

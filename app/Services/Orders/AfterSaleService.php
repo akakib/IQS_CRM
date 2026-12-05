@@ -17,7 +17,9 @@ use Illuminate\Validation\ValidationException;
  * owner approves (their own request is approved at once).
  *   Exchange: a new order for the same pieces, linked by orders.exchange_of_id, paid by an "Exchange" credit worth
  *             the pieces, so the customer pays only the delivery (unless we pay it) or a difference if the items
- *             are changed on it. It starts at Record verified with the person who asked, and goes the normal way.
+ *             are changed on it. Once approved it is confirmed by itself and goes to booking and packaging (owner
+ *             2026-12-06: the customer asked for it, so no verification and no call); only when the customer wants a
+ *             different item or size (change_items) does it wait at Record verified for the person who asked.
  *   Refund:   the amount is owed on the order (OrderCalculator::applyPayments) and paid out on Payments > Refunds:
  *             give back (method, TrxID) or keep as the customer's credit.
  * Old pieces that come back are marked here: Good goes on the shelf, Damaged does not.
@@ -117,6 +119,7 @@ class AfterSaleService
                 'order_id' => $order->id, 'kind' => $data['kind'], 'reason' => $data['reason'],
                 'item_back' => $items ? $data['item_back'] : 'kept',
                 'we_pay_delivery' => $data['kind'] === 'exchange' && ! empty($data['we_pay_delivery']),
+                'change_items' => $data['kind'] === 'exchange' && ! empty($data['change_items']),
                 'refund_delivery' => $data['kind'] === 'refund' && ! empty($data['refund_delivery']),
                 'amount' => $amount, 'note' => $data['note'] ?? null, 'status' => 'pending', 'requested_by' => $by->id,
                 'created_at' => now(), 'updated_at' => now(),
@@ -167,7 +170,9 @@ class AfterSaleService
         $order = Order::find($case->order_id);
         if ($case->requested_by && (int) $case->requested_by !== $by->id) {
             $this->notifications->send('after_sale', $approve
-                ? ($exchange ? __(':no: exchange approved, new order :x is yours to send', ['no' => $order->order_no, 'x' => $exchange->order_no]) : __(':no: refund of ৳:a approved', ['no' => $order->order_no, 'a' => number_format((float) $case->amount)]))
+                ? ($exchange ? (OrderStatus::map()[$exchange->status_id]['key'] === 'record_verified'
+                    ? __(':no: exchange approved, new order :x waits for you to confirm', ['no' => $order->order_no, 'x' => $exchange->order_no])
+                    : __(':no: exchange approved, new order :x is confirmed', ['no' => $order->order_no, 'x' => $exchange->order_no])) : __(':no: refund of ৳:a approved', ['no' => $order->order_no, 'a' => number_format((float) $case->amount)]))
                 : __(':no: :what not approved', ['no' => $order->order_no, 'what' => $this->what($case)]),
                 null, ['link' => route('orders.show', $exchange ?? $order), 'subject' => ['order', $order->id], 'only' => true, 'user_ids' => [(int) $case->requested_by]]);
         }
@@ -230,8 +235,18 @@ class AfterSaleService
         ]);
         $new->forceFill(['exchange_of_id' => $order->id, 'moderator_id' => $asker->id, 'assigned_at' => now(), 'queue_since' => null])->save();
         $this->calculator->applyPayments($new->refresh());
-        // Known customer, delivered before: no verification; the person who asked calls and confirms it.
+        // Known customer, delivered before, and they asked for it: no verification and no call.
         $this->machine->transition($new, 'record_verified', $asker, 'system', null, __('Exchange for :no, approved by :n.', ['no' => $order->order_no, 'n' => $by->name]));
+        if ($case->change_items) {
+            $this->orders->note($new, 'system', __('The customer wants a different item or size: change the order, then confirm it.'), $by);
+        } else {
+            // Confirmed by itself: booking and packaging follow as on any order (an item out of stock puts it on hold).
+            try {
+                $this->machine->transition($new->refresh(), 'confirmed', $asker, 'system', null, __('Exchange: confirmed on approval, no call needed.'));
+            } catch (ValidationException $e) {
+                $this->orders->note($new->refresh(), 'system', __('Not confirmed by itself: :why Confirm it from the Call tab.', ['why' => collect($e->errors())->flatten()->join(' ')]), $by);
+            }
+        }
         DB::table('after_sales')->where('id', $case->id)->update(['exchange_order_id' => $new->id]);
         $this->orders->note($order, 'system', __('Exchange approved by :n: new order :x (pieces worth ৳:a paid by the exchange; delivery :d).', [
             'n' => $by->name, 'x' => $new->order_no, 'a' => number_format((float) $case->amount),

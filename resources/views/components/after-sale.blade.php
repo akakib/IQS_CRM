@@ -35,7 +35,7 @@
             @endphp
             <div x-data="{
                     open: @js($reopen), kind: @js(old('kind', '')), reason: @js(old('reason', 'problem')), back: @js(old('item_back', 'back')),
-                    wePay: @js((bool) old('we_pay_delivery', true)), refundDelivery: @js((bool) old('refund_delivery', false)),
+                    wePay: @js((bool) old('we_pay_delivery', true)), change: @js((bool) old('change_items', false)), refundDelivery: @js((bool) old('refund_delivery', false)),
                     qty: @js(collect($lines)->map(fn ($l, $id) => (float) old('items.'.$id, 0))->all()),
                     unit: @js(collect($lines)->map(fn ($l) => $l['unit'])->all()),
                     delivery: {{ (float) $order->delivery_charge }}, max: {{ $refundable }}, amount: @js(old('amount', '')), typed: @js(old('amount') !== null),
@@ -106,7 +106,12 @@
                                         <button type="button" @click="wePay = true" :class="wePay ? 'border-primary bg-primary-soft text-primary' : 'border-gray-300 text-gray-700'" class="h-8 rounded-lg border px-3 text-xs font-medium">{{ __('Free for the customer') }}</button>
                                         <button type="button" @click="wePay = false" :class="! wePay ? 'border-primary bg-primary-soft text-primary' : 'border-gray-300 text-gray-700'" class="h-8 rounded-lg border px-3 text-xs font-medium">{{ __('Customer pays it') }}</button>
                                     </div>
-                                    <p class="mt-2 text-xs text-gray-500">{{ __('A new order is made with the same pieces at the same price, paid by the exchange, so the customer pays only the delivery (or nothing). Change a size or item on the new order before confirming it: the customer pays or gets back the difference.') }}</p>
+                                    <label class="mt-4 flex items-center gap-2 text-sm text-gray-700">
+                                        <input type="checkbox" name="change_items" value="1" x-model="change" class="rounded border-gray-300 text-primary focus:ring-primary">
+                                        {{ __('Customer wants a different item or size') }}
+                                    </label>
+                                    <p x-show="! change" class="mt-2 text-xs text-gray-500">{{ __('A new order is made with the same pieces at the same price, paid by the exchange, so the customer pays only the delivery (or nothing). Once approved it is confirmed by itself and goes to booking and packaging: no call needed.') }}</p>
+                                    <p x-show="change" x-cloak class="mt-2 text-xs text-gray-500">{{ __('The new order waits in your Call tab: change the item or size on it, then confirm. The customer pays or gets back the difference.') }}</p>
                                 </div>
                             </template>
 

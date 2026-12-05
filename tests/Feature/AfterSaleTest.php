@@ -8,6 +8,7 @@ use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\User;
 use App\Services\Orders\OrderService;
+use App\Services\PermissionService;
 use App\Services\Reports\OrderProfit;
 use Database\Seeders\CatalogSeeder;
 use Database\Seeders\CustomerSeeder;
@@ -47,7 +48,7 @@ class AfterSaleTest extends TestCase
         $role->forceFill(['system_key' => 'manager'])->save();
         $this->manager = User::factory()->create(['name' => 'Boss']);
         $this->manager->roles()->attach($role->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
 
         Product::factory()->withVariant(600, ['sku' => 'DATE-500', 'stock_qty' => 10])->create(['name' => 'Dates']);
         Product::factory()->withVariant(400, ['sku' => 'HONEY-250', 'stock_qty' => 10])->create(['name' => 'Honey']);
@@ -93,7 +94,9 @@ class AfterSaleTest extends TestCase
         $this->post(route('after-sales.decide', $case->id), ['approve' => 1])->assertSessionHas('success');
 
         $new = Order::where('exchange_of_id', $order->id)->firstOrFail();
-        $this->assertSame('record_verified', OrderStatus::map()[$new->status_id]['key']);
+        // The customer asked for it: no verification, no call. Approved = confirmed, booked and on its way to packaging.
+        $this->assertSame('ready_for_packaging', OrderStatus::map()[$new->status_id]['key']);
+        $this->assertSame(1, DB::table('order_events')->where('order_id', $new->id)->where('to_status_id', OrderStatus::idFor('confirmed'))->count());
         $this->assertSame($this->agent->id, $new->moderator_id);
         $this->assertEquals(0, (float) $new->delivery_charge);
         $this->assertEquals(1200, (float) $new->grand_total);
@@ -114,13 +117,16 @@ class AfterSaleTest extends TestCase
     {
         $order = $this->delivered();
         $this->actingAs($this->manager)->post(route('after-sales.ask', $order), [
-            'kind' => 'exchange', 'reason' => 'not_liked', 'item_back' => 'back', 'we_pay_delivery' => 0, 'note' => 'T5 TEST: wants another', 'items' => [$this->line($order, $this->honey) => 1],
+            'kind' => 'exchange', 'reason' => 'not_liked', 'item_back' => 'back', 'we_pay_delivery' => 0, 'change_items' => 1, 'note' => 'T5 TEST: wants another', 'items' => [$this->line($order, $this->honey) => 1],
         ])->assertSessionHas('success');
 
         // A manager's own request is approved at once.
         $new = Order::where('exchange_of_id', $order->id)->firstOrFail();
         $this->assertGreaterThan(0, (float) $new->delivery_charge);
         $this->assertEquals((float) $new->delivery_charge, (float) $new->cod_amount);
+        // A different item or size is wanted: it waits for the moderator to change it, then confirm.
+        $this->assertSame('record_verified', OrderStatus::map()[$new->status_id]['key']);
+        $this->get(route('orders.show', $order))->assertSee('Customer wants a different item or size');
     }
 
     public function test_refund_keeping_the_item_waits_on_refunds_and_comes_off_revenue(): void

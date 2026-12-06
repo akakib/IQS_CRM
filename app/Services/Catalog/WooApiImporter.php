@@ -156,22 +156,19 @@ class WooApiImporter
 
     /**
      * A product saved on the website lists the sizes it has now (owner 2026-12-06): a size here linked to it that the
-     * website no longer has is turned off (not deleted: its orders and reports stay). A simple product has none of its
-     * own; a variable one with no sizes yet is half made, so nothing is turned off then. @return int sizes turned off
+     * website no longer has is turned off (not deleted: its orders and reports stay). Only a variable product with its
+     * sizes listed counts: while a size is being made the website still sends the product as simple, or as variable
+     * with no sizes, so those change nothing. @return int sizes turned off
      */
     public function hideGoneSizes(array $p): int
     {
-        $type = (string) ($p['type'] ?? '');
-        if (empty($p['id']) || ! array_key_exists('variations', $p) || ! in_array($type, ['simple', 'variable'], true)
-            || ($type === 'variable' && empty($p['variations']))) {
+        if (empty($p['id']) || ($p['type'] ?? '') !== 'variable' || empty($p['variations']) || ! is_array($p['variations'])) {
             return 0;
         }
         $keep = array_map('strval', (array) $p['variations']);
         $gone = DB::table('channel_product_links')->where('channel', 'woocommerce')->where('external_product_id', (string) $p['id'])
             ->get(['variant_id', 'external_variant_id'])
-            ->filter(fn ($l) => $type === 'variable'
-                ? $l->external_variant_id === null || ! in_array((string) $l->external_variant_id, $keep, true)
-                : $l->external_variant_id !== null)
+            ->filter(fn ($l) => $l->external_variant_id === null || ! in_array((string) $l->external_variant_id, $keep, true))
             ->pluck('variant_id');
 
         return $gone->isEmpty() ? 0 : ProductVariant::whereIn('id', $gone)->where('is_active', true)->update(['is_active' => false]);

@@ -211,8 +211,8 @@ class WebsiteApiTest extends TestCase
         $this->assertSame(['1kg', '2500.00'], [$kg->name, (string) $kg->prices()->first()->regular_price]);
         $send($parent + ['type' => 'variable', 'variations' => [402]], 'product.updated')->assertOk();
         $this->assertSame([false, true], [$size->fresh()->is_active, $kg->fresh()->is_active]);
-        // Made a simple product again: its sizes go off.
+        // While a size is being made the website still sends the product as simple: nothing goes off.
         $send($parent + ['type' => 'simple', 'variations' => []], 'product.updated')->assertOk();
-        $this->assertFalse($kg->fresh()->is_active);
+        $this->assertTrue($kg->fresh()->is_active);
     }
 }

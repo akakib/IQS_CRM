@@ -63,7 +63,8 @@ class StockController extends Controller
             $sizes = $canChange ? ProductVariant::query()->whereIn('product_id', $variants->pluck('product_id')->unique())
                 ->orderBy('sort_order')->orderBy('id')->get(['id', 'product_id', 'name', 'availability_status'])->groupBy('product_id') : collect();
 
-            $approver = StockIssueService::approves($u); // Out of stock: a yes of two, else only an ask
+            // Out of stock: the owner marks it, a manager gives a yes of two, anyone else only asks.
+            $approver = $u->isOwner() ? 'owner' : (StockIssueService::approves($u) ? 'manager' : null);
 
             return view('products.stock-simple', compact('variants', 'list', 'show', 'counts', 'canChange', 'sizes', 'approver'));
         }

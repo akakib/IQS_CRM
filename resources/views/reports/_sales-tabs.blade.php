@@ -6,7 +6,7 @@
     $link = fn (string $tab) => route('sales-report.index', $tab === 'all' ? $keep : ['tab' => $tab] + $keep);
 @endphp
 <x-tabs :active="$active" :tabs="[
-    'all' => [__('All sales'), $link('all')],
+    'all' => [__('Summary'), $link('all')], // was All sales (owner 2026-12-06)
     'team' => [__('Team'), $link('team')],
     'time' => [['hour' => __('By hour'), 'month' => __('By month')][$by] ?? __('By day'), $link('time')],
     'items' => [__('Top items'), $link('items')],

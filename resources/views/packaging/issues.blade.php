@@ -1,6 +1,6 @@
 <x-layouts.app :heading="__('Missing-item reports')">
-    <p class="mb-4 text-sm text-gray-500">{{ __('A packer said this item is out of stock, or someone asked to mark it out of stock. Out of stock needs a yes from two managers or owners; after the second yes it goes out of stock here and on the website, until then it still sells. Pre-order: it is coming. In stock: it is there; the request is closed and the orders held for it go back to packing by themselves.') }}</p>
-    @php $approver = \App\Services\Packaging\StockIssueService::approves(auth()->user()); @endphp
+    <p class="mb-4 text-sm text-gray-500">{{ __('A packer said this item is out of stock, or someone asked to mark it out of stock. Out of stock needs a yes from two managers, or the owner alone; then it goes out of stock here and on the website, until then it still sells. Pre-order: it is coming. In stock: it is there; the request is closed and the orders held for it go back to packing by themselves.') }}</p>
+    @php $approver = \App\Services\Packaging\StockIssueService::approves(auth()->user()); $owner = auth()->user()->isOwner(); @endphp
 
     @if ($reports->isEmpty())
         <x-empty-state :message="__('No open reports.')" />
@@ -18,12 +18,12 @@
                     <form method="POST" action="{{ route('packaging.issues.resolve', $r->id) }}" id="stock-issue-{{ $r->id }}" class="mt-3 flex flex-wrap items-center gap-2">
                         @csrf
                         <input type="hidden" name="decision" :value="d">
-                        @foreach (array_filter(['out_of_stock' => $approver && (int) $r->approved_by !== auth()->id() ? ($r->approved_by ? __('Out of stock (2nd yes)') : __('Out of stock (1st yes)')) : null, 'backorder' => __('Pre-order'), 'dismiss' => __('In stock')]) as $key => $label)
+                        @foreach (array_filter(['out_of_stock' => $approver && (int) $r->approved_by !== auth()->id() ? ($owner ? __('Out of stock') : ($r->approved_by ? __('Out of stock (2nd yes)') : __('Out of stock (1st yes)'))) : null, 'backorder' => __('Pre-order'), 'dismiss' => __('In stock')]) as $key => $label)
                             <button type="button" @click="d = @js($key)" class="rounded-full border px-3 py-1 text-xs" :class="d === @js($key) ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ $label }}</button>
                         @endforeach
                         <div x-show="d && d !== 'dismiss'"><x-date-input name="expected_restock_date" :min="now()->toDateString()" :placeholder="__('Expected date')" size="sm" /></div>
                         <x-button type="button" size="sm" x-bind:disabled="!d"
-                            @click="d === 'dismiss' || (d === 'out_of_stock' && {{ $r->approved_by ? 'false' : 'true' }}) ? $el.closest('form').submit() : $dispatch('open-confirm', { id: 'stock-issue-confirm', form: 'stock-issue-{{ $r->id }}', label: {{ \Illuminate\Support\Js::from($r->product) }}, verb: d === 'backorder' ? {{ \Illuminate\Support\Js::from(__('Pre-order')) }} : {{ \Illuminate\Support\Js::from(__('Out of stock')) }} })">{{ __('Save') }}</x-button>
+                            @click="d === 'dismiss' || (d === 'out_of_stock' && {{ $r->approved_by || $owner ? 'false' : 'true' }}) ? $el.closest('form').submit() : $dispatch('open-confirm', { id: 'stock-issue-confirm', form: 'stock-issue-{{ $r->id }}', label: {{ \Illuminate\Support\Js::from($r->product) }}, verb: d === 'backorder' ? {{ \Illuminate\Support\Js::from(__('Pre-order')) }} : {{ \Illuminate\Support\Js::from(__('Out of stock')) }} })">{{ __('Save') }}</x-button>
                     </form>
                 @endcan
             </div>

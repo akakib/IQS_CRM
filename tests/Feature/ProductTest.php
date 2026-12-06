@@ -161,16 +161,11 @@ class ProductTest extends TestCase
 
         $this->post('/products/availability', ['ids' => [$v->id], 'status' => 'out_of_stock', 'expected_restock_date' => now()->addDays(3)->toDateString()])
             ->assertSessionHas('success');
-        // One yes of two (owner 2026-12-06): still in stock, nothing sent to the website.
-        $this->assertSame('in_stock', $v->fresh()->availability_status);
-        $this->assertDatabaseMissing('channel_sync_jobs', ['variant_id' => $v->id]);
-        $second = $this->owner(['name' => 'Second Owner']);
-        $this->actingAs($second)->post('/products/availability', ['ids' => [$v->id], 'status' => 'out_of_stock'])->assertSessionHas('success');
-
+        // The owner needs nobody's yes (owner 2026-12-06).
         $v->refresh();
         $this->assertSame('out_of_stock', $v->availability_status);
-        $this->assertSame($second->id, $v->oos_marked_by);
-        $this->assertSame(now()->addDays(3)->toDateString(), $v->expected_restock_date->toDateString()); // the first yes's date is kept
+        $this->assertSame($this->owner->id, $v->oos_marked_by);
+        $this->assertSame(now()->addDays(3)->toDateString(), $v->expected_restock_date->toDateString());
         $this->assertDatabaseHas('availability_events', ['variant_id' => $v->id, 'from_status' => 'in_stock', 'to_status' => 'out_of_stock']);
 
         app(ChannelSync::class)->run();
@@ -290,8 +285,7 @@ class ProductTest extends TestCase
 
         // Owner: tap opens it, with the stock switch and the full form link; a stock change saves from it.
         $this->get('/products')->assertOk()->assertSee('open(', false)->assertSee('Edit in full form');
-        $this->postJson(route('products.availability.update'), ['ids' => [$variant->id], 'status' => 'out_of_stock'])->assertOk()->assertJsonPath('statuses.'.$variant->id, 'in_stock');
-        $this->actingAs($this->owner())->postJson(route('products.availability.update'), ['ids' => [$variant->id], 'status' => 'out_of_stock'])->assertOk()->assertJsonPath('statuses.'.$variant->id, 'out_of_stock');
+        $this->postJson(route('products.availability.update'), ['ids' => [$variant->id], 'status' => 'out_of_stock'])->assertOk()->assertJsonPath('statuses.'.$variant->id, 'out_of_stock');
         $this->assertSame('out_of_stock', $variant->fresh()->availability_status);
 
         // A moderator who may only look: no quick edit at all, and the stock change is refused.

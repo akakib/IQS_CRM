@@ -894,7 +894,7 @@ class PackagingController extends Controller
         return back()->with($result === 'same' ? 'error' : 'success', match ($result) {
             'first' => __('Your yes is saved. One more manager must approve before it goes out of stock; until then it still sells.'),
             'same' => __('You already approved: another manager must approve.'),
-            'out', 'already' => __('Approved by two people: out of stock now, here and on the website.'),
+            'out', 'already' => __('Out of stock now, here and on the website.'),
             default => __('Decided.'),
         });
     }

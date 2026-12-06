@@ -71,7 +71,7 @@ class SalesReportTest extends TestCase
         // The page: the three side by side, the chosen step's items, by day; Print / PDF and Excel.
         $this->actingAs($owner)->get(route('sales-report.index'))->assertOk()
             ->assertSeeInOrder(['Confirmed', '2', 'Packed', '1', 'Delivered', '1'])->assertSee('2 kg · 2 L')->assertSee('Where the orders came from')->assertSee('Messenger')
-            ->assertSeeInOrder(['All sales', 'Team', 'By hour', 'Top items', 'By category'])->assertDontSee('My list')->assertDontSee('Confirmed by hour');
+            ->assertSeeInOrder(['Summary', 'Team', 'By hour', 'Top items', 'By category'])->assertDontSee('My list')->assertDontSee('Confirmed by hour');
         $this->get(route('sales-report.index', ['tab' => 'items']))->assertOk()->assertSee('Dates 500g')->assertSee('1.5 kg')->assertDontSee('Where the orders came from');
         $this->get(route('sales-report.index', ['tab' => 'time']))->assertOk()->assertSee('Confirmed by hour');
 
@@ -227,7 +227,7 @@ class SalesReportTest extends TestCase
         $this->get(route('sales-report.print', ['tab' => 'items']))->assertSee('Delivery charge')->assertSee('Discount')->assertSee('Other lines and adjustments')
             ->assertSee('৳3,187.50')->assertSee('Total of the 3 orders');
         $this->get(route('sales-report.index', ['tab' => 'items']))->assertSee('৳3,187.50')->assertSee('From items to the confirmed money');
-        // Excel from All sales: every tab a sheet; from another tab: that tab alone.
+        // Excel from Summary: every tab a sheet; from another tab: that tab alone.
         $book = function (array $q) {
             $zip = new \ZipArchive;
             $zip->open($this->get(route('sales-report.excel', $q))->baseResponse->getFile()->getPathname());
@@ -241,7 +241,7 @@ class SalesReportTest extends TestCase
         $one = $book(['tab' => 'categories']);
         $this->assertStringContainsString('name="Categories"', $one);
         $this->assertStringNotContainsString('name="Orders"', $one);
-        // A tab carries over to the dates and the step. My list is gone (owner 2026-12-06): its address opens All sales.
+        // A tab carries over to the dates and the step. My list is gone (owner 2026-12-06): its address opens Summary.
         $this->get(route('sales-report.index', ['tab' => 'team']))->assertSee(route('sales-report.print', ['from' => $day, 'to' => $day, 'stage' => 'confirmed', 'tab' => 'team']));
         $this->get(route('sales-report.index', ['tab' => 'mine']))->assertOk()->assertSee('Where the orders came from')->assertDontSee('My list');
     }

@@ -573,7 +573,8 @@ class PackagingTest extends TestCase
     public function test_a_missing_item_goes_out_of_stock_on_the_website_only_after_a_manager_says_yes(): void
     {
         Artisan::call('notifications:sync');
-        $this->manager(); // a second manager is on the team before anyone says yes
+        $this->manager();
+        $this->manager(true); // two managers are on the team before anyone says yes
         DB::table('channel_product_links')->insert(['variant_id' => $this->dates->id, 'channel' => 'woocommerce', 'external_product_id' => '77', 'created_at' => now(), 'updated_at' => now()]);
         $a = $this->booked('01811111112', [['variant_id' => $this->dates->id, 'qty' => 2], ['variant_id' => $this->nuts->id, 'qty' => 1]]);
         $b = $this->booked('01811111113', [['variant_id' => $this->dates->id, 'qty' => 1]]);
@@ -591,19 +592,22 @@ class PackagingTest extends TestCase
         $this->assertSame(1, DB::table('app_notifications')->where('title', 'like', 'Item not found:%')->distinct()->count('subject_id'));
         $this->actingAs($this->desk)->get(route('packaging.issues'))->assertOk()->assertSee($a->order_no.', '.$b->order_no);
 
-        // The owner says Out of stock: one yes of two, nothing changes yet; the other managers are asked for the second.
+        // A manager says Out of stock: one yes of two, nothing changes yet; the others are asked for the second.
         $id = DB::table('stock_issue_reports')->where('order_id', $a->id)->value('id');
+        $this->actingAs($this->manager())->get(route('packaging.issues'))->assertSee('Out of stock (1st yes)');
         $this->post(route('packaging.issues.resolve', $id), ['decision' => 'out_of_stock'])->assertSessionHas('success');
         $this->assertSame('in_stock', $this->dates->fresh()->availability_status);
         $this->assertDatabaseMissing('channel_sync_jobs', ['variant_id' => $this->dates->id]);
-        $this->get(route('packaging.issues'))->assertSee('Out of stock: 1 of 2 approved ('.$this->desk->name.')')->assertSee('waiting for another manager')->assertDontSee('Out of stock (2nd yes)');
+        $this->get(route('packaging.issues'))->assertSee('Out of stock: 1 of 2 approved (Second Manager)')->assertSee('waiting for another manager')->assertDontSee('Out of stock (2nd yes)');
         $this->post(route('packaging.issues.resolve', $id), ['decision' => 'out_of_stock'])->assertSessionHas('error'); // the same person twice is not two
         $this->assertSame('in_stock', $this->dates->fresh()->availability_status);
-        $this->assertDatabaseHas('app_notifications', ['user_id' => $this->manager()->id, 'title' => 'Stock out: 1 of 2 approved: '.$this->dates->product->name]);
+        foreach ([$this->manager(true), $this->desk] as $asked) {
+            $this->assertDatabaseHas('app_notifications', ['user_id' => $asked->id, 'title' => 'Stock out: 1 of 2 approved: '.$this->dates->product->name]);
+        }
         $this->assertDatabaseMissing('app_notifications', ['user_id' => $this->packer->id, 'title' => 'Stock out: 1 of 2 approved: '.$this->dates->product->name]);
 
-        // A manager says the second yes: both asks answered, the item out of stock, the website told.
-        $this->actingAs($this->manager())->get(route('packaging.issues'))->assertSee('Out of stock (2nd yes)');
+        // Another manager says the second yes: both asks answered, the item out of stock, the website told.
+        $this->actingAs($this->manager(true))->get(route('packaging.issues'))->assertSee('Out of stock (2nd yes)');
         $this->post(route('packaging.issues.resolve', $id), ['decision' => 'out_of_stock'])->assertSessionHas('success');
         $this->assertSame(0, DB::table('stock_issue_reports')->where('status', 'open')->count());
         $this->assertSame('out_of_stock', $this->dates->fresh()->availability_status);
@@ -1092,9 +1096,7 @@ class PackagingTest extends TestCase
 
         $report = DB::table('stock_issue_reports')->value('id');
         $this->actingAs($this->packer)->post("/packaging/issues/{$report}", ['decision' => 'out_of_stock'])->assertForbidden();
-        $this->actingAs($this->desk)->post("/packaging/issues/{$report}", ['decision' => 'out_of_stock'])->assertSessionHas('success');
-        $this->assertSame('ready_for_packaging', $this->key($order)); // one yes of two
-        $this->actingAs($this->manager())->post("/packaging/issues/{$report}", ['decision' => 'out_of_stock'])->assertSessionHas('success');
+        $this->actingAs($this->desk)->post("/packaging/issues/{$report}", ['decision' => 'out_of_stock'])->assertSessionHas('success'); // the owner alone
 
         $this->assertSame('out_of_stock', $this->dates->fresh()->availability_status);
         $this->assertSame('hold', $this->key($order));
@@ -1121,7 +1123,7 @@ class PackagingTest extends TestCase
     {
         $type = DB::table('notification_types')->where('system_key', 'stock_changed')->value('id');
         $second = $this->outOfStock([$this->dates->id]);
-        // Everyone hears it, not the person who did it (the second yes).
+        // Everyone hears it, not the person who did it.
         $this->assertDatabaseHas('app_notifications', ['user_id' => $this->packer->id, 'type_id' => $type, 'title' => 'Out of stock: '.$this->dates->product->name]);
         $this->assertDatabaseMissing('app_notifications', ['user_id' => $second->id, 'type_id' => $type]);
 
@@ -1255,7 +1257,8 @@ class PackagingTest extends TestCase
         // A moderator the same; asking twice is still one card.
         $this->actingAs($moderator)->post('/products/availability', ['ids' => [$this->dates->id], 'status' => 'out_of_stock'])->assertSessionHas('success');
         $this->assertSame('in_stock', $this->dates->fresh()->availability_status);
-        $this->actingAs($this->desk)->get(route('packaging.issues'))->assertOk()->assertSee('Stock out request')->assertSee('Out of stock (1st yes)')
+        $this->actingAs($this->manager())->get(route('packaging.issues'))->assertOk()->assertSee('Out of stock (1st yes)');
+        $this->actingAs($this->desk)->get(route('packaging.issues'))->assertOk()->assertSee('Stock out request')->assertDontSee('Out of stock (1st yes)') // the owner: plain Out of stock
             ->assertSee('Reported by Ridoy T5 TEST, Mod T5 TEST', false);
 
         // Not even by another door: the missing-item decision, a typed count of 0.
@@ -1263,8 +1266,8 @@ class PackagingTest extends TestCase
         $this->actingAs($keeper)->post(route('packaging.issues.resolve', $report), ['decision' => 'out_of_stock'])->assertSessionHas('error');
         $this->assertSame('in_stock', $this->dates->fresh()->availability_status);
 
-        // The first yes (the owner), then the second (a manager): out of stock here and on the website, the booked order held.
-        $this->actingAs($this->desk)->post(route('packaging.issues.resolve', $report), ['decision' => 'out_of_stock'])->assertSessionHas('success');
+        // The first yes (a manager), then the second (another manager): out of stock here and on the website, the booked order held.
+        $this->actingAs($this->manager(true))->post(route('packaging.issues.resolve', $report), ['decision' => 'out_of_stock'])->assertSessionHas('success');
         $this->assertSame('in_stock', $this->dates->fresh()->availability_status);
         $this->actingAs($this->manager())->postJson(route('products.availability.update'), ['ids' => [$this->dates->id], 'status' => 'out_of_stock'])
             ->assertOk()->assertJsonPath('statuses.'.$this->dates->id, 'out_of_stock');
@@ -1273,10 +1276,14 @@ class PackagingTest extends TestCase
         $this->assertSame('hold', $this->key($order));
         $this->assertSame(0, DB::table('stock_issue_reports')->where('status', 'open')->count());
         $this->assertDatabaseHas('availability_events', ['variant_id' => $this->dates->id, 'to_status' => 'out_of_stock', 'user_id' => $this->manager()->id,
-            'note' => 'Approved by '.$this->desk->name.' and Second Manager']);
+            'note' => 'Approved by Third Manager and Second Manager']);
 
         // Stock in stays one tap, for the packer too.
         $this->actingAs($keeper)->postJson(route('products.availability.update'), ['ids' => [$this->dates->id], 'status' => 'in_stock'])->assertJsonPath('statuses.'.$this->dates->id, 'in_stock');
+
+        // The owner needs nobody (owner 2026-12-06): one tap, out at once, and the Stock page says Mark out of stock.
+        $this->actingAs($this->desk)->postJson(route('products.availability.update'), ['ids' => [$this->dates->id], 'status' => 'out_of_stock'])
+            ->assertJsonPath('statuses.'.$this->dates->id, 'out_of_stock')->assertJsonPath('message', '1 item is out of stock now, here and on the website.');
     }
 
     public function test_a_stock_out_request_turned_down_or_overtaken_by_stock_in_closes_and_the_asker_hears(): void
@@ -1289,7 +1296,7 @@ class PackagingTest extends TestCase
         // Asked, one yes, then a manager says In stock: closed, the first yes gone, the packer told.
         $this->actingAs($keeper)->post('/products/availability', ['ids' => [$this->dates->id], 'status' => 'out_of_stock']);
         $report = DB::table('stock_issue_reports')->where('status', 'open')->value('id');
-        $this->actingAs($this->desk)->post(route('packaging.issues.resolve', $report), ['decision' => 'out_of_stock']);
+        $this->actingAs($this->manager(true))->post(route('packaging.issues.resolve', $report), ['decision' => 'out_of_stock']);
         $this->actingAs($this->manager())->post(route('packaging.issues.resolve', $report), ['decision' => 'dismiss'])->assertSessionHas('success');
         $this->assertSame('in_stock', $this->dates->fresh()->availability_status);
         $this->assertSame(0, DB::table('stock_issue_reports')->where('status', 'open')->count());
@@ -1304,7 +1311,7 @@ class PackagingTest extends TestCase
         $this->actingAs($keeper)->post('/products/availability', ['ids' => [$this->dates->id], 'status' => 'backorder']);
         $this->post('/products/availability', ['ids' => [$this->dates->id], 'status' => 'in_stock']);
         $this->assertSame(0, DB::table('stock_issue_reports')->where('status', 'open')->count());
-        $this->actingAs($this->desk)->post('/products/availability', ['ids' => [$this->dates->id], 'status' => 'out_of_stock']);
+        $this->actingAs($this->manager(true))->post('/products/availability', ['ids' => [$this->dates->id], 'status' => 'out_of_stock']);
         $this->assertSame('in_stock', $this->dates->fresh()->availability_status); // a fresh first yes, not a second
     }
 
@@ -1422,28 +1429,37 @@ class PackagingTest extends TestCase
         $this->assertTrue($rows->contains(fn ($r) => $r['kind'] === 'status' && $r['why'] === 'In stock → Out of stock'));
         $this->travel(1)->minutes();
         $this->outOfStock([$this->dates->id], ['note' => 'Shelf empty']);
-        $note = 'Approved by '.$this->desk->name.' and Second Manager';
         $this->getJson('/products/stock/'.$this->dates->id.'/history')->assertJsonPath('rows.0.why', 'In stock → Out of stock')
-            ->assertJsonPath('rows.0.who', 'Second Manager')->assertJsonPath('rows.0.note', $note);
-        $this->get('/products/stock')->assertSee('Last change: Out of stock · Second Manager', false);
-        $this->get('/products/availability?status=out_of_stock')->assertSee('Out of stock · Second Manager', false);
+            ->assertJsonPath('rows.0.who', $this->desk->name)->assertJsonPath('rows.0.note', 'Shelf empty');
+        $this->get('/products/stock')->assertSee('Last change: Out of stock · '.$this->desk->name, false);
+        $this->get('/products/availability?status=out_of_stock')->assertSee('Out of stock · '.$this->desk->name, false);
     }
 
-    /** Out of stock needs two yeses (owner 2026-12-06): the desk (an owner) says the first, a manager the second. */
+    /** Out of stock: the owner (the desk) needs nobody's yes (owner 2026-12-06). */
     private function outOfStock(array $ids, array $extra = []): User
     {
         $this->actingAs($this->desk)->post('/products/availability', ['ids' => $ids, 'status' => 'out_of_stock'] + $extra);
-        $manager = $this->manager();
-        $this->actingAs($manager)->post('/products/availability', ['ids' => $ids, 'status' => 'out_of_stock']);
-        $this->actingAs($this->desk);
 
-        return $manager;
+        return $this->desk;
     }
 
     private ?User $secondManager = null;
 
-    private function manager(): User
+    private ?User $thirdManager = null;
+
+    /** A manager: a yes of two for Out of stock. $other: a second, different manager. */
+    private function manager(bool $other = false): User
     {
+        if ($other) {
+            if (! $this->thirdManager) {
+                $this->thirdManager = User::factory()->create(['name' => 'Third Manager']);
+                $this->thirdManager->roles()->attach(DB::table('roles')->where('system_key', 'manager')->value('id'));
+                $this->thirdManager->roles()->attach(DB::table('roles')->where('name', 'Packaging pages')->value('id') ?? $this->role(['packaging.view'], [], 'Packaging pages')->id);
+                app(PermissionService::class)->bump();
+            }
+
+            return $this->thirdManager;
+        }
         if (! $this->secondManager) {
             $this->secondManager = User::factory()->create(['name' => 'Second Manager']);
             // The Manager role (it has the stock out yes from the seeder) plus the packaging pages, as the managers have on the live system.
@@ -1699,10 +1715,10 @@ class PackagingTest extends TestCase
         $this->assertSame(9.1, (float) DB::table('return_items')->where('order_id', $a->id)->where('condition', 'damaged')->value('qty'));
 
         // A count can be a part too, and under one whole pack it cannot fill an order.
-        // Typed by a person it is one yes of two (owner 2026-12-06), and the counter is told; the second makes it out.
-        $this->actingAs($this->desk)->postJson('/products/stock/'.$this->dates->id, ['qty' => 0.9])->assertOk()
+        // Typed by a manager it is one yes of two (owner 2026-12-06), and the counter is told; the owner's count makes it out.
+        $this->actingAs($this->manager())->postJson('/products/stock/'.$this->dates->id, ['qty' => 0.9])->assertOk()
             ->assertJson(['qty' => 0.9, 'status' => 'in_stock', 'message' => 'Stock out request sent. It stays in stock and still sells until two managers approve.']);
-        $this->actingAs($this->manager())->postJson('/products/stock/'.$this->dates->id, ['qty' => 0.9])->assertOk()->assertJson(['status' => 'out_of_stock', 'message' => null]);
+        $this->actingAs($this->desk)->postJson('/products/stock/'.$this->dates->id, ['qty' => 0.9])->assertOk()->assertJson(['qty' => 0.9, 'status' => 'out_of_stock', 'message' => null]);
     }
 
     public function test_a_box_to_open_is_settled_when_the_order_is_packed_again(): void

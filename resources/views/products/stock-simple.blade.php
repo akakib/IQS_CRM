@@ -69,7 +69,7 @@
                                         </div>
                                     </template>
                                 </div>
-                                <p class="mt-3 text-base font-medium text-gray-900" x-text="(pick.out ? @js(__('Mark all sizes in stock?')) : @js($approver ? __('Approve all sizes out of stock?') : __('Ask to mark all sizes out of stock?')))"></p>
+                                <p class="mt-3 text-base font-medium text-gray-900" x-text="(pick.out ? @js(__('Mark all sizes in stock?')) : @js(match ($approver) { 'owner' => __('Mark all sizes out of stock?'), 'manager' => __('Approve all sizes out of stock?'), default => __('Ask to mark all sizes out of stock?') }))"></p>
                                 <div class="mt-2 grid grid-cols-2 gap-2">
                                     <button type="button" :disabled="busy" @click="change(pick.sizes.map(z => z.id))" class="h-12 rounded-xl text-base font-semibold text-white disabled:opacity-50" :class="pick.out ? 'bg-green-600' : 'bg-red-600'">{{ __('Yes, all sizes') }}</button>
                                     <button type="button" :disabled="busy" @click="change([pick.id])" class="h-12 rounded-xl border-2 text-base font-semibold disabled:opacity-50" :class="pick.out ? 'border-green-600 text-green-700' : 'border-red-600 text-red-700'" x-text="pick.size ? @js(__('No, only')) + ' ' + pick.size : @js(__('No, only this one'))"></button>
@@ -77,10 +77,10 @@
                             </div>
                         </template>
                         <template x-if="pick && pick.sizes.length <= 1">
-                            <button type="button" :disabled="busy" @click="change([pick.id])" class="mt-3 h-12 w-full rounded-xl text-base font-semibold text-white disabled:opacity-50" :class="pick?.out ? 'bg-green-600' : 'bg-red-600'" x-text="pick?.out ? @js(__('Mark in stock')) : @js($approver ? __('Approve out of stock') : __('Ask to mark out of stock'))"></button>
+                            <button type="button" :disabled="busy" @click="change([pick.id])" class="mt-3 h-12 w-full rounded-xl text-base font-semibold text-white disabled:opacity-50" :class="pick?.out ? 'bg-green-600' : 'bg-red-600'" x-text="pick?.out ? @js(__('Mark in stock')) : @js(match ($approver) { 'owner' => __('Mark out of stock'), 'manager' => __('Approve out of stock'), default => __('Ask to mark out of stock') })"></button>
                         </template>
                         {{-- Out of stock needs two managers (owner 2026-12-06): say so before the tap. --}}
-                        <p x-show="pick && !pick.out" class="mt-2 text-sm text-gray-600">{{ $approver ? __('Your yes is one of two: it goes out of stock, here and on the website, when another manager approves too.') : __('A request goes to the managers. It stays in stock and still sells until two of them approve.') }}</p>
+                        @if ($approver !== 'owner')<p x-show="pick && !pick.out" class="mt-2 text-sm text-gray-600">{{ $approver ? __('Your yes is one of two: it goes out of stock, here and on the website, when another manager approves too.') : __('A request goes to the managers. It stays in stock and still sells until two of them approve.') }}</p>@endif
                         <p x-show="error" class="mt-2 text-sm text-red-700" x-text="error"></p>
                         <button type="button" :disabled="busy" @click="pick = null" class="mt-2 h-11 w-full rounded-xl border border-gray-300 text-base text-gray-700">{{ __('Cancel') }}</button>
                     </div>

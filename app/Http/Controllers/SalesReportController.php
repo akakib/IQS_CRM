@@ -19,7 +19,7 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
  * Sales report: how many orders were confirmed, packed and delivered in the dates (side by side, against
  * the same number of days before), where they came from (channel, returning or new customer), by day
  * (by month past two months), the top items and the categories. Every number opens its orders in a popup
- * (orders()). The portions are tabs (All sales, Team, By hour, Top items, By category), and Print / PDF and Excel give
+ * (orders()). The portions are tabs (Summary, Team, By hour, Top items, By category), and Print / PDF and Excel give
  * the open tab for the chosen step, each list closed by totals that match the step's tile.
  */
 class SalesReportController extends Controller
@@ -99,7 +99,7 @@ class SalesReportController extends Controller
         ]);
     }
 
-    /** Excel of the open tab, the same rows and totals as its Print / PDF. From All sales: every tab, a sheet each (the orders first). */
+    /** Excel of the open tab, the same rows and totals as its Print / PDF. From Summary: every tab, a sheet each (the orders first). */
     public function excel(Request $request): BinaryFileResponse
     {
         [$from, $to, $stage, $tab] = $this->filters($request);
@@ -187,7 +187,7 @@ class SalesReportController extends Controller
                 'foot' => array_values(array_map(fn ($l) => [$l[0], $l[2] ? $weight : null, $l[2] && $cats->sum('pcs') > 0 ? (float) $cats->sum('pcs') : '', $l[1], ''], $lines)), 'note' => $note];
         }
 
-        // All sales: the orders of the step, one a row (who: packed by the packer, else whoever confirmed).
+        // Summary: the orders of the step, one a row (who: packed by the packer, else whoever confirmed).
         $statuses = OrderStatus::map();
         $limit = 100000;
         $orders = $this->sales->orderRows($stage, $from, $to, $limit);

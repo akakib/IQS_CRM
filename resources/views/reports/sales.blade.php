@@ -1,5 +1,5 @@
 {{-- Sales report: the three steps side by side (tap one: the rest of the page follows it and its orders open in the popup), and
-     under them the open tab (owner 2026-12-06): All sales (where the orders came from: returning or new customer, per channel),
+     under them the open tab (owner 2026-12-06): Summary (where the orders came from: returning or new customer, per channel),
      Team, By hour / day / month, Top items, By category. Print / PDF and Excel give the open tab for the chosen step.
      Every bar and every row with › opens its orders in the popup below (sales-report.orders). --}}
 @php
@@ -111,7 +111,7 @@
         <p class="-mt-3 mb-5 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{{ $packingNote }}</p>
     @endif
 
-    {{-- All sales: where the orders came from: returning or new customer, and per channel. --}}
+    {{-- Summary: where the orders came from: returning or new customer, and per channel. --}}
     @if ($tab === 'all')
     <section class="mb-5 rounded-2xl border border-gray-200 bg-white p-4">
         <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">

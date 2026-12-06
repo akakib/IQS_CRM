@@ -16,8 +16,9 @@ use Illuminate\Support\Facades\DB;
  * Pre-order (orders then move to Hold automatically) or dismisses it.
  *
  * Out of stock needs two people (owner 2026-12-06): anyone else only asks (an open report with no order), and two
- * different people with products.stock_out (Owner, Manager) must say yes before the item goes out here and on the
- * website (askOut). The first yes waits on the item's open reports (approved_by). In stock and Pre-order stay one tap.
+ * different managers (products.stock_out) must say yes before the item goes out here and on the website (askOut).
+ * The owner alone is enough. The first yes waits on the item's open reports (approved_by). In stock and Pre-order
+ * stay one tap.
  */
 class StockIssueService
 {
@@ -122,6 +123,13 @@ class StockIssueService
             }
             $first = DB::table('stock_issue_reports')->where('variant_id', $variantId)->where('status', 'open')->whereNotNull('approved_by')
                 ->first(['approved_by', 'approved_restock_date']);
+            // The owner needs nobody's yes (owner 2026-12-06): one tap marks it out.
+            if ($by->isOwner()) {
+                $this->products->setAvailability([$variantId], 'out_of_stock', $by->id, $expectedDate ?: $first?->approved_restock_date, $note);
+                $this->close($variantId, 'marked_out_of_stock', $by);
+
+                return ['out', null, null];
+            }
             if ($first && (int) $first->approved_by === $by->id) {
                 return ['same', null, null];
             }

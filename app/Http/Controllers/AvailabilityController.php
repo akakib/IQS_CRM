@@ -89,7 +89,7 @@ class AvailabilityController extends Controller
     private function outMessage(array $results): string
     {
         $lines = array_filter([
-            ($n = $results['out'] ?? 0) ? trans_choice('Approved by two people: :count item is out of stock now, here and on the website.|Approved by two people: :count items are out of stock now, here and on the website.', $n, ['count' => $n]) : null,
+            ($n = $results['out'] ?? 0) ? trans_choice(':count item is out of stock now, here and on the website.|:count items are out of stock now, here and on the website.', $n, ['count' => $n]) : null,
             ($n = $results['first'] ?? 0) ? trans_choice('Your yes is saved for :count item. One more manager must approve before it goes out of stock; until then it still sells.|Your yes is saved for :count items. One more manager must approve before they go out of stock; until then they still sell.', $n, ['count' => $n]) : null,
             ($n = $results['same'] ?? 0) ? __('You already approved: another manager must approve.') : null,
             ($n = $results['asked'] ?? 0) ? trans_choice('Stock out request sent for :count item. It stays in stock and still sells until two managers approve.|Stock out request sent for :count items. They stay in stock and still sell until two managers approve.', $n, ['count' => $n]) : null,

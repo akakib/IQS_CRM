@@ -21,6 +21,7 @@ use App\Services\Points\PointHooks;
 use App\Services\SettingsService;
 use App\Services\Work\BreakService;
 use App\Services\Work\DeskRules;
+use App\Services\Work\WorkCalendar;
 use Database\Seeders\CatalogSeeder;
 use Database\Seeders\CustomerSeeder;
 use Database\Seeders\OrderConfigSeeder;
@@ -89,6 +90,10 @@ class DeskTest extends TestCase
 
     private function act(Order $o, string $action, array $extra = [])
     {
+        if ($action === 'no_response' && auth()->id()) {
+            $this->proofCall($o->id, auth()->id()); // each try has its call proof
+        }
+
         return $this->post("/desk/{$o->id}/act", ['action' => $action, 'lock_version' => $o->fresh()->lock_version] + $extra);
     }
 
@@ -1326,5 +1331,147 @@ class DeskTest extends TestCase
         });
 
         $this->assertSame(0, Artisan::call('desk:tick'));
+    }
+
+    /** Owner 2026-12-06: No response needs the call's recording or screenshot, a new one for each try. */
+    public function test_no_response_needs_the_proof_of_the_call_and_each_try_its_own(): void
+    {
+        $a = $this->web();
+        app(OrderStateMachine::class)->transition($a, 'record_verified', null, 'rule');
+        $this->actingAs($this->mahim)->post('/desk/next');
+        $post = fn () => $this->post("/desk/{$a->id}/act", ['action' => 'no_response', 'lock_version' => $a->fresh()->lock_version]);
+
+        // Nothing saved with the call: refused in words, the order stays where it is.
+        $post()->assertSessionHasErrors(['order' => 'No response needs the proof of the call. Press No response, pick No answer, add the call recording or a screenshot of the call log, then Save.']);
+        $this->assertSame('record_verified', $this->key($a));
+        // A call with no file, a Talked call with a file, a colleague's call: none of them is the proof.
+        DB::table('customer_calls')->insert(['order_id' => $a->id, 'phone' => '01700000000', 'direction' => 'out', 'user_id' => $this->mahim->id, 'started_at' => now(), 'outcome' => 'no_answer']);
+        $this->proofCall($a->id, $this->mahim->id, 'answered');
+        $this->proofCall($a->id, $this->rima->id);
+        $post()->assertSessionHasErrors('order');
+        $this->assertSame(0, (int) $a->fresh()->no_response_count);
+
+        // The button opens the call panel (No answer and the file) instead of marking at once.
+        $this->get(route('desk.index', ['tab' => 'call', 'order' => $a->id]))->assertOk()
+            ->assertSee('data-desk-action="no_response"', false)->assertSee('call-then-no-response', false)->assertSee('No response needs it');
+
+        $first = $this->proofCall($a->id, $this->mahim->id);
+        $post()->assertSessionHasNoErrors();
+        $this->assertSame('no_answer', $this->key($a));
+        $this->assertSame([$first], $this->desk()->proofTries($a->id));
+
+        // The next try: the first proof does not count again.
+        $this->travelTo($a->fresh()->next_call_at->copy()->addMinute());
+        $post()->assertSessionHasErrors('order');
+        $this->assertSame(1, (int) $a->fresh()->no_response_count);
+        $this->proofCall($a->id, $this->mahim->id, 'busy');
+        $post()->assertSessionHasNoErrors();
+        $this->assertSame(2, (int) $a->fresh()->no_response_count);
+
+        // Switched off in Settings: the plain button again, marked at once as before.
+        app(SettingsService::class)->set(['desk.no_response_proof' => false]);
+        $this->travelTo($a->fresh()->next_call_at->copy()->addMinute());
+        $this->get(route('desk.index', ['tab' => 'call', 'order' => $a->id]))->assertOk()->assertDontSee('data-desk-action="no_response"', false)->assertSee('value="no_response"', false);
+        $post()->assertSessionHasNoErrors();
+        $this->assertSame(3, (int) $a->fresh()->no_response_count);
+    }
+
+    /** Owner 2026-12-06: a due call stays with its person through a short break or quiet minutes; it moves only when they are really away. */
+    public function test_a_due_call_stays_with_its_person_unless_they_are_really_away_and_comes_home_again(): void
+    {
+        $o = $this->web();
+        $this->desk()->assign($o->id, $this->mahim->id, 'claimed');
+        app(OrderStateMachine::class)->transition($o->fresh(), 'record_verified', $this->mahim);
+        app(OrderStateMachine::class)->transition($o->fresh(), 'no_answer', $this->mahim);
+        DB::table('orders')->where('id', $o->id)->update(['next_call_at' => now()->subMinute()]);
+        $seen = fn (User $u, int $minutesAgo) => DB::table('users')->where('id', $u->id)->update(['last_seen_at' => now()->subMinutes($minutesAgo)]);
+        $home = fn () => DB::table('orders')->where('id', $o->id)->update(['moderator_id' => $this->mahim->id, 'covered_for_id' => null]);
+        $holder = fn () => [(int) $o->fresh()->moderator_id, $o->fresh()->covered_for_id];
+        $seen($this->rima, 0);
+
+        // Quiet for 15 minutes (not "active" any more): it stays.
+        $seen($this->mahim, 15);
+        $this->assertSame(0, $this->desk()->coverAway());
+        // On a break for 10 minutes: it stays.
+        $break = DB::table('staff_breaks')->insertGetId(['user_id' => $this->mahim->id, 'started_at' => now()->subMinutes(10), 'counts_as_break' => true]);
+        DB::table('users')->where('id', $this->mahim->id)->update(['current_break_id' => $break]);
+        $this->assertSame(0, $this->desk()->coverAway());
+        $this->assertSame([$this->mahim->id, null], $holder());
+
+        // A long break (the cover minutes, 30): Rima calls it; it stays Mahim's order.
+        DB::table('staff_breaks')->where('id', $break)->update(['started_at' => now()->subMinutes(31)]);
+        $this->assertSame(1, $this->desk()->coverAway());
+        $this->assertSame([$this->rima->id, $this->mahim->id], $holder());
+
+        // In the shift but gone from the system for that long: the same.
+        $home();
+        DB::table('users')->where('id', $this->mahim->id)->update(['current_break_id' => null]);
+        $seen($this->mahim, 31);
+        $this->assertSame(1, $this->desk()->coverAway());
+        $this->assertSame([$this->rima->id, $this->mahim->id], $holder());
+
+        // Rima goes away while Mahim is at work again: it comes home, nobody's cover any more.
+        $seen($this->mahim, 0);
+        $seen($this->rima, 40);
+        $this->assertSame(1, $this->desk()->coverAway());
+        $this->assertSame([$this->mahim->id, null], $holder());
+        $this->assertDatabaseHas('order_notes', ['order_id' => $o->id, 'body' => 'Rima is away: back with Mahim, whose order it is.']);
+        // Both at work: nothing moves, however often the minute job runs.
+        $seen($this->rima, 0);
+        $this->assertSame(0, $this->desk()->coverAway());
+        $this->assertSame(0, $this->desk()->coverAway());
+
+        // No shift today (an off day): away at once, even seen a minute ago.
+        DB::table('work_schedules')->insert(['user_id' => $this->mahim->id, 'weekday' => 2, 'start_time' => '09:00', 'end_time' => '22:00', 'effective_from' => '2026-10-01']);
+        $this->app->forgetInstance(WorkCalendar::class);
+        $this->app->forgetInstance(DeskService::class);
+        $this->assertSame(1, $this->desk()->coverAway());
+        $this->assertSame([$this->rima->id, $this->mahim->id], $holder());
+        DB::table('work_schedules')->where('user_id', $this->mahim->id)->delete();
+        $this->app->forgetInstance(WorkCalendar::class);
+        $this->app->forgetInstance(DeskService::class);
+
+        // The office just opened (09:10) and Mahim was last here yesterday: not away yet; half an hour in, away.
+        $home();
+        $this->travelTo(Carbon::parse('2026-10-05 09:10:00'));
+        DB::table('orders')->where('id', $o->id)->update(['next_call_at' => now()->subMinute()]);
+        DB::table('users')->where('id', $this->mahim->id)->update(['last_seen_at' => '2026-10-04 21:00:00']);
+        $seen($this->rima, 0);
+        $this->assertSame(0, $this->desk()->coverAway());
+        $this->travelTo(Carbon::parse('2026-10-05 09:31:00'));
+        $seen($this->rima, 0);
+        $this->assertSame(1, $this->desk()->coverAway());
+    }
+
+    /** Owner 2026-12-06: could not reach the customer after 4 tries, each with its proof: the cancel cuts no point. */
+    public function test_an_unreachable_cancel_cuts_no_point_once_four_tries_have_their_call_proof(): void
+    {
+        app(SettingsService::class)->set(['desk.no_response_returns' => '30,300,1440']);
+        $run = function (int $tryWithoutProof) {
+            $a = $this->web();
+            app(OrderStateMachine::class)->transition($a, 'record_verified', null, 'rule');
+            $this->desk()->assign($a->id, $this->mahim->id, 'claimed');
+            $this->actingAs($this->mahim);
+            foreach ([1, 2, 3, 4] as $try) {
+                $this->travelTo(($a->fresh()->next_call_at ?? now())->copy()->addMinute());
+                if ($try === $tryWithoutProof) {
+                    $this->desk()->noResponse($a->fresh(), $this->mahim); // a try from before the rule: no proof with it
+                } else {
+                    $this->act($a, 'no_response')->assertSessionHasNoErrors();
+                }
+            }
+            $this->assertSame('cancelled', $this->key($a));
+
+            return $a;
+        };
+
+        $a = $run(0);
+        $this->assertSame(0, DB::table('point_ledger')->where('order_id', $a->id)->where('trigger_key', 'order_cancelled')->count());
+        $this->assertDatabaseHas('order_notes', ['order_id' => $a->id, 'body' => 'No point cut: the customer could not be reached in 4 calls, each with its proof.']);
+
+        // Only 3 of the 4 tries have a proof: the cancel point is cut as before.
+        $b = $run(2);
+        $this->assertSame(-1.0, (float) DB::table('point_ledger')->where('order_id', $b->id)->where('trigger_key', 'order_cancelled')->sum('points'));
+        $this->assertDatabaseMissing('order_notes', ['order_id' => $b->id, 'body' => 'No point cut: the customer could not be reached in 4 calls, each with its proof.']);
     }
 }

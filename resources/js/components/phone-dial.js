@@ -31,10 +31,12 @@ export default function phoneDial(phone, orderId = null, urls = {}) {
         thenConfirm: false,
         clockless: false,
         talked: !!urls.talked,
+        proofName: '',
 
         init() {
             if (!this.orderId) return;
             this.$watch('sheet', (open) => { if (!open && !this.saving) this.thenConfirm = false; });
+            window.addEventListener('proof-changed', (e) => { if (e.detail?.id === urls.proof) this.proofName = e.detail.name || ''; });
             // Back on this order with its call not saved yet: the panel comes back.
             // Only the person who started it, and only while the server says it is still to be saved
             // (saved on another device, or the order already moved on there: forgotten here too).
@@ -86,6 +88,17 @@ export default function phoneDial(phone, orderId = null, urls = {}) {
             if (!this.form.outcome) this.form.outcome = 'answered';
         },
 
+        // No response on the desk: the call is logged first (No answer, with its recording or screenshot), then the order is marked.
+        askNoResponse() {
+            if (!this.after) this.clockless = true;
+            this.started();
+            if (!this.form.outcome || this.form.outcome === 'answered') this.form.outcome = 'no_answer';
+        },
+
+        // On the desk, a No answer or Busy call marks the order No response, and that needs the proof (Settings can switch it off: then no such button).
+        noResponseButton() { return document.querySelector('[data-desk-action=no_response]'); },
+        proofNeeded() { return (this.form.outcome === 'no_answer' || this.form.outcome === 'busy') && !this.proofName && !!this.noResponseButton(); },
+
         // The call was not really made (pressed by mistake) or cannot be finished: stop carrying it. Nothing is saved.
         discard() {
             this.after = false; this.sheet = false; this.callId = null; this.starting = null; this.startedAt = null;
@@ -93,12 +106,14 @@ export default function phoneDial(phone, orderId = null, urls = {}) {
             try { localStorage.removeItem(LIVE); } catch {}
         },
 
-        confirmOrder() {
+        confirmOrder() { this.submitDesk('confirm'); },
+
+        submitDesk(action) {
             const f = document.getElementById('desk-act');
             if (!f) return;
             f.querySelectorAll('input[name=action]').forEach((i) => i.remove());
             const a = document.createElement('input');
-            a.type = 'hidden'; a.name = 'action'; a.value = 'confirm';
+            a.type = 'hidden'; a.name = 'action'; a.value = action;
             f.appendChild(a);
             f.requestSubmit();
         },
@@ -106,6 +121,7 @@ export default function phoneDial(phone, orderId = null, urls = {}) {
         async save() {
             this.error = '';
             if (!this.form.outcome) { this.error = 'Pick what happened.'; return; }
+            if (this.proofNeeded()) { this.error = 'Add the call recording or a screenshot of the call log. No response needs it.'; return; }
             this.saving = true;
             try {
                 if (!this.callId) await (this.starting || this.started());
@@ -133,11 +149,15 @@ export default function phoneDial(phone, orderId = null, urls = {}) {
                 this.starting = null;
                 this.startedAt = null;
                 this.form = blank();
+                this.proofName = '';
                 try { localStorage.removeItem(LIVE); } catch {}
                 window.dispatchEvent(new CustomEvent('proof-clear', { detail: urls.proof }));
                 this.thenConfirm = false;
                 if (confirm) this.confirmOrder();
-                else if (outcome === 'no_answer' || outcome === 'busy') document.querySelector('[form=desk-act][name=action][value=no_response]')?.click();
+                else if (outcome === 'no_answer' || outcome === 'busy') {
+                    if (this.noResponseButton()) this.submitDesk('no_response');
+                    else document.querySelector('[form=desk-act][name=action][value=no_response]')?.click();
+                }
                 else if (outcome === 'wrong') window.dispatchEvent(new CustomEvent('desk-cancel-wrong'));
             } catch {
                 this.error = 'Could not save. Check the connection.';

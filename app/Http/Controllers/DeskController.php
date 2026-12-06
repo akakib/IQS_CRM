@@ -468,7 +468,7 @@ class DeskController extends Controller
                 $message = __(':no confirmed. Booking the courier.', ['no' => $order->order_no]);
                 break;
             case 'no_response':
-                $message = $this->desk->noResponse($order, $user, $note) === 'cancelled'
+                $message = $this->desk->noResponse($order, $user, $note, true) === 'cancelled'
                     ? __(':no cancelled: customer could not be reached.', ['no' => $order->order_no])
                     : __('No response saved. It will come back to your Call tab.');
                 break;

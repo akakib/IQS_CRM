@@ -5,6 +5,11 @@ namespace App\Services\Points;
 use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Models\User;
+use App\Services\Customers\CustomerStats;
+use App\Services\Orders\DeskService;
+use App\Services\Orders\OrderTimeline;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -33,6 +38,11 @@ class PointHooks
         if ($trigger === 'order_cancelled' && DB::table('fake_order_reports')->where('order_id', $order->id)->where('status', 'approved')->exists()) {
             $trigger = null;
         }
+        // Could not reach the customer after enough tries, each with its call proof (owner 2026-12-06): an honest
+        // effort, so the cancel cuts no point and nobody needs to park the order to dodge it.
+        if ($trigger === 'order_cancelled' && $this->reachedOutEnough($order)) {
+            $trigger = null;
+        }
         if ($trigger) {
             $this->engine->fire($trigger, $order, $this->context($trigger, $order, $actor), $this->people($trigger, $order, $actor));
             if ($trigger === 'order_confirmed') {
@@ -53,7 +63,7 @@ class PointHooks
      * "Test on an order": the inputs each trigger would see for this order now,
      * and which rules would match. Writes nothing.
      *
-     * @return array<string, array{context: array, rules: \Illuminate\Support\Collection}>
+     * @return array<string, array{context: array, rules: Collection}>
      */
     public function preview(Order $order): array
     {
@@ -167,7 +177,7 @@ class PointHooks
     {
         $taken = DB::table('order_assignments')->where('order_id', $order->id)->orderBy('id')->value('started_at');
 
-        return round($order->created_at->diffInSeconds($taken ? \Illuminate\Support\Carbon::parse($taken) : now(), true) / 60, 1);
+        return round($order->created_at->diffInSeconds($taken ? Carbon::parse($taken) : now(), true) / 60, 1);
     }
 
     private function minutesSinceClaim(Order $order): ?float
@@ -176,7 +186,7 @@ class PointHooks
         $confirmedAt = DB::table('order_events')->where('order_id', $order->id)->where('to_status_id', OrderStatus::idFor('confirmed'))->orderByDesc('id')->value('created_at');
 
         // Net: time the customer made us wait (No answer, On hold) is not counted against the moderator.
-        return $claimedAt ? round(app(\App\Services\Orders\OrderTimeline::class)->netSeconds($order->id, \Illuminate\Support\Carbon::parse($claimedAt), $confirmedAt ? \Illuminate\Support\Carbon::parse($confirmedAt) : now()) / 60, 1) : null;
+        return $claimedAt ? round(app(OrderTimeline::class)->netSeconds($order->id, Carbon::parse($claimedAt), $confirmedAt ? Carbon::parse($confirmedAt) : now()) / 60, 1) : null;
     }
 
     private function confirmedByRule(Order $order): bool
@@ -196,7 +206,7 @@ class PointHooks
             ->get(['status_id', 'created_at']);
 
         return [
-            'repeat_customer' => DB::table('orders as o')->where('o.id', $order->id)->whereRaw(\App\Services\Customers\CustomerStats::repeatBeforeSql('o'))->exists(),
+            'repeat_customer' => DB::table('orders as o')->where('o.id', $order->id)->whereRaw(CustomerStats::repeatBeforeSql('o'))->exists(),
             'own_entry' => $order->channel !== 'web' && $order->moderator_id && (int) $order->created_by === (int) $order->moderator_id,
             'days_since_last_order' => $previous->isNotEmpty() ? round($order->created_at->diffInHours($previous->first()->created_at, true) / 24, 1) : null,
         ];
@@ -219,6 +229,26 @@ class PointHooks
     private function minutesSinceRelease(Order $order): ?float
     {
         return $order->packaging_sent_at ? round(now()->diffInSeconds($order->packaging_sent_at, true) / 60, 1) : null;
+    }
+
+    /** Cancelled as Could not reach customer, with the set number of No response tries that have their call proof. */
+    private function reachedOutEnough(Order $order): bool
+    {
+        $need = (int) settings('points.unreachable_proof_calls');
+        $reasonId = DB::table('order_events')->where('order_id', $order->id)->orderByDesc('id')->value('reason_id');
+        if ($need < 1 || ! $reasonId || DB::table('status_reasons')->where('id', $reasonId)->value('system_key') !== 'unreachable') {
+            return false;
+        }
+        $tries = count(app(DeskService::class)->proofTries($order->id));
+        if ($tries < $need) {
+            return false;
+        }
+        DB::table('order_notes')->insert([
+            'order_id' => $order->id, 'note_type' => 'system', 'body' => __('No point cut: the customer could not be reached in :n calls, each with its proof.', ['n' => $tries]),
+            'status_at_time_id' => $order->status_id, 'user_id' => null, 'created_at' => now(),
+        ]);
+
+        return true;
     }
 
     private function lastReasonBlame(Order $order): string

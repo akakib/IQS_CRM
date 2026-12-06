@@ -8,10 +8,14 @@ use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\Orders\AvailabilityEffects;
 use App\Services\Orders\DeskService;
+use App\Services\Orders\OrderEditor;
 use App\Services\Orders\OrderService;
 use App\Services\Orders\OrderStateMachine;
 use App\Services\Orders\VerificationEngine;
+use App\Services\PermissionService;
+use App\Services\SettingsService;
 use Database\Seeders\CatalogSeeder;
 use Database\Seeders\ConfirmationSeeder;
 use Database\Seeders\CustomerSeeder;
@@ -21,7 +25,9 @@ use Database\Seeders\RoleSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 /**
@@ -52,14 +58,14 @@ class AdvanceHoldTest extends TestCase
         }
         Artisan::call('notifications:sync');
         OrderStatus::forget();
-        app(\App\Services\SettingsService::class)->set(['desk.assign_on_arrival' => false]); // these tests take orders by hand
+        app(SettingsService::class)->set(['desk.assign_on_arrival' => false]); // these tests take orders by hand
         $this->mod = User::factory()->create(['name' => 'Mod']);
         $this->mod2 = User::factory()->create(['name' => 'Mod2']);
         $this->admin = User::factory()->create(['name' => 'Boss']);
         $this->mod->roles()->attach(Role::firstWhere('system_key', 'moderator')->id);
         $this->mod2->roles()->attach(Role::firstWhere('system_key', 'moderator')->id);
         $this->admin->roles()->attach(Role::firstWhere('system_key', 'manager')->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
         Product::factory()->withVariant(500, ['sku' => 'ALM'])->create(['name' => 'Almonds']);
         $this->variant = ProductVariant::firstWhere('sku', 'ALM');
     }
@@ -82,7 +88,7 @@ class AdvanceHoldTest extends TestCase
     protected function next(?User $as = null)
     {
         $as ??= $this->mod;
-        \Illuminate\Support\Facades\Cache::forget('desk:take:'.$as->id); // the 3-second double-click guard
+        Cache::forget('desk:take:'.$as->id); // the 3-second double-click guard
 
         return $this->actingAs($as)->post('/desk/next');
     }
@@ -154,7 +160,7 @@ class AdvanceHoldTest extends TestCase
     public function test_stock_out_is_an_orange_flag_not_a_hold_and_needs_an_admin_to_be_confirmed(): void
     {
         $order = $this->web(3);
-        app(\App\Services\Orders\AvailabilityEffects::class)->changed($this->variant->id, 'in_stock', 'out_of_stock');
+        app(AvailabilityEffects::class)->changed($this->variant->id, 'in_stock', 'out_of_stock');
         $this->variant->update(['availability_status' => 'out_of_stock']);
         // Not held: it stays where it was and waits to be taken like any order.
         $this->assertSame('record_verified', $this->key($order));
@@ -198,9 +204,9 @@ class AdvanceHoldTest extends TestCase
     public function test_block_from_an_order_blocks_here_cancels_and_blocks_on_the_website(): void
     {
         config(['store.woocommerce.url' => 'https://shop.test', 'store.woocommerce.key' => 'ck', 'store.woocommerce.secret' => 'cs']);
-        \Illuminate\Support\Facades\Http::fake([
-            'shop.test/wp-json/t5fob/v1/block' => \Illuminate\Support\Facades\Http::response(['blocked' => ['Phone (30 days)']]),
-            'shop.test/wp-json/t5fob/v1/unblock' => \Illuminate\Support\Facades\Http::response(['removed' => 1]),
+        Http::fake([
+            'shop.test/wp-json/t5fob/v1/block' => Http::response(['blocked' => ['Phone (30 days)']]),
+            'shop.test/wp-json/t5fob/v1/unblock' => Http::response(['removed' => 1]),
         ]);
         $order = $this->web(3);
         $order->forceFill(['external_ref' => '47900'])->save();
@@ -214,13 +220,13 @@ class AdvanceHoldTest extends TestCase
             ->assertSessionHasNoErrors()->assertSessionHas('success');
         $this->assertSame('blocked', $order->customer->fresh()->risk_level);
         $this->assertSame('cancelled', $this->key($order));
-        \Illuminate\Support\Facades\Http::assertSent(fn ($r) => str_ends_with($r->url(), 't5fob/v1/block') && $r['order_id'] === 47900 && $r['types'] === ['phone'] && $r['days'] === 30);
+        Http::assertSent(fn ($r) => str_ends_with($r->url(), 't5fob/v1/block') && $r['order_id'] === 47900 && $r['types'] === ['phone'] && $r['days'] === 30);
         $this->assertTrue(DB::table('order_notes')->where('order_id', $order->id)->where('body', 'like', '%Website blocked: Phone (30 days)%')->exists());
         $this->get("/desk?order={$order->id}")->assertSee('Blocked')->assertSee('Unblock');
 
         $this->post("/orders/{$order->id}/unblock")->assertSessionHasNoErrors();
         $this->assertSame('normal', $order->customer->fresh()->risk_level);
-        \Illuminate\Support\Facades\Http::assertSent(fn ($r) => str_ends_with($r->url(), 't5fob/v1/unblock'));
+        Http::assertSent(fn ($r) => str_ends_with($r->url(), 't5fob/v1/unblock'));
     }
 
     public function test_advance_paid_on_an_out_of_stock_order_goes_to_call_not_to_booking(): void
@@ -243,7 +249,7 @@ class AdvanceHoldTest extends TestCase
         $this->assertNotNull($order->fresh()->stock_waived_at);
         $reason = (int) DB::table('status_reasons')->where('reason_type', 'amendment')->value('id');
         // Another quantity of the item: the permission (given for the old items) ends.
-        app(\App\Services\Orders\OrderEditor::class)->request($order->fresh(), ['items' => [['variant_id' => $this->variant->id, 'qty' => 2]]], $reason, $this->admin, $order->fresh()->lock_version);
+        app(OrderEditor::class)->request($order->fresh(), ['items' => [['variant_id' => $this->variant->id, 'qty' => 2]]], $reason, $this->admin, $order->fresh()->lock_version);
         $this->assertNull($order->fresh()->stock_waived_at);
         $this->assertTrue(DB::table('order_notes')->where('order_id', $order->id)->where('body', 'like', '%no longer counts%')->exists());
     }
@@ -342,7 +348,7 @@ class AdvanceHoldTest extends TestCase
         // Same, but rejected before booking: back on the advance hold, with its moderator.
         $other = $this->web(9);
         $this->actingAs($this->mod)->post('/desk/next');
-        \Illuminate\Support\Facades\Cache::put('fake-courier:fail', 'temporary'); // booking does not happen in this test
+        Cache::put('fake-courier:fail', 'temporary'); // booking does not happen in this test
         $this->post("/orders/{$other->id}/payments", ['called' => 1, 'advance' => ['method_id' => $this->bkash(), 'amount' => (float) $other->advance_required, 'transaction_id' => 'FAKE2']]);
         $this->assertSame('confirmed', $this->key($other));
         $pay2 = DB::table('order_payments')->where('transaction_id', 'FAKE2')->value('id');
@@ -369,6 +375,7 @@ class AdvanceHoldTest extends TestCase
         $this->assertSame('hold', $this->key($held));
         $this->get("/desk?tab=call&order={$held->id}")->assertSee('No response');
 
+        $this->proofCall($held->id, $this->mod->id);
         $this->post("/desk/{$held->id}/act", ['action' => 'no_response', 'note' => 'Phone off', 'lock_version' => $held->fresh()->lock_version])->assertRedirect()->assertSessionHasNoErrors();
         $held->refresh();
         $this->assertSame('hold', $this->key($held)); // still waiting for the advance
@@ -381,11 +388,13 @@ class AdvanceHoldTest extends TestCase
         $this->get('/desk?tab=again')->assertSee($held->order_no);
         $this->get('/desk?tab=call')->assertDontSee($held->order_no);
         $this->get("/desk?tab=again&order={$held->id}")->assertSee('Call again at')->assertDontSee('>No response<', false);
+        $this->proofCall($held->id, $this->mod->id);
         $this->post("/desk/{$held->id}/act", ['action' => 'no_response', 'lock_version' => $held->lock_version])->assertSessionHasErrors('order');
 
         // At the return time: back in Call, the button again.
         $this->travelTo($held->next_call_at->copy()->addMinute());
         $this->get('/desk?tab=call')->assertSee($held->order_no);
+        $this->proofCall($held->id, $this->mod->id);
         $this->post("/desk/{$held->id}/act", ['action' => 'no_response', 'lock_version' => $held->fresh()->lock_version])->assertSessionHasNoErrors();
         $this->assertSame(2, (int) $held->fresh()->no_response_count);
         $this->assertSame('hold', $this->key($held));
@@ -399,6 +408,7 @@ class AdvanceHoldTest extends TestCase
         $this->actingAs($this->mod);
         foreach ([1, 2, 3] as $try) {
             $this->travelTo(($held->fresh()->next_call_at ?? now())->copy()->addMinute());
+            $this->proofCall($held->id, $this->mod->id);
             $this->post("/desk/{$held->id}/act", ['action' => 'no_response', 'lock_version' => $held->fresh()->lock_version])->assertSessionHasNoErrors();
             $this->assertSame($try < 3 ? 'hold' : 'no_answer', $this->key($held), "try {$try}");
         }
@@ -413,12 +423,12 @@ class AdvanceHoldTest extends TestCase
         $this->assertSame('hold', $this->key($held));
         $this->assertSame((int) app(DeskService::class)->advanceReasonId(), (int) $held->fresh()->hold_reason_id);
         // And no other way round it to Confirmed.
-        $this->assertFalse(app(\App\Services\Orders\OrderStateMachine::class)->advanceOwed($held->fresh())); // on hold now: the hold's own rule applies
+        $this->assertFalse(app(OrderStateMachine::class)->advanceOwed($held->fresh())); // on hold now: the hold's own rule applies
     }
 
     public function test_no_advance_in_time_reminds_at_half_and_cancels_at_the_end(): void
     {
-        app(\App\Services\SettingsService::class)->set(['advance.wait_days' => 2]);
+        app(SettingsService::class)->set(['advance.wait_days' => 2]);
         $held = $this->web(9);
         $this->actingAs($this->mod)->post('/desk/next');
         $desk = app(DeskService::class);
@@ -586,7 +596,7 @@ class AdvanceHoldTest extends TestCase
             $this->actingAs($this->mod)->post('/desk/next');
             $this->post("/orders/{$o->id}/payments", ['called' => 1, 'advance' => ['method_id' => $this->bkash(), 'amount' => (float) $o->advance_required, 'transaction_id' => 'ADV'.$ending.$o->id]]);
             DB::table('point_ledger')->delete();
-            app(\App\Services\Orders\OrderStateMachine::class)->transition($o->fresh(), $ending, $ending === 'cancelled' ? $this->admin : null, $ending === 'cancelled' ? 'user' : 'webhook',
+            app(OrderStateMachine::class)->transition($o->fresh(), $ending, $ending === 'cancelled' ? $this->admin : null, $ending === 'cancelled' ? 'user' : 'webhook',
                 $ending === 'cancelled' ? DB::table('status_reasons')->where('reason_type', 'cancel')->value('id') : null);
 
             return (float) DB::table('point_ledger')->where('user_id', $this->mod->id)->sum('points');

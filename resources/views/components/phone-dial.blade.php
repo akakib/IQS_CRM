@@ -15,7 +15,7 @@
     $faces = [0 => '😠', 25 => '🙁', 50 => '😐', 75 => '🙂', 100 => '😍'];
 @endphp
 
-<div x-data="phoneDial({{ \Illuminate\Support\Js::from($visible ? $phone : '') }}, {{ \Illuminate\Support\Js::from($orderId) }}, {{ \Illuminate\Support\Js::from(['start' => route('customer-calls.start'), 'finish' => route('customer-calls.finish', 0), 'proof' => 'proof-order-'.$orderId, 'name' => $name, 'talked' => $talked, 'user' => auth()->id(), 'live' => route('customer-calls.live')]) }})" @call-then-confirm.window="askConfirm()" {{ $attributes }}>
+<div x-data="phoneDial({{ \Illuminate\Support\Js::from($visible ? $phone : '') }}, {{ \Illuminate\Support\Js::from($orderId) }}, {{ \Illuminate\Support\Js::from(['start' => route('customer-calls.start'), 'finish' => route('customer-calls.finish', 0), 'proof' => 'proof-order-'.$orderId, 'name' => $name, 'talked' => $talked, 'user' => auth()->id(), 'live' => route('customer-calls.live')]) }})" @call-then-confirm.window="askConfirm()" @call-then-no-response.window="askNoResponse()" {{ $attributes }}>
     @if ($visible)
         <div @class(['max-md:flex max-md:items-center max-md:justify-between max-md:gap-2' => $compact])>
         <div class="min-w-0">
@@ -83,6 +83,7 @@
                             </div>
 
                             <x-call-proof :id="'proof-order-'.$orderId" :title="\Illuminate\Support\Js::from(__('Call recording or screenshot'))" />
+                            <p x-show="proofNeeded()" x-cloak class="-mt-1 text-xs font-medium text-amber-700">{{ __('No response needs it: add the call recording or a screenshot of the call log.') }}</p>
                             <textarea x-model="form.note" rows="2" maxlength="500" placeholder="{{ __('Note (optional)') }}" class="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-base sm:text-sm focus:border-primary focus:outline-none"></textarea>
                             <p x-show="error" x-cloak class="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700" x-text="error"></p>
                         </div>

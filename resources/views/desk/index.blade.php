@@ -806,6 +806,11 @@
                                             class="whitespace-nowrap {{ $wide }} py-3 text-base xl:w-auto xl:flex-1">
                                             {{ $label }} <kbd class="hidden rounded bg-white/20 px-1.5 text-[11px] uppercase sm:inline">⇧{{ $k }}</kbd>
                                         </x-button>
+                                    @elseif ($action === 'no_response' && settings('desk.no_response_proof') && auth()->user()->canSeeField('customer_contact'))
+                                        {{-- No response needs the proof of the call: the call panel first (No answer, the recording or screenshot), saving it marks the order (phone-dial askNoResponse). --}}
+                                        <x-button type="button" :variant="$variant" data-key="{{ $k }}" data-desk-action="no_response" @click="$dispatch('call-then-no-response')" class="whitespace-nowrap flex-1 py-2.5 sm:py-3 xl:flex-none">
+                                            {{ $label }} <kbd class="hidden rounded bg-black/5 px-1.5 text-[11px] uppercase sm:inline">⇧{{ $k }}</kbd>
+                                        </x-button>
                                     @elseif (in_array($action, ['hold', 'cancel'], true))
                                         <x-button type="button" :variant="$variant" data-key="{{ $k }}" @click="openReason('{{ $action }}')" class="whitespace-nowrap py-2.5 sm:py-3 xl:flex-none {{ $pair ? 'order-first basis-1/3 xl:order-none xl:basis-auto' : 'flex-1' }}">
                                             {{ $label }} <kbd class="hidden rounded bg-black/5 px-1.5 text-[11px] uppercase sm:inline">⇧{{ $k }}</kbd>

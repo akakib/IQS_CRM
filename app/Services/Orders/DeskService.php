@@ -5,11 +5,16 @@ namespace App\Services\Orders;
 use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Models\User;
+use App\Services\Catalog\StockService;
 use App\Services\Courier\BookingService;
+use App\Services\Courier\CourierManager;
 use App\Services\NotificationService;
 use App\Services\Points\PointHooks;
 use App\Services\Work\DeskRules;
 use App\Services\Work\WorkCalendar;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -135,7 +140,7 @@ class DeskService
      * advance holds not called yet), the one to work now (the one with the running timer, else the oldest given) and
      * the rest, which stay locked until it is done. One query; the rest of the page already knows the timer.
      *
-     * @return array{0: ?object, 1: \Illuminate\Support\Collection} [working order (id, order_no), locked orders keyed by id]
+     * @return array{0: ?object, 1: Collection} [working order (id, order_no), locked orders keyed by id]
      */
     public function workQueue(int $userId, ?int $timedId = null): array
     {
@@ -280,7 +285,7 @@ class DeskService
     }
 
     /** Orders of this person that may get the timer now; null while on a break or while a timer is already running. */
-    private function timerCandidates(int $userId): ?\Illuminate\Database\Query\Builder
+    private function timerCandidates(int $userId): ?Builder
     {
         $user = DB::table('users')->where('id', $userId)->first(['id', 'current_break_id']);
         if (! $user || $user->current_break_id) {
@@ -560,7 +565,7 @@ class DeskService
 
         $assigned = 0;
         foreach ($due as $o) {
-            $userId = collect(array_keys($load))->first(fn ($id) => $toChat || ! in_array($id, $chatting, true) || \Illuminate\Support\Carbon::parse($o->queue_since)->lte($fallback));
+            $userId = collect(array_keys($load))->first(fn ($id) => $toChat || ! in_array($id, $chatting, true) || Carbon::parse($o->queue_since)->lte($fallback));
             if ($userId === null) {
                 continue;
             }
@@ -648,7 +653,7 @@ class DeskService
      * The customer did not pick up. The order returns to this moderator's
      * Call tab after the next delay; when no delay is left it is cancelled.
      */
-    public function noResponse(Order $order, User $user, ?string $note = null): string
+    public function noResponse(Order $order, User $user, ?string $note = null, bool $withProof = false): string
     {
         $key = OrderStatus::map()[$order->status_id]['key'];
         // An advance hold is a call too (asking for the delivery charge): a missed call is counted the same way,
@@ -661,12 +666,14 @@ class DeskService
         if ($order->next_call_at && $order->next_call_at->isFuture() && ($key === 'no_answer' || $advance)) {
             throw ValidationException::withMessages(['order' => __('Already marked No response. Call again at :t.', ['t' => $order->next_call_at->format('g:i A')])]);
         }
+        // From the desk: the proof of this call (the recording or a screenshot), a new one for each try.
+        $proofCallId = $withProof ? $this->requireCallProof($order, $user) : null;
         $delays = array_values(array_filter(array_map('intval', explode(',', (string) settings('desk.no_response_returns')))));
         $try = (int) $order->no_response_count + 1;
         // When it comes back: kept on the call note too, so the wait until then is known to be the customer's (OrderTimeline).
         $returnAt = $try > count($delays) ? null : $this->calendar->nextWorkingMoment($user->id, now()->addMinutes($delays[$try - 1]));
         $this->orders->note($order, 'call', trim(__('Called: no response (try :n)', ['n' => $try]).($note ? ' · '.$note : '')), $user,
-            ['outcome' => 'no_answer'] + ($returnAt ? ['returns_at' => $returnAt->toDateTimeString()] : []));
+            ['outcome' => 'no_answer'] + ($returnAt ? ['returns_at' => $returnAt->toDateTimeString()] : []) + ($proofCallId ? ['try_proof' => $proofCallId] : []));
 
         if ($try > count($delays)) {
             $reason = DB::table('status_reasons')->where('reason_type', 'cancel')->where('system_key', 'unreachable')->value('id');
@@ -696,6 +703,35 @@ class DeskService
         }
 
         return 'no_answer';
+    }
+
+    /**
+     * No response needs the proof of the call (owner 2026-12-06): the recording or a screenshot of the call log, saved
+     * with a No answer or Busy call of this person to this order. Each try needs its own: a proof already used for an
+     * earlier try does not count again.
+     *
+     * @return ?int the call whose proof this try uses (null: proof is switched off in Settings)
+     */
+    public function requireCallProof(Order $order, User $user): ?int
+    {
+        if (! settings('desk.no_response_proof')) {
+            return null;
+        }
+        $id = DB::table('customer_calls')->where('order_id', $order->id)->where('user_id', $user->id)->where('direction', 'out')
+            ->whereNotNull('proof_path')->whereIn('outcome', ['no_answer', 'busy'])->whereNotIn('id', $this->proofTries($order->id) ?: [0])
+            ->orderByDesc('id')->value('id');
+        if (! $id) {
+            throw ValidationException::withMessages(['order' => __('No response needs the proof of the call. Press No response, pick No answer, add the call recording or a screenshot of the call log, then Save.')]);
+        }
+
+        return (int) $id;
+    }
+
+    /** @return list<int> the calls whose proof the No response tries of this order already used */
+    public function proofTries(int $orderId): array
+    {
+        return DB::table('order_notes')->where('order_id', $orderId)->where('note_type', 'call')->whereNotNull('meta')->pluck('meta')
+            ->map(fn ($m) => (int) (json_decode((string) $m, true)['try_proof'] ?? 0))->filter()->unique()->values()->all();
     }
 
     /** An advance hold whose customer did not answer this many times goes to No response. */
@@ -739,7 +775,7 @@ class DeskService
         $rows = DB::table('orders')->where('booking_state', 'queued')->where('status_id', OrderStatus::idFor('confirmed'))
             ->where('booking_claimed_at', '<', now()->subMinutes(self::STALE_MINUTES))->limit(10)->get(['id', 'order_no', 'moderator_id', 'booking_claim']);
         foreach ($rows as $row) {
-            $booked = app(\App\Services\Courier\CourierManager::class)->driver()->invoiceBooked(BookingService::invoiceFor(Order::find($row->id)));
+            $booked = app(CourierManager::class)->driver()->invoiceBooked(BookingService::invoiceFor(Order::find($row->id)));
             $release = DB::table('orders')->where('id', $row->id)->where('booking_claim', $row->booking_claim);
             if ($booked === false) {
                 $release->update(['booking_claim' => null, 'booking_claimed_at' => null, 'book_after' => null, 'updated_at' => now()]);
@@ -924,7 +960,7 @@ class DeskService
         }
         if ($done) {
             $this->systemNote($order->id, __('Box opened and items put back on the shelf by :n.', ['n' => $by->name]), $by->id);
-            app(\App\Services\Catalog\StockService::class)->settleOrder($order, [], 'unpacked', $by); // back on the shelf
+            app(StockService::class)->settleOrder($order, [], 'unpacked', $by); // back on the shelf
         }
     }
 
@@ -946,7 +982,7 @@ class DeskService
             ->whereNull('hold_date_notified_at')->limit(100)->get(['id', 'order_no', 'moderator_id', 'hold_expected_date']) as $o) {
             DB::table('orders')->where('id', $o->id)->update(['hold_date_notified_at' => now()]);
             $this->notifications->send('hold_date_reached', __('Hold date reached: :no', ['no' => $o->order_no]),
-                __('The customer said :d. Call them.', ['d' => \Illuminate\Support\Carbon::parse($o->hold_expected_date)->format('d M')]), [
+                __('The customer said :d. Call them.', ['d' => Carbon::parse($o->hold_expected_date)->format('d M')]), [
                     'link' => route('desk.index', ['tab' => 'hold', 'order' => $o->id]), 'subject' => ['order', $o->id],
                     'user_ids' => array_filter([$o->moderator_id]) ?: $this->managerIds(),
                 ]);
@@ -1016,7 +1052,7 @@ class DeskService
         // A setback = the order really waited in No answer or Hold (10 minutes or more), not a 10-second Hold and Resume.
         if (in_array($from['key'] ?? null, ['no_answer', 'hold'], true) && ! in_array($to['key'], ['no_answer', 'hold', 'cancelled'], true) && ! $order->had_setback) {
             $since = DB::table('order_events')->where('order_id', $order->id)->where('to_status_id', $from['id'])->max('created_at');
-            if ($since && \Illuminate\Support\Carbon::parse($since)->lte(now()->subMinutes(10))) {
+            if ($since && Carbon::parse($since)->lte(now()->subMinutes(10))) {
                 $set['had_setback'] = true;
             }
         }
@@ -1047,9 +1083,9 @@ class DeskService
             $this->notifications->send('courier_cancel_needed', __('Delete :no at the courier', ['no' => $order->order_no]),
                 __('Cancelled after booking (CN :cn). Delete it in the courier panel, then press "Deleted" on the order.', ['cn' => $cn ?? '-'])
                     .($order->packed_at ? ' '.__('It was packed: open the box and put the items back.') : ''), [
-                    'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'priority' => 'urgent',
-                    'user_ids' => array_values(array_unique(array_filter([$order->moderator_id, $actor?->id, $order->packer_id, ...$this->managerIds()]))),
-                ]);
+                        'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'priority' => 'urgent',
+                        'user_ids' => array_values(array_unique(array_filter([$order->moderator_id, $actor?->id, $order->packer_id, ...$this->managerIds()]))),
+                    ]);
         }
         // Cancelled with the packers (started, packed, or the label printed: the sticker is in their hands): it waits in Undo pack.
         $printedBy = $to['key'] === 'cancelled' ? DB::table('shipment_labels')->where('order_id', $order->id)->whereNotNull('printed_at')->orderByDesc('id')->value('printed_by') : null;
@@ -1064,29 +1100,71 @@ class DeskService
 
     /** @return list<int> */
     /**
+     * Away, for handing a due call to a colleague (owner 2026-12-06): off shift (an off day too), on a break for the
+     * cover minutes (Settings), or in their shift but not seen for that long. A short break or some quiet minutes is
+     * not away. Not seen counts from the start of the shift, so nobody is away the minute the office opens.
+     */
+    public function awayForCover(User $user): bool
+    {
+        if (! $user->is_active) {
+            return true;
+        }
+        $shifts = (bool) settings('desk.respect_shifts');
+        if ($shifts && ! $this->calendar->isWorking($user->id)) {
+            return true;
+        }
+        $limit = now()->subMinutes((int) settings('desk.cover_after_minutes'));
+        if ($user->current_break_id) {
+            $since = DB::table('staff_breaks')->where('id', $user->current_break_id)->value('started_at');
+
+            return $since !== null && Carbon::parse($since)->lte($limit);
+        }
+        $from = $user->last_seen_at;
+        if ($shifts) {
+            foreach ([today(), today()->subDay()] as $day) {
+                $shift = $this->calendar->shift($user->id, $day);
+                if ($shift && now()->betweenIncluded($shift[0], $shift[1]) && (! $from || $shift[0]->gt($from))) {
+                    $from = $shift[0];
+                }
+            }
+        }
+
+        return ! $from || $from->lte($limit);
+    }
+
+    /**
      * A call due now (No response time came, or a hold's date) while the order's person is away (break, off shift,
      * not seen): a free colleague gets it to call. covered_for_id keeps whose order it is; delivery points stay theirs.
+     *
      * @return int orders handed over
      */
     public function coverAway(): int
     {
         $free = $this->activeModerators();
-        $due = DB::table('orders')->whereNotNull('moderator_id')->whereNotIn('moderator_id', $free ?: [0])
+        $candidates = DB::table('orders')->whereNotNull('moderator_id')
             ->where(fn ($q) => $q->where(fn ($n) => $n->where('status_id', OrderStatus::idFor('no_answer'))->where('next_call_at', '<=', now()))
                 ->orWhere(fn ($h) => $h->where('status_id', OrderStatus::idFor('hold'))->whereNotNull('hold_expected_date')->where('hold_expected_date', '<=', today())
                     ->where(fn ($r) => $r->whereNull('hold_reason_id')->orWhere('hold_reason_id', '!=', (int) $this->advanceReasonId())))
-                // Waiting for the advance while its person is off work (not just on a break): the customer may call or
-                // send it at any time, so someone at work holds it.
-                ->orWhere(fn ($a) => $a->where('status_id', OrderStatus::idFor('hold'))->where('hold_reason_id', (int) $this->advanceReasonId())
-                    ->whereNull('advance_waived_at')->whereIn('moderator_id', DB::table('users')->select('id')->whereNull('current_break_id'))))
-            ->orderBy('id')->limit(50)->get(['id', 'order_no', 'moderator_id', 'covered_for_id']);
+                // Waiting for the advance: the customer may call or send it at any time, so someone at work holds it.
+                ->orWhere(fn ($a) => $a->where('status_id', OrderStatus::idFor('hold'))->where('hold_reason_id', (int) $this->advanceReasonId())->whereNull('advance_waived_at')));
+        // The order stays with its person (owner 2026-12-06): it moves only when they are really away (awayForCover),
+        // not for a short break or a few quiet minutes. That was passing 50 orders round a thousand times in three days.
+        $holders = User::whereIn('id', (clone $candidates)->whereNotIn('moderator_id', $free ?: [0])->distinct()->pluck('moderator_id'))->get();
+        $this->calendar->preload($holders->pluck('id')->all());
+        $away = $holders->filter(fn (User $u) => $this->awayForCover($u))->pluck('id')->all();
+        if ($away === [] || $free === []) {
+            return 0; // nobody away, or nobody at work to call: it waits (the hold-date notice goes to the managers as before)
+        }
+        $due = $candidates->whereIn('moderator_id', $away)->orderBy('id')->limit(50)->get(['id', 'order_no', 'moderator_id', 'covered_for_id']);
         $moved = 0;
         foreach ($due as $o) {
-            $helper = collect($free)->reject(fn ($id) => $id === $o->moderator_id)->sortBy(fn ($id) => [$this->inHand($id), $id])->first();
+            $owner = (int) ($o->covered_for_id ?? $o->moderator_id);
+            // Home first: the order's own person when they are at work again; otherwise the colleague with the emptiest hands.
+            $helper = $owner !== (int) $o->moderator_id && in_array($owner, $free, true) ? $owner
+                : collect($free)->reject(fn ($id) => $id === $o->moderator_id)->sortBy(fn ($id) => [$this->inHand($id), $id])->first();
             if (! $helper) {
                 break; // nobody at work: it waits; the hold-date notice goes to the managers as before
             }
-            $owner = $o->covered_for_id ?? $o->moderator_id;
             $updated = DB::table('orders')->where('id', $o->id)->where('moderator_id', $o->moderator_id)->update([
                 'moderator_id' => $helper, 'covered_for_id' => $helper === $owner ? null : $owner, 'assigned_at' => now(),
                 'lock_version' => DB::raw('lock_version + 1'), 'updated_at' => now(),
@@ -1097,9 +1175,11 @@ class DeskService
             DB::table('order_assignments')->where('order_id', $o->id)->where('user_id', $o->moderator_id)->whereNull('ended_at')->update(['ended_at' => now(), 'ended_reason' => 'away']);
             DB::table('order_assignments')->insert(['order_id' => $o->id, 'user_id' => $helper, 'role' => 'moderator', 'how' => 'reassigned', 'reason' => 'covering: away', 'started_at' => now()]);
             $names = DB::table('users')->whereIn('id', [$owner, $helper, $o->moderator_id])->pluck('name', 'id');
-            $this->systemNote($o->id, __(':a is away: :b calls it now. Still :c\'s order.', ['a' => $names[$o->moderator_id] ?? '-', 'b' => $names[$helper] ?? '-', 'c' => $names[$owner] ?? '-']), null, ['covered_for' => $owner]);
-            $this->notifications->send('order_assigned', __(':no to call: :n is away', ['no' => $o->order_no, 'n' => $names[$o->moderator_id] ?? '-']),
-                __('It stays :n\'s order. Confirm it to earn the help points.', ['n' => $names[$owner] ?? '-']), [
+            $home = $helper === $owner; // back with its own person, who is at work again
+            $this->systemNote($o->id, $home ? __(':a is away: back with :b, whose order it is.', ['a' => $names[$o->moderator_id] ?? '-', 'b' => $names[$owner] ?? '-'])
+                : __(':a is away: :b calls it now. Still :c\'s order.', ['a' => $names[$o->moderator_id] ?? '-', 'b' => $names[$helper] ?? '-', 'c' => $names[$owner] ?? '-']), null, ['covered_for' => $owner]);
+            $this->notifications->send('order_assigned', $home ? __(':no is back with you to call', ['no' => $o->order_no]) : __(':no to call: :n is away', ['no' => $o->order_no, 'n' => $names[$o->moderator_id] ?? '-']),
+                $home ? null : __('It stays :n\'s order. Confirm it to earn the help points.', ['n' => $names[$owner] ?? '-']), [
                     'link' => route('desk.index', ['order' => $o->id]), 'subject' => ['order', $o->id], 'user_ids' => [$helper], 'only' => true,
                 ]);
             $moved++;

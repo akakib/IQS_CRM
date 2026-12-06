@@ -23,6 +23,15 @@ abstract class TestCase extends BaseTestCase
         return $user;
     }
 
+    /** A No answer call of this person to the order, saved with its proof (what No response on the desk needs). */
+    protected function proofCall(int $orderId, int $userId, string $outcome = 'no_answer'): int
+    {
+        return DB::table('customer_calls')->insertGetId([
+            'order_id' => $orderId, 'phone' => '01700000000', 'direction' => 'out', 'user_id' => $userId, 'started_at' => now(), 'outcome' => $outcome,
+            'proof_path' => 'call-proofs/order/t-'.uniqid().'.jpg', 'proof_name' => 'Screenshot.jpg', 'proof_size' => 1000, 'proof_hash' => sha1(uniqid('', true)), 'proof_old' => false,
+        ]);
+    }
+
     /** A role granting the given permission keys (key => scope, or plain keys = all) and masks. */
     protected function role(array $grants = [], array $masks = [], string $name = 'Test role'): Role
     {

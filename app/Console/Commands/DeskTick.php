@@ -3,13 +3,19 @@
 namespace App\Console\Commands;
 
 use App\Models\OrderStatus;
+use App\Services\Courier\CourierUpdateProcessor;
 use App\Services\Orders\DeskService;
+use App\Services\Orders\WooOrderSweep;
+use App\Services\Packaging\PackagingPause;
 use App\Services\Telegram\TelegramService;
+use App\Services\Tracking\TrackingSender;
 use App\Services\Work\BreakService;
+use App\Services\Work\ChatService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 /**
  * The once-a-minute sweep for things nobody clicked: expired action timers,
@@ -29,17 +35,18 @@ class DeskTick extends Command
         $this->step('armUntouched', fn () => $desk->armUntouchedAll());
         $assigned = $this->step('autoAssign', fn () => $desk->autoAssign(), 0);
         $this->step('coverAway', fn () => $desk->coverAway()); // a call-back or hold date due while its person is away: a free colleague calls
+        $this->step('overdueCalls', fn () => $desk->overdueCalls()); // a due call nobody made for hours: the managers hear
         $this->step('followUpHolds', fn () => $desk->followUpHolds());
         $this->step('remindPaymentChecks', fn () => $desk->remindPaymentChecks());
         if (Cache::add('woo:sweep', 1, now()->addMinutes(9))) {
-            $this->step('wooSweep', fn () => app(\App\Services\Orders\WooOrderSweep::class)->run()); // website orders a webhook did not bring
+            $this->step('wooSweep', fn () => app(WooOrderSweep::class)->run()); // website orders a webhook did not bring
         }
         $this->step('recoverStale', fn () => $desk->recoverStale()); // a booking that stopped half way: ask the courier before trying again
         $this->step('runBookings', fn () => $desk->runBookings());
         $closed = $this->step('breaksAutoClose', fn () => $breaks->autoClose(), 0);
-        $this->step('chatCloseStale', fn () => app(\App\Services\Work\ChatService::class)->closeStale()); // Communication left on by someone who left
-        $this->step('courierRetry', fn () => app(\App\Services\Courier\CourierUpdateProcessor::class)->retryPending()); // courier messages not applied yet
-        $this->step('trackingRetry', fn () => app(\App\Services\Tracking\TrackingSender::class)->retryStuck()); // ad events left queued
+        $this->step('chatCloseStale', fn () => app(ChatService::class)->closeStale()); // Communication left on by someone who left
+        $this->step('courierRetry', fn () => app(CourierUpdateProcessor::class)->retryPending()); // courier messages not applied yet
+        $this->step('trackingRetry', fn () => app(TrackingSender::class)->retryStuck()); // ad events left queued
         $this->step('digest', fn () => $this->digest($telegram));
 
         $this->line("released {$released}, auto-assigned {$assigned}, breaks closed {$closed}");
@@ -54,7 +61,7 @@ class DeskTick extends Command
             return $run();
         } catch (\Throwable $e) {
             report($e);
-            \Illuminate\Support\Facades\Log::error("desk:tick step {$name} failed: {$e->getMessage()}");
+            Log::error("desk:tick step {$name} failed: {$e->getMessage()}");
             $this->error("{$name} failed");
 
             return $fallback;
@@ -72,7 +79,7 @@ class DeskTick extends Command
         Cache::forever('desk:digest_at', now()->toIso8601String());
 
         // Paused: the orders booked since are not in the shop's list yet, so the shop group does not hear of them.
-        $hide = app(\App\Services\Packaging\PackagingPause::class)->visibleSql('orders');
+        $hide = app(PackagingPause::class)->visibleSql('orders');
         $reached = DB::table('orders')->where('packaging_sent_at', '>', $since)->when($hide !== '', fn ($q) => $q->whereRaw($hide))->count();
         $lines = [];
         $event = fn (string $key) => DB::table('order_events as e')->join('orders as o', 'o.id', '=', 'e.order_id')

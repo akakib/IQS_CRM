@@ -11,6 +11,9 @@ use App\Services\Orders\DeskService;
 use App\Services\Orders\OrderService;
 use App\Services\Orders\OrderStateMachine;
 use App\Services\Orders\OrderTimeline;
+use App\Services\PermissionService;
+use App\Services\Reports\PersonActivity;
+use App\Services\SettingsService;
 use App\Services\Work\WorkCalendar;
 use Database\Seeders\CatalogSeeder;
 use Database\Seeders\CustomerSeeder;
@@ -41,12 +44,13 @@ class OrderTimelineTest extends TestCase
         (new CustomerSeeder)->run();
         (new OrderConfigSeeder)->run();
         OrderStatus::forget();
+        app(SettingsService::class)->set(['desk.no_response_returns' => '30,300,1440']); // the times below are counted with these
         $role = $this->role(['orders.view' => 'own', 'orders.create', 'orders.edit', 'orders.take'], [], 'Moderator');
         $this->mahim = User::factory()->create(['name' => 'Mahim']);
         $this->rima = User::factory()->create(['name' => 'Rima']);
         $this->mahim->roles()->attach($role->id);
         $this->rima->roles()->attach($role->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
         Product::factory()->withVariant(600, ['sku' => 'DATE-500'])->create(['name' => 'Dates']);
         $this->variant = ProductVariant::firstWhere('sku', 'DATE-500');
     }
@@ -97,7 +101,7 @@ class OrderTimelineTest extends TestCase
         $this->get('/work-time')->assertForbidden();
         $boss = User::factory()->create(['name' => 'Boss']);
         $boss->roles()->attach($this->role(['orders.view' => 'all', 'orders.edit', 'orders.reassign'], [], 'Manager')->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
         $this->actingAs($boss)->get('/work-time?date=2026-10-05')->assertOk()
             ->assertSeeInOrder(['Mahim', '1', '1', '0', '5 min', '8 min', '18 min']);
         $this->get('/work-time?date=2026-10-05&person='.$this->mahim->id)->assertOk()
@@ -109,7 +113,7 @@ class OrderTimelineTest extends TestCase
     {
         $left = $this->web();
         $worked = $this->web();
-        app(\App\Services\SettingsService::class)->set(['desk.active_limit' => 2]);
+        app(SettingsService::class)->set(['desk.active_limit' => 2]);
         app(DeskService::class)->takeNext($this->mahim);
 
         $this->travel(40)->minutes();
@@ -163,7 +167,7 @@ class OrderTimelineTest extends TestCase
         app(OrderStateMachine::class)->transition($o->fresh(), 'confirmed', $this->mahim); // 11:00 (back at 10:55)
 
         // Free: 9:00 to 10:21 (given at 10:20 but opened at 10:21: busy from opening; orders waiting 10:00 to 10:20), 10:25 to 10:26 and 10:46 to 10:55.
-        $activity = app(\App\Services\Reports\PersonActivity::class)->day($this->mahim->id, today());
+        $activity = app(PersonActivity::class)->day($this->mahim->id, today());
         $this->assertSame(20 * 60, $activity['free']['waiting']);
         $this->assertSame(71 * 60, $activity['free']['nothing']);
         $texts = array_map(fn ($e) => $e['at']->format('H:i').' '.$e['text'], $activity['entries']);
@@ -178,7 +182,7 @@ class OrderTimelineTest extends TestCase
         // The report: Mahim, and Rima who was on shift with nothing in hand all morning.
         $boss = User::factory()->create(['name' => 'Boss']);
         $boss->roles()->attach($this->role(['orders.view' => 'all', 'orders.edit', 'orders.reassign'], [], 'Manager')->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
         $this->actingAs($boss)->get('/work-time')->assertOk()
             ->assertSeeInOrder(['Mahim', '20 min', '1 h 11 min', 'Rima', '20 min', '1 h 40 min']);
         $this->get('/work-time?person='.$this->mahim->id)->assertOk()

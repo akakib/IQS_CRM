@@ -469,6 +469,7 @@
                                 <x-order-status :order="$order" :statuses="$statuses" brief />
                                 @if ($order->action_due_at)<x-countdown :seconds="$secondsLeft($order->action_due_at)" />@endif
                                 @if ($order->no_response_count)<x-badge color="amber">{{ __('No response ×:n', ['n' => $order->no_response_count]) }}</x-badge>@endif
+                                @if ($order->no_response_count && $proofNeed)<span class="text-[11px] {{ $proofDone >= $proofNeed ? 'font-medium text-green-700' : 'text-gray-500' }}">{{ $proofDone >= $proofNeed ? __(':n calls with proof: cancelling as Could not reach customer cuts no point', ['n' => $proofDone]) : __('Call proof :n of :m', ['n' => $proofDone, 'm' => $proofNeed]) }}</span>@endif
                             </div>
                             @if ($order->is_duplicate_flag && ($order->duplicate_of_no ?? null))
                                 <p class="mt-1 text-xs text-gray-600">{{ __('of :no: :m', ['no' => $order->duplicate_of_no, 'm' => \App\Services\Orders\DuplicateCheck::label($order->duplicate_items, $order->duplicate_address)]) }}</p>
@@ -522,6 +523,7 @@
                                         @endif
                                     @if ($order->action_due_at)<x-countdown :seconds="$secondsLeft($order->action_due_at)" />@endif
                                     @if ($order->no_response_count)<x-badge color="amber">{{ __('No response ×:n', ['n' => $order->no_response_count]) }}</x-badge>@endif
+                                    @if ($order->no_response_count && $proofNeed)<span class="text-[11px] {{ $proofDone >= $proofNeed ? 'font-medium text-green-700' : 'text-gray-500' }}">{{ $proofDone >= $proofNeed ? __(':n calls with proof: cancelling as Could not reach customer cuts no point', ['n' => $proofDone]) : __('Call proof :n of :m', ['n' => $proofDone, 'm' => $proofNeed]) }}</span>@endif
                                     {{-- Wrong item, address or phone: fix it in the popup without leaving this page. --}}
                                     @if ($canEdit && ! $stockShort) {{-- out of stock: Edit order sits in the orange box --}}
                                         <button type="button" @click="$dispatch('open-order-edit')" class="lockable inline-flex items-center gap-1 rounded-lg border border-gray-300 px-2.5 py-1 text-xs font-medium text-gray-700 hover:border-primary hover:text-primary">

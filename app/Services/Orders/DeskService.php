@@ -1131,16 +1131,24 @@ class DeskService
             return $since !== null && Carbon::parse($since)->lte($limit);
         }
         $from = $user->last_seen_at;
-        if ($shifts) {
-            foreach ([today(), today()->subDay()] as $day) {
-                $shift = $this->calendar->shift($user->id, $day);
-                if ($shift && now()->betweenIncluded($shift[0], $shift[1]) && (! $from || $shift[0]->gt($from))) {
-                    $from = $shift[0];
-                }
-            }
+        if ($shifts && ($start = $this->shiftStart($user->id)) && (! $from || $start->gt($from))) {
+            $from = $start;
         }
 
         return ! $from || $from->lte($limit);
+    }
+
+    /** When the shift this person (null: the office) is in right now began; null outside a shift. */
+    private function shiftStart(?int $userId): ?Carbon
+    {
+        foreach ([today(), today()->subDay()] as $day) {
+            $shift = $this->calendar->shift($userId, $day);
+            if ($shift && now()->betweenIncluded($shift[0], $shift[1])) {
+                return $shift[0];
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -1197,6 +1205,76 @@ class DeskService
         }
 
         return $moved;
+    }
+
+    /**
+     * A call that is due and still not made (owner 2026-12-06): a No response order, or an advance call nobody
+     * picked up, whose return time came. The managers hear after the first limit (2 hours) only when somebody else at
+     * work has empty hands, and after the second (4 hours) even when everybody is busy. The time counts inside working
+     * hours: from the return time, the start of today's shift, or the moment the order reached this person, the latest.
+     * Once per order, person and return time for each limit.
+     *
+     * @return int notices sent
+     */
+    public function overdueCalls(): int
+    {
+        $soft = (int) settings('desk.overdue_call_minutes');
+        $hard = (int) settings('desk.overdue_call_hard_minutes');
+        $first = min(array_filter([$soft, $hard]) ?: [0]);
+        if ($first < 1) {
+            return 0;
+        }
+        $due = DB::table('orders as o')->whereNotNull('o.moderator_id')->where('o.next_call_at', '<=', now()->subMinutes($first))
+            ->where(fn ($q) => $q->where('o.status_id', OrderStatus::idFor('no_answer'))
+                ->orWhere(fn ($a) => $a->where('o.status_id', OrderStatus::idFor('hold'))->where('o.hold_reason_id', (int) $this->advanceReasonId())
+                    ->whereNull('o.advance_waived_at')->whereNull('o.advance_waiver_requested_at')
+                    ->whereNotExists(fn ($p) => $p->selectRaw('1')->from('order_payments as pc')->whereColumn('pc.order_id', 'o.id')
+                        ->where('pc.payment_type', 'advance')->where('pc.status', 'pending_verification')->where('pc.counts_now', false))))
+            ->orderBy('o.next_call_at')->limit(100)->get(['o.id', 'o.order_no', 'o.moderator_id', 'o.next_call_at', 'o.assigned_at']);
+        if ($due->isEmpty()) {
+            return 0;
+        }
+        $this->calendar->preload($due->pluck('moderator_id')->unique()->all());
+        $names = DB::table('users')->whereIn('id', $due->pluck('moderator_id')->unique())->pluck('name', 'id');
+        $free = null; // people at work with empty hands, looked up only when a call passed the first limit
+        $sent = 0;
+        foreach ($due as $o) {
+            // Their own shift when they are in it; otherwise the office hours (an off day: the order waits for a free colleague).
+            $start = $this->shiftStart((int) $o->moderator_id) ?? $this->shiftStart(null);
+            if (! $start) {
+                continue; // outside working hours nobody is expected to call
+            }
+            $dueAt = Carbon::parse($o->next_call_at);
+            $since = collect([$dueAt, $start, $o->assigned_at ? Carbon::parse($o->assigned_at) : null])->filter()->max();
+            $minutes = (int) $since->diffInMinutes(now());
+            $level = match (true) {
+                $hard > 0 && $minutes >= $hard => 'hard',
+                $soft > 0 && $minutes >= $soft => 'soft',
+                default => null,
+            };
+            if ($level === 'soft') {
+                $free ??= array_values(array_filter($this->activeModerators(), fn ($id) => $this->inHand($id) === 0));
+                if (array_diff($free, [(int) $o->moderator_id]) === []) {
+                    continue; // everybody is busy: nothing to tell before the second limit
+                }
+            }
+            $key = 'desk:overdue-call:'.$o->id.':'.$o->moderator_id.':'.$dueAt->timestamp.':';
+            if (! $level || ! Cache::add($key.$level, 1, now()->addDays(3))) {
+                continue;
+            }
+            if ($level === 'hard') {
+                Cache::add($key.'soft', 1, now()->addDays(3)); // this notice says it all
+            }
+            $waited = $minutes >= 60 ? trans_choice('{1} 1 hour|[2,*] :n hours', intdiv($minutes, 60), ['n' => intdiv($minutes, 60)]) : trans_choice('{1} 1 minute|[2,*] :n minutes', $minutes, ['n' => $minutes]);
+            $this->notifications->send('call_overdue', __('Call not made for :t: :no', ['t' => $waited, 'no' => $o->order_no]),
+                __(':n has it. It was due at :d.', ['n' => $names[$o->moderator_id] ?? '-', 'd' => $dueAt->format($dueAt->isToday() ? 'g:i A' : 'd M, g:i A')])
+                    .($level === 'soft' ? ' '.__('Somebody else is free now.') : ''), [
+                        'link' => route('orders.show', $o->id), 'subject' => ['order', $o->id], 'user_ids' => $this->managerIds(),
+                    ]);
+            $sent++;
+        }
+
+        return $sent;
     }
 
     /** An advance that holds its order (bigger than the trust limit) and is still unchecked after 30 minutes: managers are reminded once. */

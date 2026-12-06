@@ -34,6 +34,7 @@ return [
         'order_held_in_shop' => ['An order already with the packers was put on hold', 'urgent'],
         'break_not_closed' => ['Someone went on break and did not come back', 'normal'],
         'order_left_idle' => ['An order was left untouched and taken back', 'normal'],
+        'call_overdue' => ['A call that is due was not made for hours', 'normal'],
         'points_review' => ['Points: flag or dispute to review', 'normal'],
         'packing_undo_request' => ['Packer asks to undo a Packed or Label on tick', 'normal'],
         'handover_left_open' => ['A handover was not finished by night', 'normal'],

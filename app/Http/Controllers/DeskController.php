@@ -243,6 +243,9 @@ class DeskController extends Controller
             'order' => $order,
             'locked' => $locked, 'working' => $working,
             'detail' => $order ? $this->detail($order) : null,
+            // Could not reach customer cuts no point after this many No response tries with their proof: the open order says how far it is.
+            'proofNeed' => $proofNeed = settings('desk.no_response_proof') ? (int) settings('points.unreachable_proof_calls') : 0,
+            'proofDone' => $order && $proofNeed && $order->no_response_count ? count($this->desk->proofTries($order->id)) : 0,
             // The timer runs on one order at a time. If the open order is not that one, point to it.
             'timed' => $timed && (! $order || $order->id !== $timed->id) ? $timed : null,
             'blocked' => $timed && $openNeedsTimer && $order->id !== $timed->id,

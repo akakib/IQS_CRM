@@ -400,6 +400,7 @@ class DeskTest extends TestCase
 
     public function test_no_response_returns_after_each_delay_then_cancels(): void
     {
+        app(SettingsService::class)->set(['desk.no_response_returns' => '30,300,1440']); // the mechanism, with a short list
         $a = $this->web();
         app(OrderStateMachine::class)->transition($a, 'record_verified', null, 'rule');
         $this->actingAs($this->mahim)->post('/desk/next');
@@ -1443,36 +1444,132 @@ class DeskTest extends TestCase
         $this->assertSame(1, $this->desk()->coverAway());
     }
 
-    /** Owner 2026-12-06: could not reach the customer after 4 tries, each with its proof: the cancel cuts no point. */
-    public function test_an_unreachable_cancel_cuts_no_point_once_four_tries_have_their_call_proof(): void
+    /** Owner 2026-12-06: three calls the first day, two the next, one the day after; six calls with their proof: Could not reach customer cuts no point. */
+    public function test_three_calls_the_first_day_two_the_next_then_one_and_six_proven_calls_may_cancel_without_a_point_cut(): void
     {
-        app(SettingsService::class)->set(['desk.no_response_returns' => '30,300,1440']);
+        $unreachable = DB::table('status_reasons')->where('reason_type', 'cancel')->where('system_key', 'unreachable')->value('id');
         $run = function (int $tryWithoutProof) {
             $a = $this->web();
             app(OrderStateMachine::class)->transition($a, 'record_verified', null, 'rule');
             $this->desk()->assign($a->id, $this->mahim->id, 'claimed');
             $this->actingAs($this->mahim);
-            foreach ([1, 2, 3, 4] as $try) {
+            $days = [];
+            foreach ([1, 2, 3, 4, 5, 6] as $try) {
                 $this->travelTo(($a->fresh()->next_call_at ?? now())->copy()->addMinute());
+                $days[] = now()->toDateString();
                 if ($try === $tryWithoutProof) {
                     $this->desk()->noResponse($a->fresh(), $this->mahim); // a try from before the rule: no proof with it
                 } else {
                     $this->act($a, 'no_response')->assertSessionHasNoErrors();
                 }
             }
-            $this->assertSame('cancelled', $this->key($a));
+            // Six calls and still not cancelled by itself: it comes back the next day, and No response may be pressed again.
+            $this->assertSame('no_answer', $this->key($a));
+            $this->assertTrue($a->fresh()->next_call_at->isSameDay(now()->addDay()));
 
-            return $a;
+            return [$a, $days];
         };
 
-        $a = $run(0);
+        $this->travelTo(Carbon::parse('2026-10-05 10:00:00'));
+        [$a, $days] = $run(0);
+        // Monday three calls, Tuesday two, Wednesday one.
+        $this->assertSame(['2026-10-05' => 3, '2026-10-06' => 2, '2026-10-07' => 1], array_count_values($days));
+        $this->get('/desk?tab=again&order='.$a->id)->assertOk()->assertSee('6 calls with proof: cancelling as Could not reach customer cuts no point');
+        $this->act($a->fresh(), 'cancel', ['reason_id' => $unreachable])->assertSessionHasNoErrors();
+        $this->assertSame('cancelled', $this->key($a));
         $this->assertSame(0, DB::table('point_ledger')->where('order_id', $a->id)->where('trigger_key', 'order_cancelled')->count());
-        $this->assertDatabaseHas('order_notes', ['order_id' => $a->id, 'body' => 'No point cut: the customer could not be reached in 4 calls, each with its proof.']);
+        $this->assertDatabaseHas('order_notes', ['order_id' => $a->id, 'body' => 'No point cut: the customer could not be reached in 6 calls, each with its proof.']);
 
-        // Only 3 of the 4 tries have a proof: the cancel point is cut as before.
-        $b = $run(2);
+        // Only 5 of the 6 tries have a proof: the open order says so and the cancel point is cut as before.
+        $this->travelTo(Carbon::parse('2026-10-12 10:00:00'));
+        [$b] = $run(2);
+        $this->get('/desk?tab=again&order='.$b->id)->assertOk()->assertSee('Call proof 5 of 6')->assertDontSee('cuts no point');
+        $this->act($b->fresh(), 'cancel', ['reason_id' => $unreachable])->assertSessionHasNoErrors();
         $this->assertSame(-1.0, (float) DB::table('point_ledger')->where('order_id', $b->id)->where('trigger_key', 'order_cancelled')->sum('points'));
-        $this->assertDatabaseMissing('order_notes', ['order_id' => $b->id, 'body' => 'No point cut: the customer could not be reached in 4 calls, each with its proof.']);
+
+        // Any other cancel reason cuts the point, however many calls were made.
+        $this->travelTo(Carbon::parse('2026-10-19 10:00:00'));
+        [$c] = $run(0);
+        $other = DB::table('status_reasons')->where('reason_type', 'cancel')->where('system_key', '!=', 'unreachable')->where('is_active', true)->value('id');
+        $this->act($c->fresh(), 'cancel', ['reason_id' => $other])->assertSessionHasNoErrors();
+        $this->assertSame(-1.0, (float) DB::table('point_ledger')->where('order_id', $c->id)->where('trigger_key', 'order_cancelled')->sum('points'));
+    }
+
+    /** Owner 2026-12-06: a due call nobody makes: managers hear after 2 hours when someone is free, after 4 hours anyway. */
+    public function test_managers_hear_of_a_due_call_not_made_after_two_hours_if_someone_is_free_and_after_four_anyway(): void
+    {
+        $boss = $this->manager();
+        DB::table('roles')->where('id', $boss->roles()->value('roles.id'))->update(['system_key' => 'manager']);
+        $seen = fn () => DB::table('users')->whereIn('id', [$this->mahim->id, $this->rima->id])->update(['last_seen_at' => now()]);
+        $titles = fn (Order $o) => DB::table('app_notifications')->where('user_id', $boss->id)->where('subject_id', $o->id)->orderBy('id')->pluck('title')->all();
+        $noResponse = function () {
+            $o = $this->web();
+            app(OrderStateMachine::class)->transition($o, 'record_verified', null, 'rule');
+            $this->desk()->assign($o->id, $this->mahim->id, 'claimed');
+            $this->actingAs($this->mahim);
+            $this->act($o, 'no_response')->assertSessionHasNoErrors();
+
+            return $o;
+        };
+
+        $a = $noResponse(); // Monday 10:00: back at 11:00
+        $this->assertTrue($a->fresh()->next_call_at->equalTo(Carbon::parse('2026-10-05 11:00:00')));
+        $busy = $this->web(); // Rima's hands are full
+        $this->desk()->assign($busy->id, $this->rima->id, 'claimed');
+
+        // Not yet two hours: nothing.
+        $this->travelTo(Carbon::parse('2026-10-05 12:55:00'));
+        $seen();
+        $this->assertSame(0, $this->desk()->overdueCalls());
+        // Two hours, but everybody is busy: still nothing.
+        $this->travelTo(Carbon::parse('2026-10-05 13:05:00'));
+        $seen();
+        $this->assertSame(0, $this->desk()->overdueCalls());
+        // Rima's hands are empty now: the managers hear, once.
+        DB::table('orders')->where('id', $busy->id)->update(['moderator_id' => null]);
+        $this->assertSame(1, $this->desk()->overdueCalls());
+        $this->assertSame(0, $this->desk()->overdueCalls());
+        $this->assertSame(['Call not made for 2 hours: '.$a->order_no], $titles($a));
+        $this->assertDatabaseHas('app_notifications', ['user_id' => $boss->id, 'subject_id' => $a->id, 'body' => 'Mahim has it. It was due at 11:00 AM. Somebody else is free now.']);
+        // Four hours: told again, whoever is busy; then no more.
+        $this->travelTo(Carbon::parse('2026-10-05 15:01:00'));
+        $seen();
+        $this->assertSame(1, $this->desk()->overdueCalls());
+        $this->assertSame(0, $this->desk()->overdueCalls());
+        $this->assertSame(['Call not made for 2 hours: '.$a->order_no, 'Call not made for 4 hours: '.$a->order_no], $titles($a));
+
+        // The call is made (No response again): the wait starts over with the new return time.
+        $this->act($a, 'no_response')->assertSessionHasNoErrors();
+        $this->travel(30)->minutes();
+        $this->assertSame(0, $this->desk()->overdueCalls());
+
+        // Everybody busy the whole time: one notice, at four hours.
+        DB::table('orders')->where('id', $a->id)->update(['moderator_id' => null]); // out of the way for the next case
+        $this->travelTo(Carbon::parse('2026-10-12 10:00:00'));
+        $b = $noResponse();
+        DB::table('orders')->where('id', $busy->id)->update(['moderator_id' => $this->rima->id]);
+        $this->travelTo(Carbon::parse('2026-10-12 14:59:00'));
+        $seen();
+        $this->assertSame(0, $this->desk()->overdueCalls());
+        $this->travelTo(Carbon::parse('2026-10-12 15:01:00'));
+        $seen();
+        $this->assertSame(1, $this->desk()->overdueCalls());
+        DB::table('orders')->where('id', $busy->id)->update(['moderator_id' => null]);
+        $this->assertSame(0, $this->desk()->overdueCalls()); // the 4-hour notice said it all
+        $this->assertSame(['Call not made for 4 hours: '.$b->order_no], $titles($b));
+
+        // The night does not count: a call due at the end of the day is not late when the office opens.
+        DB::table('orders')->where('id', $b->id)->update(['moderator_id' => null]);
+        $this->travelTo(Carbon::parse('2026-10-19 20:30:00'));
+        $c = $noResponse(); // back at 21:30
+        $this->travelTo(Carbon::parse('2026-10-20 09:30:00'));
+        $seen();
+        $this->assertSame(0, $this->desk()->overdueCalls());
+        $this->assertSame([], $titles($c));
+        $this->travelTo(Carbon::parse('2026-10-20 11:01:00'));
+        $seen();
+        $this->assertSame(1, $this->desk()->overdueCalls());
+        $this->assertSame(['Call not made for 2 hours: '.$c->order_no], $titles($c));
     }
 
     /** Owner 2026-12-06: a new order comes first, when orders are given out and on the moderator's own list. */

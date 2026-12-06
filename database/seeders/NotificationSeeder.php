@@ -30,6 +30,7 @@ class NotificationSeeder extends Seeder
         'after_sale' => [['role', 'manager', true, false], ['role', 'owner', true, false]],
         'fake_order_report' => [['role', 'manager', true, false], ['role', 'owner', true, false]],
         'order_left_idle' => [['role', 'manager', true, true]],
+        'call_overdue' => [['role', 'manager', true, true]],
         'order_held_in_shop' => [['role', 'packaging', true, true]],
         'handover_left_open' => [['role', 'manager', true, false], ['role', 'owner', true, false]],
     ];

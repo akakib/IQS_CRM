@@ -3,8 +3,12 @@
 namespace App\Services\Catalog;
 
 use App\Models\Order;
+use App\Models\ProductVariant;
 use App\Models\User;
+use App\Services\Packaging\StockIssueService;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Stock on the shelf, per variant, with a line for every change.
@@ -29,20 +33,20 @@ class StockService
      * Everything that changed one variant's stock, newest first: the number (count, packing, returns)
      * and the status (In stock / Out of stock / Pre-order), each with who and when. Two queries.
      *
-     * @return list<array{at: \Illuminate\Support\Carbon, kind: string, why: string, change: ?float, after: ?float, who: ?string, order: ?string, note: ?string}>
+     * @return list<array{at: Carbon, kind: string, why: string, change: ?float, after: ?float, who: ?string, order: ?string, note: ?string}>
      */
     public function history(int $variantId, int $limit = 50): array
     {
-        $labels = \App\Models\ProductVariant::AVAILABILITY;
+        $labels = ProductVariant::AVAILABILITY;
         $qty = DB::table('stock_movements as m')->leftJoin('users as u', 'u.id', '=', 'm.user_id')->leftJoin('orders as o', 'o.id', '=', 'm.order_id')
             ->where('m.variant_id', $variantId)->orderByDesc('m.id')->limit($limit)
             ->get(['m.qty_change', 'm.qty_after', 'm.reason', 'm.note', 'm.created_at', 'u.name as person', 'o.order_no'])
-            ->map(fn ($r) => ['at' => \Illuminate\Support\Carbon::parse($r->created_at), 'kind' => 'qty', 'why' => __(self::REASONS[$r->reason] ?? $r->reason),
+            ->map(fn ($r) => ['at' => Carbon::parse($r->created_at), 'kind' => 'qty', 'why' => __(self::REASONS[$r->reason] ?? $r->reason),
                 'change' => (float) $r->qty_change + 0, 'after' => (float) $r->qty_after + 0, 'who' => $r->person, 'order' => $r->order_no, 'note' => $r->note]);
         $status = DB::table('availability_events as e')->leftJoin('users as u', 'u.id', '=', 'e.user_id')
             ->where('e.variant_id', $variantId)->orderByDesc('e.id')->limit($limit)
             ->get(['e.from_status', 'e.to_status', 'e.source', 'e.note', 'e.created_at', 'u.name as person'])
-            ->map(fn ($r) => ['at' => \Illuminate\Support\Carbon::parse($r->created_at), 'kind' => 'status',
+            ->map(fn ($r) => ['at' => Carbon::parse($r->created_at), 'kind' => 'status',
                 'why' => __($labels[$r->from_status] ?? (string) $r->from_status).' → '.__($labels[$r->to_status] ?? (string) $r->to_status),
                 'change' => null, 'after' => null, 'who' => $r->person ?? ($r->source === 'manual' ? null : __('System')), 'order' => null, 'note' => $r->note]);
 
@@ -56,23 +60,23 @@ class StockService
      * Two queries for the whole page.
      *
      * @param  list<int>  $ids
-     * @return array<int, array{why: string, who: ?string, at: \Illuminate\Support\Carbon}>
+     * @return array<int, array{why: string, who: ?string, at: Carbon}>
      */
     public function lastChanges(array $ids): array
     {
         if (! $ids) {
             return [];
         }
-        $labels = \App\Models\ProductVariant::AVAILABILITY;
+        $labels = ProductVariant::AVAILABILITY;
         $last = fn (string $table) => DB::table($table)->whereIn('variant_id', $ids)->groupBy('variant_id')->selectRaw('MAX(id) as id');
         $out = [];
         foreach (DB::table('stock_movements as m')->joinSub($last('stock_movements'), 'x', 'x.id', '=', 'm.id')->leftJoin('users as u', 'u.id', '=', 'm.user_id')
             ->get(['m.variant_id', 'm.reason', 'm.qty_after', 'm.created_at', 'u.name']) as $r) {
-            $out[$r->variant_id] = ['why' => __(self::REASONS[$r->reason] ?? $r->reason).' '.((float) $r->qty_after + 0), 'who' => $r->name, 'at' => \Illuminate\Support\Carbon::parse($r->created_at)];
+            $out[$r->variant_id] = ['why' => __(self::REASONS[$r->reason] ?? $r->reason).' '.((float) $r->qty_after + 0), 'who' => $r->name, 'at' => Carbon::parse($r->created_at)];
         }
         foreach (DB::table('availability_events as e')->joinSub($last('availability_events'), 'x', 'x.id', '=', 'e.id')->leftJoin('users as u', 'u.id', '=', 'e.user_id')
             ->get(['e.variant_id', 'e.to_status', 'e.created_at', 'u.name']) as $r) {
-            $at = \Illuminate\Support\Carbon::parse($r->created_at);
+            $at = Carbon::parse($r->created_at);
             if (! isset($out[$r->variant_id]) || $at->gt($out[$r->variant_id]['at'])) {
                 $out[$r->variant_id] = ['why' => __($labels[$r->to_status] ?? (string) $r->to_status), 'who' => $r->name, 'at' => $at];
             }
@@ -89,7 +93,7 @@ class StockService
             $v = DB::table('product_variants')->where('id', $variantId)->lockForUpdate()->first(['id', 'stock_qty', 'stock_of_variant_id']);
             abort_unless($v, 404);
             if ($v->stock_of_variant_id) {
-                throw \Illuminate\Validation\ValidationException::withMessages(['qty' => __('This size takes its stock from another size: count that one.')]);
+                throw ValidationException::withMessages(['qty' => __('This size takes its stock from another size: count that one.')]);
             }
             $change = round($qty - (float) ($v->stock_qty ?? 0), 3);
             DB::table('product_variants')->where('id', $variantId)->update(['stock_qty' => $qty, 'stock_counted_at' => now()]);
@@ -97,7 +101,7 @@ class StockService
                 'variant_id' => $variantId, 'qty_change' => $change, 'qty_after' => $qty, 'reason' => 'count',
                 'user_id' => $by?->id, 'note' => $note, 'created_at' => now(),
             ]);
-            $this->followAvailability($variantId, $qty, $by);
+            $this->followAvailability($variantId, $qty, $by, true);
         });
     }
 
@@ -180,11 +184,16 @@ class StockService
     }
 
     /** Less than one whole unit left (e.g. 0.9 of a 1 kg pack) cannot fill an order: Out of stock. */
-    private function followAvailability(int $variantId, float $qty, ?User $by): void
+    private function followAvailability(int $variantId, float $qty, ?User $by, bool $typed = false): void
     {
+        // A number typed by a person is only an ask for Out of stock (two people, owner 2026-12-06); packing down to
+        // nothing is arithmetic and still marks it out by itself.
+        $out = fn (int $id, string $why) => $typed
+            ? app(StockIssueService::class)->askOut($id, $by, $why)
+            : $this->products->setAvailability([$id], 'out_of_stock', $by?->id, null, $why, 'stock');
         $v = DB::table('product_variants')->where('id', $variantId)->first(['availability_status', 'availability_source']);
         if ($qty < 1 && $v->availability_status === 'in_stock') {
-            $this->products->setAvailability([$variantId], 'out_of_stock', $by?->id, null, $qty <= 0 ? __('Stock count reached 0') : __('Less than one left'), 'stock');
+            $out($variantId, $qty <= 0 ? __('Stock count reached 0') : __('Less than one left'));
         } elseif ($qty >= 1 && $v->availability_status === 'out_of_stock' && $v->availability_source === 'stock') {
             $this->products->setAvailability([$variantId], 'in_stock', $by?->id, null, __('Back in stock: :n on the shelf', ['n' => $qty]), 'stock');
         }
@@ -192,7 +201,7 @@ class StockService
         foreach (DB::table('product_variants')->where('stock_of_variant_id', $variantId)->whereNull('deleted_at')->get(['id', 'stock_units', 'availability_status', 'availability_source']) as $pack) {
             $enough = $qty >= (float) $pack->stock_units;
             if (! $enough && $pack->availability_status === 'in_stock') {
-                $this->products->setAvailability([$pack->id], 'out_of_stock', $by?->id, null, __('Not enough left for one: :n on the shelf', ['n' => $qty]), 'stock');
+                $out((int) $pack->id, __('Not enough left for one: :n on the shelf', ['n' => $qty]));
             } elseif ($enough && $pack->availability_status === 'out_of_stock' && $pack->availability_source === 'stock') {
                 $this->products->setAvailability([$pack->id], 'in_stock', $by?->id, null, __('Back in stock: :n on the shelf', ['n' => $qty]), 'stock');
             }

@@ -6,6 +6,7 @@ use App\Models\Order;
 use App\Models\User;
 use App\Services\Catalog\ProductService;
 use App\Services\NotificationService;
+use App\Services\Orders\AvailabilityEffects;
 use App\Services\Orders\OrderService;
 use Illuminate\Support\Facades\DB;
 
@@ -13,6 +14,10 @@ use Illuminate\Support\Facades\DB;
  * Packer says "item not found on the shelf": a report to Admin only. The
  * order is flagged and skipped in packaging; Admin decides Out of stock /
  * Pre-order (orders then move to Hold automatically) or dismisses it.
+ *
+ * Out of stock needs two people (owner 2026-12-06): anyone else only asks (an open report with no order), and two
+ * different people with products.stock_out (Owner, Manager) must say yes before the item goes out here and on the
+ * website (askOut). The first yes waits on the item's open reports (approved_by). In stock and Pre-order stay one tap.
  */
 class StockIssueService
 {
@@ -41,7 +46,8 @@ class StockIssueService
         $row = DB::table('product_variants as v')->join('products as p', 'p.id', '=', 'v.product_id')->where('v.id', $variantId)
             ->first(['p.name as product', 'v.name as variant']);
         $name = $row ? $row->product.($row->variant !== 'Default' ? ' · '.$row->variant : '') : null;
-        $this->notifications->send('stock_issue_reported', __('Item not found: :i', ['i' => $name ?? '#'.$variantId]),
+        $label = $name ?? '#'.$variantId;
+        $this->notifications->send('stock_issue_reported', $orderId || $batchId ? __('Item not found: :i', ['i' => $label]) : __('Stock out request: :i', ['i' => $label]),
             trim(($by ? __('Reported by :n', ['n' => $by->name]) : '').' '.($note ?? '')), [
                 'link' => route('packaging.issues'), 'subject' => ['stock_issue', $id], 'priority' => 'urgent',
             ]);
@@ -50,38 +56,164 @@ class StockIssueService
     }
 
     /** @param string $decision out_of_stock | backorder | dismiss */
-    public function resolve(int $reportId, string $decision, User $by, ?string $expectedDate = null): void
+    /** @return string the askOut result for Out of stock; in | pre otherwise */
+    public function resolve(int $reportId, string $decision, User $by, ?string $expectedDate = null): string
     {
         $report = DB::table('stock_issue_reports')->where('id', $reportId)->where('status', 'open')->first();
         abort_unless($report, 404);
+
+        if ($decision === 'out_of_stock') {
+            return $this->approve((int) $report->variant_id, $by, $expectedDate, null);
+        }
 
         DB::transaction(function () use ($report, $decision, $by, $expectedDate) {
             if ($decision !== 'dismiss') {
                 $this->products->setAvailability([$report->variant_id], $decision, $by->id, $expectedDate, __('From packer report'));
             }
-            // Every open ask about this item is answered by the one decision (two packers may have told it).
-            DB::table('stock_issue_reports')->where('variant_id', $report->variant_id)->where('status', 'open')->update([
-                'status' => ['out_of_stock' => 'marked_out_of_stock', 'backorder' => 'marked_pre_order', 'dismiss' => 'dismissed'][$decision],
-                'resolved_by' => $by->id, 'resolved_at' => now(),
-            ]);
-
-            // Flag stays only while another open report still covers the order.
-            $orderIds = DB::table('orders')->where('stock_issue_flag', true)
-                ->whereIn('id', DB::table('order_items')->select('order_id')->where('variant_id', $report->variant_id))->pluck('id');
-            foreach ($orderIds as $orderId) {
-                $stillOpen = DB::table('stock_issue_reports as r')->join('order_items as i', 'i.variant_id', '=', 'r.variant_id')
-                    ->where('i.order_id', $orderId)->where('r.status', 'open')->exists();
-                if (! $stillOpen) {
-                    DB::table('orders')->where('id', $orderId)->update(['stock_issue_flag' => false]);
-                }
-            }
-            $this->notifications->markActed('stock_issue', $report->id);
+            $this->close((int) $report->variant_id, $decision === 'backorder' ? 'marked_pre_order' : 'dismissed', $by);
             // "In stock" (owner 2026-12-04): the item is there, so it is the same as stock coming in. Marked in stock if
             // anyone had it out, and the orders held for it go back on their own (packer-held ones to packing).
             if ($decision === 'dismiss') {
                 $this->products->setAvailability([$report->variant_id], 'in_stock', $by->id, null, __('From packer report: it is there'));
-                app(\App\Services\Orders\AvailabilityEffects::class)->release((int) $report->variant_id);
+                app(AvailabilityEffects::class)->release((int) $report->variant_id);
             }
         });
+
+        return $decision === 'dismiss' ? 'in' : 'pre';
+    }
+
+    /** Who may say yes to Out of stock: Owner and Manager (products.stock_out); two of them are needed. */
+    public static function approves(?User $user): bool
+    {
+        return (bool) $user?->can('products.stock_out');
+    }
+
+    /**
+     * Someone wants this item out of stock. Not an approver (or the shelf count, $by null): an ask only, the item still
+     * sells. An approver: the first yes, or the second (from someone else), which marks it out.
+     *
+     * @return string asked | first | same | out | already
+     */
+    public function askOut(int $variantId, ?User $by, ?string $note = null, ?string $expectedDate = null): string
+    {
+        if (DB::table('product_variants')->where('id', $variantId)->value('availability_status') === 'out_of_stock') {
+            return 'already';
+        }
+        if (! self::approves($by)) {
+            $this->report($variantId, null, null, $by, $note);
+
+            return 'asked';
+        }
+
+        return $this->approve($variantId, $by, $expectedDate, $note);
+    }
+
+    /** One yes. The item's row is locked, so two people saying yes at the same moment are counted one after the other. */
+    private function approve(int $variantId, User $by, ?string $expectedDate, ?string $note): string
+    {
+        abort_unless(self::approves($by), 403);
+
+        [$result, $first, $name] = DB::transaction(function () use ($variantId, $by, $expectedDate, $note) {
+            $status = DB::table('product_variants')->where('id', $variantId)->lockForUpdate()->value('availability_status');
+            if ($status === 'out_of_stock') {
+                $this->close($variantId, 'marked_out_of_stock', $by);
+
+                return ['already', null, null];
+            }
+            $first = DB::table('stock_issue_reports')->where('variant_id', $variantId)->where('status', 'open')->whereNotNull('approved_by')
+                ->first(['approved_by', 'approved_restock_date']);
+            if ($first && (int) $first->approved_by === $by->id) {
+                return ['same', null, null];
+            }
+            if (! $first) {
+                if (! DB::table('stock_issue_reports')->where('variant_id', $variantId)->where('status', 'open')->exists()) {
+                    DB::table('stock_issue_reports')->insert(['variant_id' => $variantId, 'reported_by' => $by->id, 'note' => $note, 'status' => 'open', 'created_at' => now()]);
+                }
+                DB::table('stock_issue_reports')->where('variant_id', $variantId)->where('status', 'open')
+                    ->update(['approved_by' => $by->id, 'approved_at' => now(), 'approved_restock_date' => $expectedDate]);
+
+                return ['first', null, $this->name($variantId)];
+            }
+            $firstName = DB::table('users')->where('id', $first->approved_by)->value('name');
+            $this->products->setAvailability([$variantId], 'out_of_stock', $by->id, $expectedDate ?: $first->approved_restock_date,
+                __('Approved by :a and :b', ['a' => $firstName ?? '-', 'b' => $by->name]));
+            $this->close($variantId, 'marked_out_of_stock', $by);
+
+            return ['out', $firstName, null];
+        });
+
+        if ($result === 'first') {
+            // The other approvers: one more yes is needed. Only them, whatever the alert rules say.
+            $others = User::where('is_active', true)->where('id', '!=', $by->id)->get()->filter(fn ($u) => self::approves($u))->pluck('id')->all();
+            $this->notifications->send('stock_issue_reported', __('Stock out: 1 of 2 approved: :i', ['i' => $name]), __('Approved by :n. One more yes is needed.', ['n' => $by->name]), [
+                'user_ids' => $others, 'only' => true, 'link' => route('packaging.issues'), 'priority' => 'urgent',
+                'subject' => ['stock_out_approval', $variantId],
+            ]);
+        }
+
+        return $result;
+    }
+
+    /** Every open ask about this item is answered by the one decision (two packers may have told it); flags and alerts follow. */
+    private function close(int $variantId, string $status, User $by): void
+    {
+        $ids = DB::table('stock_issue_reports')->where('variant_id', $variantId)->where('status', 'open')->pluck('id');
+        if ($ids->isEmpty()) {
+            return;
+        }
+        $askers = DB::table('stock_issue_reports')->whereIn('id', $ids)->whereNull('order_id')->whereNull('batch_id')->pluck('reported_by')->filter()->unique();
+        DB::table('stock_issue_reports')->whereIn('id', $ids)->update(['status' => $status, 'resolved_by' => $by->id, 'resolved_at' => now()]);
+
+        // Flag stays only while another open report still covers the order.
+        $orderIds = DB::table('orders')->where('stock_issue_flag', true)
+            ->whereIn('id', DB::table('order_items')->select('order_id')->where('variant_id', $variantId))->pluck('id');
+        foreach ($orderIds as $orderId) {
+            $stillOpen = DB::table('stock_issue_reports as r')->join('order_items as i', 'i.variant_id', '=', 'r.variant_id')
+                ->where('i.order_id', $orderId)->where('r.status', 'open')->exists();
+            if (! $stillOpen) {
+                DB::table('orders')->where('id', $orderId)->update(['stock_issue_flag' => false]);
+            }
+        }
+        foreach ($ids as $id) {
+            $this->notifications->markActed('stock_issue', $id);
+        }
+        $this->notifications->markActed('stock_out_approval', $variantId);
+
+        // A plain ask that was turned down (the item is there): the people who asked hear it. Out of stock tells everyone already.
+        $askers = $askers->reject(fn ($id) => (int) $id === $by->id)->values()->all();
+        if ($status === 'dismissed' && $askers) {
+            $this->notifications->send('stock_issue_reported', __('Stock out request not approved: :i', ['i' => $this->name($variantId)]), __('Kept in stock by :n.', ['n' => $by->name]), [
+                'user_ids' => $askers, 'only' => true, 'priority' => 'normal',
+            ]);
+        }
+    }
+
+    /**
+     * Stock came in, or someone set the item in stock or pre-order: its open plain asks (no order) and any first yes
+     * are over. Asks about an order stay, they hold that order until a manager decides.
+     */
+    public function cancelAsks(array $variantIds, User|int|null $by): void
+    {
+        $byId = $by instanceof User ? $by->id : $by;
+        $rows = DB::table('stock_issue_reports')->whereIn('variant_id', $variantIds)->where('status', 'open')->get(['id', 'variant_id', 'order_id', 'batch_id']);
+        if ($rows->isEmpty()) {
+            return;
+        }
+        $plain = $rows->filter(fn ($r) => ! $r->order_id && ! $r->batch_id)->pluck('id');
+        DB::table('stock_issue_reports')->whereIn('id', $plain)->update(['status' => 'dismissed', 'resolved_by' => $byId, 'resolved_at' => now()]);
+        DB::table('stock_issue_reports')->whereIn('id', $rows->pluck('id'))->where('status', 'open')->update(['approved_by' => null, 'approved_at' => null, 'approved_restock_date' => null]);
+        foreach ($plain as $id) {
+            $this->notifications->markActed('stock_issue', $id);
+        }
+        foreach ($rows->pluck('variant_id')->unique() as $variantId) {
+            $this->notifications->markActed('stock_out_approval', $variantId);
+        }
+    }
+
+    private function name(int $variantId): string
+    {
+        $row = DB::table('product_variants as v')->join('products as p', 'p.id', '=', 'v.product_id')->where('v.id', $variantId)->first(['p.name as product', 'v.name as variant']);
+
+        return $row ? $row->product.($row->variant !== 'Default' ? ' · '.$row->variant : '') : '#'.$variantId;
     }
 }

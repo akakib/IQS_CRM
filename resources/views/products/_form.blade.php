@@ -97,7 +97,7 @@
                                         <button type="button" class="whitespace-nowrap px-1 py-1.5 sm:px-3 {{ $loop->first ? '' : 'border-l border-gray-200' }}"
                                             :class="row.status === @js($key) ? '{{ $on }} font-medium text-white' : 'bg-white text-gray-600 hover:bg-gray-50'"
                                             @click="if (row.status === @js($key)) return; (async () => { const f = new FormData(); f.append('_token', document.querySelector('meta[name=csrf-token]').content); f.append('ids[]', row.id); f.append('status', @js($key));
-                                                const r = await fetch(@js(route('products.availability.update')), { method: 'POST', body: f, headers: { Accept: 'application/json' } }); if (r.ok) row.status = @js($key); })()">{{ __(\App\Models\ProductVariant::AVAILABILITY[$key]) }}</button>
+                                                const r = await fetch(@js(route('products.availability.update')), { method: 'POST', body: f, headers: { Accept: 'application/json' } }); if (!r.ok) return window.toast?.(@js(__('Not saved. Try again.')), 'error'); const d = await r.json(); row.status = d.statuses?.[row.id] ?? @js($key); if (row.status !== @js($key)) window.toast?.(d.message); })()">{{ __(\App\Models\ProductVariant::AVAILABILITY[$key]) }}</button>
                                     @endforeach
                                 </div>
                             @endcan

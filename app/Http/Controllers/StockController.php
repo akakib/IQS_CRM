@@ -2,11 +2,15 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\PriceList;
 use App\Models\ProductVariant;
 use App\Services\Catalog\StockService;
+use App\Services\Packaging\StockIssueService;
 use App\Support\Lists\ListState;
+use App\Support\ProductSearch;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
@@ -39,7 +43,7 @@ class StockController extends Controller
             // Pre-order still takes orders (owner 2026-11-29), so it is In stock; on the packer's page it comes first there.
             ->when($show === 'out', fn ($w) => $w->where('availability_status', 'out_of_stock'))
             ->when($show === 'in', fn ($w) => $w->where('availability_status', '<>', 'out_of_stock')->when($simple, fn ($x) => $x->orderByRaw("availability_status = 'backorder' DESC")))
-            ->when($q !== '', fn ($w) => \App\Support\ProductSearch::apply($w, $q))
+            ->when($q !== '', fn ($w) => ProductSearch::apply($w, $q))
             ->tap(fn ($w) => $list->applySort($w))
             ->paginate($list->perPage)
             ->withQueryString();
@@ -49,7 +53,7 @@ class StockController extends Controller
             SUM(CASE WHEN availability_status = \'backorder\' THEN 1 ELSE 0 END) as pre_n')->first();
 
         // The selling price beside each row (owner 2026-11-30): the Online list's, the sale price while a sale runs.
-        $onlineId = \Illuminate\Support\Facades\DB::table('price_lists')->where('system_key', \App\Models\PriceList::ONLINE)->value('id');
+        $onlineId = DB::table('price_lists')->where('system_key', PriceList::ONLINE)->value('id');
         $variants->load(['prices' => fn ($p) => $p->where('price_list_id', $onlineId)->select(['variant_id', 'price_list_id', 'regular_price', 'sale_price', 'sale_starts_at', 'sale_ends_at'])]);
 
         if ($simple) {
@@ -59,7 +63,9 @@ class StockController extends Controller
             $sizes = $canChange ? ProductVariant::query()->whereIn('product_id', $variants->pluck('product_id')->unique())
                 ->orderBy('sort_order')->orderBy('id')->get(['id', 'product_id', 'name', 'availability_status'])->groupBy('product_id') : collect();
 
-            return view('products.stock-simple', compact('variants', 'list', 'show', 'counts', 'canChange', 'sizes'));
+            $approver = StockIssueService::approves($u); // Out of stock: a yes of two, else only an ask
+
+            return view('products.stock-simple', compact('variants', 'list', 'show', 'counts', 'canChange', 'sizes', 'approver'));
         }
 
         $last = app(StockService::class)->lastChanges($variants->pluck('id')->all());
@@ -67,7 +73,7 @@ class StockController extends Controller
         $bases = ($baseIds = $variants->pluck('stock_of_variant_id')->filter()->unique())->isEmpty() ? collect()
             : ProductVariant::whereIn('id', $baseIds)->get(['id', 'name', 'stock_qty'])->keyBy('id');
 
-        return view('products.stock',compact('variants', 'list', 'show', 'counts', 'last', 'bases'));
+        return view('products.stock', compact('variants', 'list', 'show', 'counts', 'last', 'bases'));
     }
 
     /** The number counted on the shelf. */
@@ -76,13 +82,16 @@ class StockController extends Controller
         $data = $request->validate(['qty' => ['required', 'numeric', 'min:0', 'max:1000000'], 'note' => ['nullable', 'string', 'max:255']]);
         $stock->count($variant, (float) $data['qty'], $request->user(), $data['note'] ?? null);
 
-        return response()->json(['qty' => round((float) $data['qty'], 3) + 0, 'counted' => now()->format('d M, g:i A'),
-            'status' => DB::table('product_variants')->where('id', $variant)->value('availability_status')]);
+        $status = DB::table('product_variants')->where('id', $variant)->value('availability_status');
+
+        return response()->json(['qty' => round((float) $data['qty'], 3) + 0, 'counted' => now()->format('d M, g:i A'), 'status' => $status,
+            // Under one left asks for Out of stock; two managers must approve it (owner 2026-12-06), so say why it still sells.
+            'message' => $data['qty'] < 1 && $status !== 'out_of_stock' ? __('Stock out request sent. It stays in stock and still sells until two managers approve.') : null]);
     }
 
     /** The last changes of one variant. */
     public function history(int $variant, StockService $stock): JsonResponse
     {
-        return response()->json(['rows' => array_map(fn ($r) => ['when' => $r['at']->format('d M, g:i A')] + \Illuminate\Support\Arr::except($r, 'at'), $stock->history($variant))]);
+        return response()->json(['rows' => array_map(fn ($r) => ['when' => $r['at']->format('d M, g:i A')] + Arr::except($r, 'at'), $stock->history($variant))]);
     }
 }

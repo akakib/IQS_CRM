@@ -34,8 +34,11 @@ export default ({ url, canStock }) => ({
         try {
             const r = await fetch(url, { method: 'POST', body, headers: { Accept: 'application/json' } });
             if (!r.ok) throw new Error();
-            v.status = status;
-            this.saved = true;
+            const d = await r.json();
+            // Out of stock needs two managers: the status shown is what the server says now, and the reason is told.
+            v.status = d.statuses?.[v.id] ?? status;
+            if (status === 'out_of_stock' && v.status !== 'out_of_stock') window.toast?.(d.message);
+            else this.saved = true;
             this.changed = true;
         } catch (e) {
             this.error = 'Could not save. Check the connection and try again.';

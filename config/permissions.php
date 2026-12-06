@@ -10,7 +10,7 @@ return [
     'modules' => [
         'staff' => ['view', 'create', 'edit', 'delete', 'roles'],
         'locations' => ['view', 'create', 'edit', 'delete'],
-        'products' => ['view', 'create', 'edit', 'delete', 'availability'],
+        'products' => ['view', 'create', 'edit', 'delete', 'availability', 'stock_out'],
         'customers' => ['view', 'create', 'edit', 'import'],
         'orders' => ['view', 'create', 'edit', 'approve', 'export', 'reassign', 'take'],
         'payments' => ['verify'],
@@ -40,6 +40,7 @@ return [
         'calls.work' => 'Make calls from the lists given to them',
         'calls.manage' => 'Make call lists and give them to staff',
         'products.availability' => 'Stock status',
+        'products.stock_out' => 'Approve stock out (two people needed)',
         'points.manage' => 'Manage rules and reviews',
         'packaging.manage' => 'Set on-duty packers',
         'attendance.view' => 'See breaks and working days',

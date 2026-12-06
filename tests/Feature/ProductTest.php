@@ -2,13 +2,19 @@
 
 namespace Tests\Feature;
 
+use App\Models\Category;
 use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\User;
 use App\Services\Catalog\ChannelSync;
+use App\Services\Catalog\ProductService;
 use App\Services\Catalog\Store\FakeStoreDriver;
+use App\Services\Catalog\Store\StoreDriver;
+use App\Services\PermissionService;
+use App\Services\SettingsService;
 use Database\Seeders\CatalogSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
@@ -113,7 +119,7 @@ class ProductTest extends TestCase
 
         $editor = User::factory()->create();
         $editor->roles()->attach($this->role(['products.view', 'products.edit'], ['cost_price'])->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
 
         $payload = $this->payload();
         $payload['variants'] = [['id' => $v->id, 'cost_price' => 1] + $payload['variants'][0], ['id' => $product->variants[1]->id] + $payload['variants'][1]];
@@ -142,9 +148,9 @@ class ProductTest extends TestCase
             Product::factory()->withVariant(100 + $i)->create();
         }
 
-        \Illuminate\Support\Facades\DB::enableQueryLog();
+        DB::enableQueryLog();
         $this->get('/products?per_page=25')->assertOk()->assertSee('data-view="table"', false);
-        $this->assertLessThanOrEqual(11, count(\Illuminate\Support\Facades\DB::getQueryLog())); // 10 + the open-order counts for the quick edit
+        $this->assertLessThanOrEqual(11, count(DB::getQueryLog())); // 10 + the open-order counts for the quick edit
     }
 
     public function test_availability_change_logs_event_and_queues_website_sync(): void
@@ -155,10 +161,16 @@ class ProductTest extends TestCase
 
         $this->post('/products/availability', ['ids' => [$v->id], 'status' => 'out_of_stock', 'expected_restock_date' => now()->addDays(3)->toDateString()])
             ->assertSessionHas('success');
+        // One yes of two (owner 2026-12-06): still in stock, nothing sent to the website.
+        $this->assertSame('in_stock', $v->fresh()->availability_status);
+        $this->assertDatabaseMissing('channel_sync_jobs', ['variant_id' => $v->id]);
+        $second = $this->owner(['name' => 'Second Owner']);
+        $this->actingAs($second)->post('/products/availability', ['ids' => [$v->id], 'status' => 'out_of_stock'])->assertSessionHas('success');
 
         $v->refresh();
         $this->assertSame('out_of_stock', $v->availability_status);
-        $this->assertSame($this->owner->id, $v->oos_marked_by);
+        $this->assertSame($second->id, $v->oos_marked_by);
+        $this->assertSame(now()->addDays(3)->toDateString(), $v->expected_restock_date->toDateString()); // the first yes's date is kept
         $this->assertDatabaseHas('availability_events', ['variant_id' => $v->id, 'from_status' => 'in_stock', 'to_status' => 'out_of_stock']);
 
         app(ChannelSync::class)->run();
@@ -176,7 +188,7 @@ class ProductTest extends TestCase
         foreach (range(1, 10) as $i) {
             $sync->queue($v->id, ['price']);
         }
-        app(\App\Services\Catalog\ProductService::class)->setAvailability([$v->id], 'backorder', $this->owner->id);
+        app(ProductService::class)->setAvailability([$v->id], 'backorder', $this->owner->id);
 
         $this->assertSame(1, DB::table('channel_sync_jobs')->where('status', 'queued')->count());
         $sync->run();
@@ -187,18 +199,27 @@ class ProductTest extends TestCase
 
     public function test_sync_retries_then_alerts_after_max_attempts(): void
     {
-        $this->app->instance(\App\Services\Catalog\Store\StoreDriver::class, new class implements \App\Services\Catalog\Store\StoreDriver
+        $this->app->instance(StoreDriver::class, new class implements StoreDriver
         {
-            public function name(): string { return 'broken'; }
+            public function name(): string
+            {
+                return 'broken';
+            }
 
-            public function catalogLive(): bool { return true; }
+            public function catalogLive(): bool
+            {
+                return true;
+            }
 
-            public function pushVariant(object $link, array $payload): void { throw new \RuntimeException('HTTP 500'); }
+            public function pushVariant(object $link, array $payload): void
+            {
+                throw new \RuntimeException('HTTP 500');
+            }
 
             public function setOrderStatus(string $orderId, string $status): void {}
         });
         $this->app->forgetInstance(ChannelSync::class);
-        \Illuminate\Support\Facades\Artisan::call('notifications:sync');
+        Artisan::call('notifications:sync');
 
         Product::factory()->withVariant(100, ['sku' => 'BAD-1'])->create();
         $v = ProductVariant::firstWhere('sku', 'BAD-1');
@@ -220,7 +241,7 @@ class ProductTest extends TestCase
 
         $viewer = User::factory()->create();
         $viewer->roles()->attach($this->role(['products.view'])->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
         $this->actingAs($viewer);
         $this->get('/products')->assertOk()->assertDontSee('New product');
         $this->get('/products/create')->assertForbidden();
@@ -230,7 +251,7 @@ class ProductTest extends TestCase
     public function test_categories_crud_keeps_products(): void
     {
         $this->post('/categories', ['name' => 'Dates'])->assertSessionHas('success');
-        $cat = \App\Models\Category::firstWhere('name', 'Dates');
+        $cat = Category::firstWhere('name', 'Dates');
         Product::factory()->withVariant()->create(['category_id' => $cat->id]);
 
         $this->delete("/categories/{$cat->id}")->assertSessionHas('success');
@@ -269,7 +290,8 @@ class ProductTest extends TestCase
 
         // Owner: tap opens it, with the stock switch and the full form link; a stock change saves from it.
         $this->get('/products')->assertOk()->assertSee('open(', false)->assertSee('Edit in full form');
-        $this->postJson(route('products.availability.update'), ['ids' => [$variant->id], 'status' => 'out_of_stock'])->assertOk()->assertJson(['changed' => 1]);
+        $this->postJson(route('products.availability.update'), ['ids' => [$variant->id], 'status' => 'out_of_stock'])->assertOk()->assertJsonPath('statuses.'.$variant->id, 'in_stock');
+        $this->actingAs($this->owner())->postJson(route('products.availability.update'), ['ids' => [$variant->id], 'status' => 'out_of_stock'])->assertOk()->assertJsonPath('statuses.'.$variant->id, 'out_of_stock');
         $this->assertSame('out_of_stock', $variant->fresh()->availability_status);
 
         // A moderator who may only look: no quick edit at all, and the stock change is refused.
@@ -311,7 +333,7 @@ class ProductTest extends TestCase
         $this->get(route('products.index', ['q' => 'খেজুর']))->assertOk()->assertSee('Saudi Premium')->assertDontSee('Sundarban Honey');
 
         // A new group from Settings works at once.
-        app(\App\Services\SettingsService::class)->set(['search.words' => "সুন্দরবন, sundarban"]);
+        app(SettingsService::class)->set(['search.words' => 'সুন্দরবন, sundarban']);
         $this->assertSame(['Sundarban Honey'], $names('সুন্দরবন'));
         $this->get(route('settings.edit'))->assertOk()->assertSee('Search words');
     }

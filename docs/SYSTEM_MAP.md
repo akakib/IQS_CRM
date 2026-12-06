@@ -259,6 +259,16 @@ fake and customer holds are not on it. **Shop day:** the day runs to 6 the next 
 (`SalesReport::stage('handed_over')`) and the Handover screen (open handover, `pickup_date`), so a rider who comes
 after midnight still closes the day before.
 
+**Out of stock needs two people** (owner 2026-12-06; `StockIssueService::askOut`, permission `products.stock_out`, given
+to Manager, Owner has it): anyone else (packers, moderators) who taps Out of stock on Stock, Stock status, the Products
+quick edit or the product form only asks: an open `stock_issue_reports` row with no order, shown on Missing-item reports
+as Stock out request; the item stays in stock and keeps selling, nothing goes to the website. An approver's tap (or the
+Missing-item decision) is one yes, kept on the item's open rows (`approved_by`, `approved_at`, `approved_restock_date`);
+a second yes from a different approver marks it out (`setAvailability`, note "Approved by A and B"), here and on the
+website. Same person twice is refused. In stock on the report (or the item set In stock) closes the plain asks and any
+first yes; the askers are told. A typed stock count under one is an ask too; packing down to nothing stays automatic, as do
+the Pre-order limit and the website product import. In stock and Pre-order stay one tap.
+
 **Pause packaging** (`Packaging/PackagingPause`, `packaging_pauses`): a manager stops new orders reaching the packers'
 list; calls, confirming and booking go on. Orders booked while paused stay Ready for packaging but are hidden from the
 packers' list and To pack count (the packers are not told). Resume sets their packaging_sent_at to now.

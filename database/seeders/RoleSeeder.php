@@ -19,7 +19,7 @@ class RoleSeeder extends Seeder
         'owner' => ['Owner', 'Full access to everything, including new modules.', [], []],
         'manager' => ['Manager', 'Operations lead.', [
             'staff.view', 'staff.create', 'staff.edit', 'staff.roles', 'locations.view', 'locations.create', 'locations.edit', 'roles.view',
-            'products.view', 'products.create', 'products.edit', 'products.availability', 'customers.view', 'customers.create', 'customers.edit',
+            'products.view', 'products.create', 'products.edit', 'products.availability', 'products.stock_out', 'customers.view', 'customers.create', 'customers.edit',
             'orders.view', 'orders.create', 'orders.edit', 'orders.approve', 'orders.reassign', 'orders.export',
         ], ['salary']],
         'moderator' => ['Moderator', 'Sales and order confirmation.', ['products.view', 'customers.view:own', 'customers.create', 'customers.edit',
@@ -49,6 +49,7 @@ class RoleSeeder extends Seeder
         'products.create' => ['manager'],
         'products.edit' => ['manager'],
         'products.availability' => ['manager'],
+        'products.stock_out' => ['manager'],
         'customers.view' => ['moderator:own', 'manager'],
         'customers.create' => ['moderator', 'manager'],
         'customers.edit' => ['moderator', 'manager'],

@@ -848,9 +848,10 @@ class PackagingController extends Controller
         return view('packaging.issues', [
             'reports' => DB::table('stock_issue_reports as r')->join('product_variants as v', 'v.id', '=', 'r.variant_id')
                 ->join('products as p', 'p.id', '=', 'v.product_id')->leftJoin('users as u', 'u.id', '=', 'r.reported_by')
+                ->leftJoin('users as ap', 'ap.id', '=', 'r.approved_by')
                 ->leftJoin('orders as o', 'o.id', '=', 'r.order_id')
                 ->where('r.status', 'open')->orderBy('r.id')
-                ->get(['r.*', 'p.name as product', 'p.image_url', 'v.name as variant', 'v.sku', 'v.shelf_code', 'u.name as reporter', 'o.order_no',
+                ->get(['r.*', 'p.name as product', 'p.image_url', 'v.name as variant', 'v.sku', 'v.shelf_code', 'u.name as reporter', 'ap.name as approver', 'o.order_no',
                     // A custom line is named by what the order asked for ("Dates · 3 kg (custom)"), never its listed size (owner 2026-12-04).
                     DB::raw('(SELECT i.custom_unit FROM order_items i WHERE i.order_id = r.order_id AND i.variant_id = r.variant_id AND i.custom_unit IS NOT NULL LIMIT 1) as custom_unit'),
                     DB::raw('(SELECT i.custom_qty FROM order_items i WHERE i.order_id = r.order_id AND i.variant_id = r.variant_id AND i.custom_unit IS NOT NULL LIMIT 1) as custom_qty')])
@@ -869,6 +870,11 @@ class PackagingController extends Controller
                     $first->order_no = $rows->map(fn ($r) => $r->order_no ? $r->order_no.(! $only && $r->ask ? ' ('.$r->ask.')' : '') : null)->filter()->unique()->join(', ') ?: null;
                     $first->reporter = $rows->pluck('reporter')->filter()->unique()->join(', ') ?: null;
                     $first->note = $rows->pluck('note')->filter()->unique()->join(' · ') ?: null;
+                    // Out of stock needs two yeses (owner 2026-12-06): the first one, if given.
+                    $yes = $rows->firstWhere('approved_by', '!=', null);
+                    $first->approved_by = $yes?->approved_by;
+                    $first->approver = $yes?->approver;
+                    $first->asked = $rows->contains(fn ($r) => ! $r->order_id && ! $r->batch_id);
 
                     return $first;
                 })->values(),
@@ -879,8 +885,17 @@ class PackagingController extends Controller
     {
         abort_unless($request->user()->can('products.availability'), 403);
         $data = $request->validate(['decision' => ['required', Rule::in(['out_of_stock', 'backorder', 'dismiss'])], 'expected_restock_date' => ['nullable', 'date']]);
-        $issues->resolve($report, $data['decision'], $request->user(), $data['expected_restock_date'] ?? null);
+        // Out of stock is a yes of two, only from an Owner or Manager (owner 2026-12-06).
+        if ($data['decision'] === 'out_of_stock' && ! StockIssueService::approves($request->user())) {
+            return back()->with('error', __('Only an owner or manager can approve Out of stock. Two of them are needed.'));
+        }
+        $result = $issues->resolve($report, $data['decision'], $request->user(), $data['expected_restock_date'] ?? null);
 
-        return back()->with('success', __('Decided.'));
+        return back()->with($result === 'same' ? 'error' : 'success', match ($result) {
+            'first' => __('Your yes is saved. One more manager must approve before it goes out of stock; until then it still sells.'),
+            'same' => __('You already approved: another manager must approve.'),
+            'out', 'already' => __('Approved by two people: out of stock now, here and on the website.'),
+            default => __('Decided.'),
+        });
     }
 }

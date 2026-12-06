@@ -4,7 +4,11 @@ namespace App\Http\Controllers;
 
 use App\Models\ProductVariant;
 use App\Services\Catalog\ProductService;
+use App\Services\Catalog\StockService;
+use App\Services\Packaging\StockIssueService;
 use App\Support\Lists\ListState;
+use App\Support\ProductSearch;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -30,7 +34,7 @@ class AvailabilityController extends Controller
             ->with(['product:id,name,image_url', 'markedBy:id,name'])
             ->when($status === 'review', fn ($w) => $w->where('availability_status', '!=', 'in_stock')->where('oos_review_at', '<=', now()))
             ->when($status !== 'review', fn ($w) => $w->where('availability_status', $status))
-            ->when($q !== '', fn ($w) => \App\Support\ProductSearch::apply($w, $q))
+            ->when($q !== '', fn ($w) => ProductSearch::apply($w, $q))
             ->tap(fn ($w) => $list->applySort($w))
             ->paginate($list->perPage)
             ->withQueryString();
@@ -38,12 +42,12 @@ class AvailabilityController extends Controller
         $counts = ProductVariant::query()->tap($active)->selectRaw('availability_status, COUNT(*) as n')->groupBy('availability_status')->pluck('n', 'availability_status');
         $reviewDue = ProductVariant::query()->tap($active)->where('availability_status', '!=', 'in_stock')->where('oos_review_at', '<=', now())->count();
 
-        $last = app(\App\Services\Catalog\StockService::class)->lastChanges($variants->pluck('id')->all());
+        $last = app(StockService::class)->lastChanges($variants->pluck('id')->all());
 
         return view('products.availability', compact('variants', 'list', 'status', 'counts', 'reviewDue', 'last'));
     }
 
-    public function update(Request $request, ProductService $products): RedirectResponse|\Illuminate\Http\JsonResponse
+    public function update(Request $request, ProductService $products): RedirectResponse|JsonResponse
     {
         $data = $request->validate([
             'ids' => ['required', 'array', 'max:500'],
@@ -53,12 +57,45 @@ class AvailabilityController extends Controller
             'note' => ['nullable', 'string', 'max:255'],
         ]);
 
-        $changed = $products->setAvailability($data['ids'], $data['status'], $request->user()->id, $data['expected_restock_date'] ?? null, $data['note'] ?? null);
+        $user = $request->user();
+        $date = $data['expected_restock_date'] ?? null;
 
-        if ($request->expectsJson()) { // the Products quick edit
-            return response()->json(['changed' => $changed]);
+        if ($data['status'] === 'out_of_stock') {
+            // Two people (owner 2026-12-06): a packer or moderator only asks; an Owner or Manager gives one yes of two.
+            $issues = app(StockIssueService::class);
+            $results = array_count_values(array_map(fn ($id) => $issues->askOut((int) $id, $user, $data['note'] ?? null, $date), $data['ids']));
+            $message = $this->outMessage($results);
+        } else {
+            $changed = $products->setAvailability($data['ids'], $data['status'], $user->id, $date, $data['note'] ?? null);
+            if ($data['status'] === 'in_stock') {
+                app(StockIssueService::class)->cancelAsks($data['ids'], $user);
+            }
+            $message = trans_choice(':count variant updated.|:count variants updated.', $changed, ['count' => $changed]);
         }
 
-        return back()->with('success', trans_choice(':count variant updated.|:count variants updated.', $changed, ['count' => $changed]));
+        if ($request->expectsJson()) { // the Products quick edit, the product form, the packer's Stock page
+            if ($request->boolean('flash')) { // the page reloads: the message waits for it
+                session()->flash('success', $message);
+            }
+
+            return response()->json(['message' => $message,
+                'statuses' => ProductVariant::whereIn('id', $data['ids'])->pluck('availability_status', 'id')]);
+        }
+
+        return back()->with('success', $message);
+    }
+
+    /** What happened to an Out of stock tap, in words: gone out, one yes of two, or only asked. */
+    private function outMessage(array $results): string
+    {
+        $lines = array_filter([
+            ($n = $results['out'] ?? 0) ? trans_choice('Approved by two people: :count item is out of stock now, here and on the website.|Approved by two people: :count items are out of stock now, here and on the website.', $n, ['count' => $n]) : null,
+            ($n = $results['first'] ?? 0) ? trans_choice('Your yes is saved for :count item. One more manager must approve before it goes out of stock; until then it still sells.|Your yes is saved for :count items. One more manager must approve before they go out of stock; until then they still sell.', $n, ['count' => $n]) : null,
+            ($n = $results['same'] ?? 0) ? __('You already approved: another manager must approve.') : null,
+            ($n = $results['asked'] ?? 0) ? trans_choice('Stock out request sent for :count item. It stays in stock and still sells until two managers approve.|Stock out request sent for :count items. They stay in stock and still sell until two managers approve.', $n, ['count' => $n]) : null,
+            ($n = $results['already'] ?? 0) ? trans_choice(':count item was already out of stock.|:count items were already out of stock.', $n, ['count' => $n]) : null,
+        ]);
+
+        return implode(' ', $lines);
     }
 }

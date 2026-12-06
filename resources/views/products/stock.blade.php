@@ -59,7 +59,7 @@
                                 const r = await fetch(@js(route('products.stock.count', $v->id)), { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content }, body: JSON.stringify({ qty: this.typed }) });
                                 const j = await r.json();
                                 if (!r.ok) { this.err = Object.values(j.errors || {})[0]?.[0] || @js(__('Could not save.')); return }
-                                this.qty = j.qty; this.counted = j.counted; this.status = j.status;
+                                this.qty = j.qty; this.counted = j.counted; this.status = j.status; if (j.message) window.toast?.(j.message);
                             } catch (e) { this.err = @js(__('No connection. Try again.')) } finally { this.busy = false }
                         } }">
                     <div class="flex min-w-0 flex-1 items-center gap-3">

@@ -1,6 +1,7 @@
-{{-- Sales report: the three steps side by side (tap one: the rest of the page follows it and its orders open in the popup), and
-     under them the open tab (owner 2026-12-06): Summary (where the orders came from: returning or new customer, per channel),
-     Team, By hour / day / month, Top items, By category. Print / PDF and Excel give the open tab for the chosen step.
+{{-- Sales report: the open tab (owner 2026-12-06): Summary (the three steps as big cards, tap one for its orders, and where
+     the orders came from), Team, By hour / day / month, Top items, By category. On the other tabs the steps are one small row
+     that only picks whose numbers the tab splits (no popup), so the tab's own answer is on the first screen. Print / PDF and
+     Excel give the open tab for all three steps.
      Every bar and every row with › opens its orders in the popup below (sales-report.orders). --}}
 @php
     use App\Models\Order;
@@ -52,32 +53,35 @@
         showAll() { this.showTpl('allItems', @js(__('All items'))) },
         showTpl(ref, title) { this.params = null; this.title = title; this.order = null; this.html = this.$refs[ref].innerHTML; this.pop = true },
         pick(e) { const b = e.target.closest('[data-order]'); if (b) this.order = { id: b.dataset.order, no: b.dataset.no } },
-    }" @keydown.escape.window="pop = false"@if (request()->boolean('list')) x-init="show({ all: 1 }, @js(__(SalesReport::STAGES[$stage])))"@endif>
+    }" @keydown.escape.window="pop = false"@if (request()->boolean('list') && $tab === 'all') x-init="show({ all: 1 }, @js(__(SalesReport::STAGES[$stage])))"@endif>
 
     @include('reports._sales-tabs', ['active' => $tab])
 
-    <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-2">
-            @foreach ($presets as $label => [$f, $t])
-                @php $on = $from === $f->toDateString() && $to === $t->toDateString(); @endphp
-                <a href="{{ route('sales-report.index', $q(['from' => $f->toDateString(), 'to' => $t->toDateString()])) }}" @class(['inline-flex min-h-10 items-center rounded-full border px-4 text-sm', 'border-primary bg-primary text-white' => $on, 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50' => ! $on])>{{ $label }}</a>
-            @endforeach
-            <form method="GET" x-ref="range" class="flex flex-wrap items-center gap-2">
-                <input type="hidden" name="stage" value="{{ $stage }}">
-                @if ($tab !== 'all')<input type="hidden" name="tab" value="{{ $tab }}">@endif
-                <x-date-input name="from" :value="$from" :max="today()->toDateString()" :clearable="false" @date-change="$nextTick(() => $refs.range.requestSubmit())" />
-                <span class="text-sm text-gray-400">{{ __('to') }}</span>
-                <x-date-input name="to" :value="$to" :max="today()->toDateString()" :clearable="false" @date-change="$nextTick(() => $refs.range.requestSubmit())" />
-            </form>
-        </div>
-        <div class="flex flex-wrap items-center gap-1.5">
-            <x-export-buttons :print="route('sales-report.print', $q())" :excel="route('sales-report.excel', $q())" size="md" />
-            {{-- The day's booked orders, one line each, as the moderators' daily sheet was (for the last day picked). --}}
-            <a href="{{ route('sales-report.daily-sheet', ['day' => $to]) }}" target="_blank" rel="noopener" class="inline-flex min-h-10 items-center gap-1 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50" title="{{ __('The day\'s packed parcels, for print or PDF') }}"><x-icon name="printer" class="h-4 w-4" /> {{ __('Packaging sheet') }}</a>
+    {{-- One filter row: dates; the tab's Print / PDF and Excel beside them; the packers' daily sheet under More. --}}
+    <div class="mb-4 flex flex-wrap items-center gap-2">
+        @foreach ($presets as $label => [$f, $t])
+            @php $on = $from === $f->toDateString() && $to === $t->toDateString(); @endphp
+            <a href="{{ route('sales-report.index', $q(['from' => $f->toDateString(), 'to' => $t->toDateString()])) }}" @class(['inline-flex min-h-8 items-center rounded-full border px-3 text-sm', 'border-primary bg-primary text-white' => $on, 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50' => ! $on])>{{ $label }}</a>
+        @endforeach
+        <form method="GET" x-ref="range" class="flex flex-wrap items-center gap-2">
+            <input type="hidden" name="stage" value="{{ $stage }}">
+            @if ($tab !== 'all')<input type="hidden" name="tab" value="{{ $tab }}">@endif
+            <x-date-input name="from" :value="$from" :max="today()->toDateString()" :clearable="false" @date-change="$nextTick(() => $refs.range.requestSubmit())" />
+            <span class="text-sm text-gray-400">{{ __('to') }}</span>
+            <x-date-input name="to" :value="$to" :max="today()->toDateString()" :clearable="false" @date-change="$nextTick(() => $refs.range.requestSubmit())" />
+        </form>
+        <div class="flex items-center gap-1.5 md:ml-auto">
+            <x-export-buttons :print="route('sales-report.print', $q())" :excel="route('sales-report.excel', $q())" />
+            <x-dropdown width="min-w-[13rem]">
+                <x-slot:trigger>{{ __('More') }}</x-slot:trigger>
+                {{-- The day's packed parcels (for the last day picked): the packers' sheet, not a part of any tab. --}}
+                <a href="{{ route('sales-report.daily-sheet', ['day' => $to]) }}" target="_blank" rel="noopener" title="{{ __("The day's packed parcels, for print or PDF") }}">{{ __('Packaging sheet') }}</a>
+            </x-dropdown>
         </div>
     </div>
 
-    {{-- The three steps side by side. Tap one: the rest of the page follows it, and its orders open in the popup (owner 2026-11-29). --}}
+    @if ($tab === 'all')
+    {{-- Summary: the three steps side by side. Tap one: the rest of the page follows it, and its orders open in the popup (owner 2026-11-29). --}}
     <div class="mb-5 grid gap-3 md:grid-cols-3">
         @foreach (SalesReport::STAGES as $key => $label)
             @php
@@ -107,6 +111,23 @@
             </a>
         @endforeach
     </div>
+    @else
+    {{-- The other tabs: the steps as one small row (owner 2026-12-06). A tap only picks the step the tab splits; no popup. --}}
+    <div class="mb-2 grid grid-cols-3 overflow-hidden rounded-xl border border-gray-300 bg-white text-center">
+        @foreach (SalesReport::STAGES as $key => $label)
+            <a href="{{ route('sales-report.index', $q(['stage' => $key])) }}" @if ($stage === $key) aria-current="true" @endif @class(['block px-1 py-2', 'border-l border-gray-200' => ! $loop->first, 'bg-primary text-white' => $stage === $key, 'text-gray-700 hover:bg-gray-50' => $stage !== $key])>
+                <span class="block text-xs font-medium">{{ __($label) }}</span>
+                <span class="block text-lg font-bold leading-tight tabular-nums">{{ number_format($summary[$key]['orders']) }}</span>
+                <span @class(['block text-xs tabular-nums', 'text-white/90' => $stage === $key, 'text-gray-500' => $stage !== $key])>{{ $money($summary[$key]['money']) }}</span>
+            </a>
+        @endforeach
+    </div>
+    @php
+        $s = $summary[$stage];
+        $left = array_filter([__(':n cancelled (:m)', ['n' => $s['cancelled'], 'm' => $money($s['cancelled_money'])]) => $s['cancelled'], __(':n on hold (:m)', ['n' => $s['hold'], 'm' => $money($s['hold_money'])]) => $s['hold']]);
+    @endphp
+    <p class="mb-4 text-xs text-gray-500">{{ Units::amount($s['grams'], $s['ml']) }}@if ($left)<span class="text-amber-700"> · {{ __(':list not counted.', ['list' => implode(', ', array_keys($left))]) }}</span>@endif</p>
+    @endif
     @if ($packingNote = SalesReport::packingNote($from))
         <p class="-mt-3 mb-5 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{{ $packingNote }}</p>
     @endif

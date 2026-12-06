@@ -239,10 +239,12 @@ step: where the orders came from (`channels()`: per channel, returning = an earl
 delivered, else new), bars by day (by month past 62 days), top items (out-of-stock flagged), categories. Every bar
 and row opens its orders in one popup (`sales-report.orders` → `orders()`), an order opens inside it (desk embed);
 All items opens there too. Since 2026-12-06 the portions are tabs (`?tab=` all = Summary (was All sales), team, time, items, categories;
-`SalesReport::TABS`; the controller reads only the open tab's data). Print / PDF and Excel give the open tab for the
-chosen step from one table, `SalesReportController::portion()`: rows, then totals that are the step's tile to the
+`SalesReport::TABS`; the controller reads only the open tab's data). Only Summary shows the three steps as big cards
+(tap: orders popup); the other tabs show them as one small row that only picks the step (owner 2026-12-06, so a tab's
+own list is on the first screen); Packaging sheet sits under More. Print / PDF and Excel give the open tab for all
+three steps (a part, or a sheet named "Confirmed Team", per step) from one table, `SalesReportController::portion()`: rows, then totals that are the step's tile to the
 paisa (Items and By category close with `SalesReport::closing()`: items + delivery charge - discount + other lines =
-the orders' `grand_total`). Excel from Summary has every tab as a sheet. Money shows paisa when there are any
+the orders' `grand_total`). Excel from Summary has every tab of every step as a sheet. Money shows paisa when there are any
 (`SalesReport::taka`). `SalesReportTest` checks every step x tab. The **My list** tab (watched products) was taken away 2026-12-06 (owner: managers do not need it, moderators
 cannot open the report); its table `sales_watch_items` stays, empty and unused. How much
 an item holds is `product_variants.size_qty / size_unit` (grams or ml), read from the names (`Units::sizeFromName`).

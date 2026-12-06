@@ -87,26 +87,40 @@ class SalesReportController extends Controller
         return response()->view('reports._sales-orders', $list + ['only' => $only, 'canOpen' => $request->user()->can('orders.edit')])->header('X-Pages', (string) $list['pages']);
     }
 
-    /** Print / PDF of the open tab: its rows, closed by totals that are the step's own numbers. */
+    /**
+     * Print / PDF of the open tab for all three steps at once (owner 2026-12-06): Confirmed, Packed, Delivered one after
+     * the other, each its rows closed by totals that are that step's own numbers.
+     */
     public function print(Request $request): View
     {
         [$from, $to, $stage, $tab] = $this->filters($request);
+        $summary = $this->sales->summary($from, $to);
 
         return view('reports.sales-print', [
             'from' => $from, 'to' => $to, 'stage' => $stage, 'tab' => $tab,
-            'summary' => $this->sales->summary($from, $to)[$stage],
-            'portion' => $this->portion($tab, $stage, $from, $to),
+            'parts' => array_map(fn (string $s) => ['stage' => $s, 'summary' => $summary[$s], 'portion' => $this->portion($tab, $s, $from, $to)], array_keys(SalesReport::STAGES)),
         ]);
     }
 
-    /** Excel of the open tab, the same rows and totals as its Print / PDF. From Summary: every tab, a sheet each (the orders first). */
+    /**
+     * Excel of the open tab, the same rows and totals as its Print / PDF, a sheet for each step (Confirmed Team, Packed
+     * Team, Delivered Team). From Summary: every tab of every step, the orders first.
+     */
     public function excel(Request $request): BinaryFileResponse
     {
-        [$from, $to, $stage, $tab] = $this->filters($request);
+        [$from, $to, , $tab] = $this->filters($request);
         $tabs = $tab === 'all' ? SalesReport::TABS : [$tab];
-        $portions = array_map(fn (string $t) => $this->portion($t, $stage, $from, $to), $tabs);
-        $file = Xlsx::writeSheets(array_map(fn (array $p) => $this->sheet($p), $portions));
-        $name = __('Sales :s :f to :t', ['s' => __(SalesReport::STAGES[$stage]).(count($tabs) === 1 ? ' '.$portions[0]['name'] : ''), 'f' => $from, 't' => $to]);
+        $sheets = [];
+        foreach (array_keys(SalesReport::STAGES) as $s) {
+            foreach ($tabs as $t) {
+                $p = $this->portion($t, $s, $from, $to);
+                $tabName = $p['name'];
+                $p['name'] = __(SalesReport::STAGES[$s]).' '.$p['name'];
+                $sheets[] = $this->sheet($p);
+            }
+        }
+        $file = Xlsx::writeSheets($sheets);
+        $name = __('Sales :s :f to :t', ['s' => count($tabs) === 1 ? $tabName : __('Summary'), 'f' => $from, 't' => $to]);
 
         return response()->download($file, $name.'.xlsx', ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])->deleteFileAfterSend();
     }

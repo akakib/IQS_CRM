@@ -72,7 +72,10 @@ class SalesReportTest extends TestCase
         $this->actingAs($owner)->get(route('sales-report.index'))->assertOk()
             ->assertSeeInOrder(['Confirmed', '2', 'Packed', '1', 'Delivered', '1'])->assertSee('2 kg · 2 L')->assertSee('Where the orders came from')->assertSee('Messenger')
             ->assertSeeInOrder(['Summary', 'Team', 'By hour', 'Top items', 'By category'])->assertDontSee('My list')->assertDontSee('Confirmed by hour');
-        $this->get(route('sales-report.index', ['tab' => 'items']))->assertOk()->assertSee('Dates 500g')->assertSee('1.5 kg')->assertDontSee('Where the orders came from');
+        // Another tab: the steps are one small row (no big cards, no popup link), the tab's own list under it (owner 2026-12-06).
+        $this->get(route('sales-report.index', ['tab' => 'items']))->assertOk()->assertSee('Dates 500g')->assertSee('2 kg · 2 L')->assertDontSee('Where the orders came from')
+            ->assertSee('aria-current="true"', false)->assertDontSee('list=1', false)->assertDontSee('not counted. With it');
+        $this->get(route('sales-report.index'))->assertSee('list=1', false); // Summary keeps the big cards that open the orders
         $this->get(route('sales-report.index', ['tab' => 'time']))->assertOk()->assertSee('Confirmed by hour');
 
         // Where they came from: both new customers; then a third order by the first (delivered) customer is returning.
@@ -121,7 +124,7 @@ class SalesReportTest extends TestCase
         $this->get(route('sales-report.index'))->assertSee('1 cancelled (')->assertSee('not counted. With it: 3 orders');
         $this->get(route('sales-report.orders', ['item' => $oil->id]))->assertDontSee($b->order_no);
         $this->get(route('sales-report.index', ['stage' => 'packed', 'tab' => 'items']))->assertOk()->assertSee('1.5 kg')->assertDontSee('Oil 1 L');
-        $this->get(route('sales-report.print', ['stage' => 'confirmed', 'tab' => 'items']))->assertOk()->assertSee('Sales: Confirmed')->assertDontSee('Oil 1 L'); // the only order with oil was cancelled
+        $this->get(route('sales-report.print', ['stage' => 'confirmed', 'tab' => 'items']))->assertOk()->assertSee('Sales · Items')->assertSeeInOrder(['Confirmed', 'Packed', 'Delivered'])->assertDontSee('Oil 1 L'); // the only order with oil was cancelled
         $this->get(route('sales-report.excel'))->assertOk()->assertDownload();
         // The team, per channel, and the Excel file with its three sheets: the orders one by one, the team, the items.
         $team = $sales->team('confirmed', today()->toDateString(), today()->toDateString());
@@ -141,9 +144,9 @@ class SalesReportTest extends TestCase
         DB::table('orders')->where('id', $a->id)->update(['active_shipment_id' => $ship]);
         $zip = new \ZipArchive;
         $zip->open($this->get(route('sales-report.excel'))->baseResponse->getFile()->getPathname());
-        $this->assertStringContainsString('name="Orders"', $book = $zip->getFromName('xl/workbook.xml'));
-        $this->assertStringContainsString('name="Team"', $book);
-        $this->assertStringContainsString('name="Items"', $book);
+        $this->assertStringContainsString('name="Confirmed Orders"', $book = $zip->getFromName('xl/workbook.xml'));
+        $this->assertStringContainsString('name="Confirmed Team"', $book);
+        $this->assertStringContainsString('name="Delivered Items"', $book);
         $this->assertStringContainsString($a->order_no, $zip->getFromName('xl/worksheets/sheet1.xml'));
         $this->assertStringContainsString('327700999', $zip->getFromName('xl/worksheets/sheet1.xml'));
         $this->assertStringNotContainsString($b->order_no, $zip->getFromName('xl/worksheets/sheet1.xml')); // the cancelled one is no sale
@@ -195,11 +198,13 @@ class SalesReportTest extends TestCase
         $this->assertSame(1500.0 + 130 + 600 + 500 + 70 - 50 + 300 + 130 + 7.5, $summary['confirmed']['money']);
 
         $this->actingAs($owner);
-        foreach (array_keys(SalesReport::STAGES) as $stage) {
-            $top = $summary[$stage];
-            foreach (SalesReport::TABS as $tab) {
+        foreach (SalesReport::TABS as $tab) {
+            // One Print / PDF of a tab has all three steps, one after the other (owner 2026-12-06), whichever step is picked.
+            $parts = $this->get(route('sales-report.print', ['stage' => 'packed', 'tab' => $tab]))->assertOk()->viewData('parts');
+            $this->assertSame(array_keys(SalesReport::STAGES), array_column($parts, 'stage'));
+            foreach ($parts as ['stage' => $stage, 'portion' => $p]) {
+                $top = $summary[$stage];
                 $this->get(route('sales-report.index', ['stage' => $stage, 'tab' => $tab]))->assertOk();
-                $p = $this->get(route('sales-report.print', ['stage' => $stage, 'tab' => $tab]))->assertOk()->viewData('portion');
                 $foot = $p['foot'];
                 $last = end($foot);
                 [$orders, $money] = match ($tab) {
@@ -220,14 +225,14 @@ class SalesReportTest extends TestCase
                     $this->assertEqualsWithDelta(array_sum(array_column(array_slice($foot, 0, -1), $col)), $last[$col], 0.001);
                     $this->assertStringContainsString(trans_choice('Total of the :n order|Total of the :n orders', $top['orders'], ['n' => $top['orders']]), $last[0]);
                 }
-                $this->get(route('sales-report.excel', ['stage' => $stage, 'tab' => $tab]))->assertOk()->assertDownload();
             }
+            $this->get(route('sales-report.excel', ['tab' => $tab]))->assertOk()->assertDownload();
         }
         // On paper the confirmed money keeps its paisa, the same at the top and the bottom.
         $this->get(route('sales-report.print', ['tab' => 'items']))->assertSee('Delivery charge')->assertSee('Discount')->assertSee('Other lines and adjustments')
             ->assertSee('৳3,187.50')->assertSee('Total of the 3 orders');
         $this->get(route('sales-report.index', ['tab' => 'items']))->assertSee('৳3,187.50')->assertSee('From items to the confirmed money');
-        // Excel from Summary: every tab a sheet; from another tab: that tab alone.
+        // Excel from Summary: every tab of every step a sheet; from another tab: that tab, a sheet for each step.
         $book = function (array $q) {
             $zip = new \ZipArchive;
             $zip->open($this->get(route('sales-report.excel', $q))->baseResponse->getFile()->getPathname());
@@ -235,12 +240,16 @@ class SalesReportTest extends TestCase
             return $zip->getFromName('xl/workbook.xml');
         };
         $all = $book([]);
-        foreach (['Orders', 'Team', 'By hour', 'Items', 'Categories'] as $sheet) {
-            $this->assertStringContainsString('name="'.$sheet.'"', $all);
+        foreach (SalesReport::STAGES as $step) {
+            foreach (['Orders', 'Team', 'By hour', 'Items', 'Categories'] as $sheet) {
+                $this->assertStringContainsString('name="'.$step.' '.$sheet.'"', $all);
+            }
         }
-        $one = $book(['tab' => 'categories']);
-        $this->assertStringContainsString('name="Categories"', $one);
-        $this->assertStringNotContainsString('name="Orders"', $one);
+        $one = $book(['tab' => 'categories', 'stage' => 'packed']);
+        foreach (SalesReport::STAGES as $step) {
+            $this->assertStringContainsString('name="'.$step.' Categories"', $one);
+        }
+        $this->assertStringNotContainsString('Orders"', $one);
         // A tab carries over to the dates and the step. My list is gone (owner 2026-12-06): its address opens Summary.
         $this->get(route('sales-report.index', ['tab' => 'team']))->assertSee(route('sales-report.print', ['from' => $day, 'to' => $day, 'stage' => 'confirmed', 'tab' => 'team']));
         $this->get(route('sales-report.index', ['tab' => 'mine']))->assertOk()->assertSee('Where the orders came from')->assertDontSee('My list');

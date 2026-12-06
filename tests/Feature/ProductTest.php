@@ -288,6 +288,15 @@ class ProductTest extends TestCase
         $this->postJson(route('products.availability.update'), ['ids' => [$variant->id], 'status' => 'out_of_stock'])->assertOk()->assertJsonPath('statuses.'.$variant->id, 'out_of_stock');
         $this->assertSame('out_of_stock', $variant->fresh()->availability_status);
 
+        // A size turned off (the website no longer has it) is not in the quick edit; the full form still has it.
+        $off = $product->variants()->create(['sku' => 'QD-OLD', 'name' => 'Old 250g', 'unit' => 'pcs', 'pack_qty' => 1, 'is_active' => false]);
+        $this->get('/products')->assertOk()->assertDontSee('Old 250g');
+        $this->get(route('products.edit', $product))->assertOk()->assertSee('Old 250g');
+        $variant->update(['is_active' => false]); // every size off: all shown, the sheet is never empty
+        $this->get('/products')->assertOk()->assertSee('Old 250g');
+        $variant->update(['is_active' => true]);
+        $off->delete();
+
         // A moderator who may only look: no quick edit at all, and the stock change is refused.
         $viewer = User::factory()->create();
         $viewer->roles()->attach($this->role(['products.view'])->id);

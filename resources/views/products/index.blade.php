@@ -22,7 +22,9 @@
     $quickData = fn ($product) => [
         'name' => $product->name, 'image' => $product->image_url, 'category' => $product->category?->name,
         'edit' => $canEdit ? route('products.edit', $product) : null,
-        'variants' => $product->variants->map(fn ($v) => [
+        // Only the sizes that are on (owner 2026-12-07): a size turned off (one the website no longer has) stays on the
+        // full form only. A product with every size off still shows them all, so the sheet is never empty.
+        'variants' => (($on = $product->variants->where('is_active', true))->isNotEmpty() ? $on : $product->variants)->map(fn ($v) => [
             'id' => $v->id, 'name' => $v->name === 'Default' ? null : $v->name, 'status' => $v->availability_status, 'open' => (int) ($openOrders[$v->id] ?? 0),
             'price' => ($p = $v->prices->first()?->effective()) !== null ? '৳'.number_format((float) $p, 0) : null,
         ])->values()->all(),

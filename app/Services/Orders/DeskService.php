@@ -589,8 +589,10 @@ class DeskService
             }
         }
 
-        // Advance holds nobody took in an hour: only to someone with a free hand (one order at a time) and room under the parked cap.
-        $advance = $this->waitingAdvanceQuery()->where('queue_since', '<=', now()->subMinutes(60))->orderBy('id')->limit(50)->pluck('order_no', 'id');
+        // Advance holds nobody took for the advance minutes (Settings; 10 since owner 2026-12-06, it was an hour): after the
+        // new orders above, only to someone whose hand is still free (one order at a time) and with room under the parked cap.
+        $advanceSince = now()->subMinutes((int) settings('desk.advance_assign_minutes'));
+        $advance = $this->waitingAdvanceQuery()->where('queue_since', '<=', $advanceSince)->orderBy('id')->limit(50)->pluck('order_no', 'id');
         $room = [];
         foreach ($this->activeModerators() as $userId) {
             if (isset($load[$userId]) && $load[$userId] === 0 && ($n = $this->advanceHeldCount($userId)) < self::ADVANCE_CAP) {
@@ -615,7 +617,7 @@ class DeskService
         // Managers are told when orders wait and nobody is free, at most once every 30 minutes (this runs every minute).
         // Counted from the auto-assign minutes, so an order given out on arrival a minute later does not alarm anyone.
         $left = $this->waitingQuery()->where('channel', 'web')->where('queue_since', '<=', now()->subMinutes((int) settings('desk.auto_assign_minutes')))->count()
-            + $this->waitingAdvanceQuery()->where('queue_since', '<=', now()->subMinutes(60))->count();
+            + $this->waitingAdvanceQuery()->where('queue_since', '<=', now()->subMinutes(max(60, (int) settings('desk.advance_assign_minutes'))))->count();
         // One notice that keeps its place and shows the latest count (grouped), gone once nothing waits.
         $type = DB::table('notification_types')->where('system_key', 'orders_unassigned')->value('id');
         if ($left === 0 && $type) {

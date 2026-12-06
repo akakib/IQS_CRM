@@ -455,16 +455,37 @@ class AdvanceHoldTest extends TestCase
         $this->assertSame(0, $desk->followUpHolds()['cancelled']);
     }
 
+    /** Owner 2026-12-06: an advance order goes out after 10 minutes, but never before a new order that waits. */
+    public function test_a_new_order_is_given_before_an_advance_order_that_waited_its_minutes(): void
+    {
+        app(SettingsService::class)->set(['desk.assign_on_arrival' => true]);
+        $held = $this->web(9);
+        $this->travel(15)->minutes();
+        $good = $this->web(3);
+        DB::table('users')->where('id', $this->mod->id)->update(['last_seen_at' => now()]);
+        app(DeskService::class)->autoAssign();
+        $this->assertSame($this->mod->id, $good->fresh()->moderator_id); // the new order, though the advance one is older
+        $this->assertNull($held->fresh()->moderator_id); // the hand is full now: it waits for the next free hand
+
+        app(SettingsService::class)->set(['desk.advance_assign_minutes' => 60]); // the old hour, from Settings
+        DB::table('orders')->where('id', $good->id)->update(['moderator_id' => null, 'status_id' => OrderStatus::idFor('cancelled')]);
+        app(DeskService::class)->autoAssign();
+        $this->assertNull($held->fresh()->moderator_id); // 15 minutes is too soon again
+        app(SettingsService::class)->set(['desk.advance_assign_minutes' => 10]);
+        app(DeskService::class)->autoAssign();
+        $this->assertSame($this->mod->id, $held->fresh()->moderator_id);
+    }
+
     public function test_auto_assign_hands_out_old_advance_holds_and_the_alert_counts_them(): void
     {
         $held = $this->web(9);
         $second = $this->web(9);
         $desk = app(DeskService::class);
-        $this->travel(30)->minutes();
+        $this->travel(5)->minutes();
         DB::table('users')->whereIn('id', [$this->mod->id])->update(['last_seen_at' => now()]);
         $desk->autoAssign();
-        $this->assertNull($held->fresh()->moderator_id); // too soon for a hold
-        $this->travel(31)->minutes();
+        $this->assertNull($held->fresh()->moderator_id); // too soon for a hold: 10 minutes (Settings), it was an hour
+        $this->travel(6)->minutes();
         DB::table('users')->whereIn('id', [$this->mod->id])->update(['last_seen_at' => now()]);
         $desk->autoAssign();
         $this->assertSame($this->mod->id, $held->fresh()->moderator_id);

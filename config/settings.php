@@ -66,6 +66,7 @@ return [
     'desk.auto_assign_minutes' => ['int', 15, 'Give an order nobody took to the least busy active moderator after (minutes). Also when managers hear that orders wait with nobody free', 'Order desk', ['required', 'integer', 'min:1', 'max:1440']],
     'desk.active_window_minutes' => ['int', 10, 'A moderator counts as active when they used the system in the last (minutes)', 'Order desk', ['required', 'integer', 'min:1', 'max:120']],
     'desk.no_response_returns' => ['string', '30,300,1440', 'No response: minutes until the order comes back, one per try (after the last one it is cancelled)', 'Order desk', ['required', 'regex:/^\d+(,\d+){0,11}$/']],
+    'desk.advance_assign_minutes' => ['int', 10, 'Give an order that waits for its advance (the call to ask for it) to a free person after (minutes). New orders are always given first', 'Order desk', ['required', 'integer', 'min:0', 'max:1440']],
     'desk.no_response_proof' => ['bool', true, 'No response needs the proof of the call: the recording or a screenshot of the call log, a new one for each try', 'Order desk', ['boolean']],
     'desk.cover_after_minutes' => ['int', 30, 'A call that is due goes to a colleague only when its person is off shift, or has been on a break or away from the system for (minutes). A short break keeps the order', 'Order desk', ['required', 'integer', 'min:5', 'max:600']],
     'desk.voice_alerts' => ['bool', false, 'Spoken alerts for moderators: new order, timer started, call again, two minutes left (each person can mute)', 'Order desk', ['boolean']],

@@ -356,6 +356,7 @@ class DeskTest extends TestCase
 
     public function test_a_due_call_back_goes_to_a_free_colleague_while_its_person_is_away_and_stays_theirs(): void
     {
+        app(SettingsService::class)->set(['desk.cover_after_minutes' => 30]); // the hand-over itself; the 2-hour limit has its own test
         $o = $this->web();
         $this->desk()->assign($o->id, $this->mahim->id, 'claimed');
         app(OrderStateMachine::class)->transition($o->fresh(), 'record_verified', $this->mahim);
@@ -380,6 +381,7 @@ class DeskTest extends TestCase
 
     public function test_an_order_waiting_for_its_advance_goes_to_a_colleague_when_its_person_is_off_work_not_on_a_break(): void
     {
+        app(SettingsService::class)->set(['desk.cover_after_minutes' => 30]); // the hand-over itself; the 2-hour limit has its own test
         $o = $this->web();
         $this->desk()->assign($o->id, $this->mahim->id, 'claimed');
         $advance = (int) $this->desk()->advanceReasonId();
@@ -1380,6 +1382,7 @@ class DeskTest extends TestCase
     /** Owner 2026-12-06: a due call stays with its person through a short break or quiet minutes; it moves only when they are really away. */
     public function test_a_due_call_stays_with_its_person_unless_they_are_really_away_and_comes_home_again(): void
     {
+        $this->travelTo(Carbon::parse('2026-10-05 13:00:00')); // four hours into the shift
         $o = $this->web();
         $this->desk()->assign($o->id, $this->mahim->id, 'claimed');
         app(OrderStateMachine::class)->transition($o->fresh(), 'record_verified', $this->mahim);
@@ -1399,21 +1402,26 @@ class DeskTest extends TestCase
         $this->assertSame(0, $this->desk()->coverAway());
         $this->assertSame([$this->mahim->id, null], $holder());
 
-        // A long break (the cover minutes, 30): Rima calls it; it stays Mahim's order.
-        DB::table('staff_breaks')->where('id', $break)->update(['started_at' => now()->subMinutes(31)]);
+        // A break of an hour and a half is still not a long one (2 hours since owner 2026-12-06, it was 30 minutes): it stays.
+        DB::table('staff_breaks')->where('id', $break)->update(['started_at' => now()->subMinutes(90)]);
+        $this->assertSame(0, $this->desk()->coverAway());
+        // A long break (the cover minutes, 2 hours): Rima calls it; it stays Mahim's order.
+        DB::table('staff_breaks')->where('id', $break)->update(['started_at' => now()->subMinutes(121)]);
         $this->assertSame(1, $this->desk()->coverAway());
         $this->assertSame([$this->rima->id, $this->mahim->id], $holder());
 
         // In the shift but gone from the system for that long: the same.
         $home();
         DB::table('users')->where('id', $this->mahim->id)->update(['current_break_id' => null]);
-        $seen($this->mahim, 31);
+        $seen($this->mahim, 90);
+        $this->assertSame(0, $this->desk()->coverAway()); // an hour and a half: not yet
+        $seen($this->mahim, 121);
         $this->assertSame(1, $this->desk()->coverAway());
         $this->assertSame([$this->rima->id, $this->mahim->id], $holder());
 
         // Rima goes away while Mahim is at work again: it comes home, nobody's cover any more.
         $seen($this->mahim, 0);
-        $seen($this->rima, 40);
+        $seen($this->rima, 125);
         $this->assertSame(1, $this->desk()->coverAway());
         $this->assertSame([$this->mahim->id, null], $holder());
         $this->assertDatabaseHas('order_notes', ['order_id' => $o->id, 'body' => 'Rima is away: back with Mahim, whose order it is.']);
@@ -1432,7 +1440,7 @@ class DeskTest extends TestCase
         $this->app->forgetInstance(WorkCalendar::class);
         $this->app->forgetInstance(DeskService::class);
 
-        // The office just opened (09:10) and Mahim was last here yesterday: not away yet; half an hour in, away.
+        // The office just opened (09:10) and Mahim was last here yesterday: not away yet; two hours in, away.
         $home();
         $this->travelTo(Carbon::parse('2026-10-05 09:10:00'));
         DB::table('orders')->where('id', $o->id)->update(['next_call_at' => now()->subMinute()]);
@@ -1440,6 +1448,9 @@ class DeskTest extends TestCase
         $seen($this->rima, 0);
         $this->assertSame(0, $this->desk()->coverAway());
         $this->travelTo(Carbon::parse('2026-10-05 09:31:00'));
+        $seen($this->rima, 0);
+        $this->assertSame(0, $this->desk()->coverAway());
+        $this->travelTo(Carbon::parse('2026-10-05 11:01:00'));
         $seen($this->rima, 0);
         $this->assertSame(1, $this->desk()->coverAway());
     }

@@ -1112,7 +1112,7 @@ class DeskService
     /** @return list<int> */
     /**
      * Away, for handing a due call to a colleague (owner 2026-12-06): off shift (an off day too), on a break for the
-     * cover minutes (Settings), or in their shift but not seen for that long. A short break or some quiet minutes is
+     * cover minutes (Settings; 2 hours since owner 2026-12-06, it was 30 minutes), or in their shift but not seen for that long. A short break or some quiet minutes is
      * not away. Not seen counts from the start of the shift, so nobody is away the minute the office opens.
      */
     public function awayForCover(User $user): bool

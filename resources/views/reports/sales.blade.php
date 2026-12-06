@@ -1,13 +1,14 @@
-{{-- Sales report: the three steps side by side (tap one: the rest of the page follows it and its orders open in the popup), where the
-     orders came from (returning or new customer, per channel), by day, top items and categories.
+{{-- Sales report: the three steps side by side (tap one: the rest of the page follows it and its orders open in the popup), and
+     under them the open tab (owner 2026-12-06): All sales (where the orders came from: returning or new customer, per channel),
+     Team, By hour / day / month, Top items, By category. Print / PDF and Excel give the open tab for the chosen step.
      Every bar and every row with › opens its orders in the popup below (sales-report.orders). --}}
 @php
     use App\Models\Order;
     use App\Services\Reports\SalesReport;
     use App\Support\Units;
-    $q = fn (array $more = []) => array_merge(['from' => $from, 'to' => $to, 'stage' => $stage], $more);
+    $q = fn (array $more = []) => array_merge(['from' => $from, 'to' => $to, 'stage' => $stage], $tab !== 'all' ? ['tab' => $tab] : [], $more);
     $presets = [__('Today') => [today(), today()], __('Yesterday') => [today()->subDay(), today()->subDay()], __('7 days') => [today()->subDays(6), today()], __('This month') => [today()->startOfMonth(), today()]];
-    $money = fn ($n) => '৳'.number_format((float) $n);
+    $money = fn ($n) => SalesReport::taka($n);
     $num = fn ($n) => rtrim(rtrim(number_format((float) $n, 3), '0'), '.');
     $stageWord = mb_strtolower(__(SalesReport::STAGES[$stage]));
     $short = ['web' => 'WEB', 'messenger' => 'FB', 'whatsapp' => 'WA', 'comments' => 'FC', 'instagram' => 'IG', 'tiktok' => 'TT', 'telegram' => 'TG', 'phone' => 'PH', 'b2b' => 'B2B', 'other' => 'OT'];
@@ -53,7 +54,7 @@
         pick(e) { const b = e.target.closest('[data-order]'); if (b) this.order = { id: b.dataset.order, no: b.dataset.no } },
     }" @keydown.escape.window="pop = false"@if (request()->boolean('list')) x-init="show({ all: 1 }, @js(__(SalesReport::STAGES[$stage])))"@endif>
 
-    <x-tabs :tabs="['all' => [__('All sales'), route('sales-report.index', $q())], 'mine' => [__('My list'), route('sales-report.index', ['tab' => 'mine', 'stage' => $stage])]]" active="all" />
+    @include('reports._sales-tabs', ['active' => $tab])
 
     <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2">
@@ -63,6 +64,7 @@
             @endforeach
             <form method="GET" x-ref="range" class="flex flex-wrap items-center gap-2">
                 <input type="hidden" name="stage" value="{{ $stage }}">
+                @if ($tab !== 'all')<input type="hidden" name="tab" value="{{ $tab }}">@endif
                 <x-date-input name="from" :value="$from" :max="today()->toDateString()" :clearable="false" @date-change="$nextTick(() => $refs.range.requestSubmit())" />
                 <span class="text-sm text-gray-400">{{ __('to') }}</span>
                 <x-date-input name="to" :value="$to" :max="today()->toDateString()" :clearable="false" @date-change="$nextTick(() => $refs.range.requestSubmit())" />
@@ -109,7 +111,8 @@
         <p class="-mt-3 mb-5 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{{ $packingNote }}</p>
     @endif
 
-    {{-- Where the orders came from: returning or new customer, and per channel. --}}
+    {{-- All sales: where the orders came from: returning or new customer, and per channel. --}}
+    @if ($tab === 'all')
     <section class="mb-5 rounded-2xl border border-gray-200 bg-white p-4">
         <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
             <h2 class="text-base font-semibold text-gray-900">{{ __('Where the orders came from') }}</h2>
@@ -153,15 +156,19 @@
             </div>
         @endif
     </section>
+    @endif
 
     {{-- The team (owner 2026-11-30): each person's orders and money at this step, per channel, each channel on its own.
          A computer: one table; a phone: a card a person. --}}
-    @if ($team['rows'])
+    @if ($tab === 'team')
         <section class="mb-5 rounded-2xl border border-gray-200 bg-white p-4">
             <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
                 <h2 class="text-base font-semibold text-gray-900">{{ __('Team') }}</h2>
                 <span class="text-xs text-gray-500">{{ __(':s orders in these dates, by person and source', ['s' => __(SalesReport::STAGES[$stage])]) }}</span>
             </div>
+            @if (! $team['rows'])
+                <p class="py-4 text-center text-sm text-gray-500">{{ __('Nothing :s in these dates.', ['s' => $stageWord]) }}</p>
+            @else
             <div class="hidden overflow-x-auto md:block">
                 <table class="w-full text-sm">
                     <thead>
@@ -198,10 +205,12 @@
                     </div>
                 @endforeach
             </div>
+            @endif
         </section>
     @endif
 
     {{-- One day picked: by hour. More days: by day (by month when the dates run past two months). Tap a bar for its orders. --}}
+    @if ($tab === 'time')
     <section class="mb-5 rounded-2xl border border-gray-200 bg-white p-4">
         <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
             <h2 class="text-base font-semibold text-gray-900">{{ __(':s by :p', ['s' => __(SalesReport::STAGES[$stage]), 'p' => ['month' => __('month'), 'hour' => __('hour')][$by] ?? __('day')]) }}</h2>
@@ -222,9 +231,21 @@
         </div>
         <p class="mt-2 text-xs text-gray-500">{{ __('Tap a bar for its orders.') }}</p>
     </section>
+    @endif
 
-    <div class="mb-5 grid gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+    {{-- Top items and By category: the list adds up to the money of the items; the closing lines take it to the step's money (the tile). --}}
+    @php
+        $closingLines = $closing ? array_filter([
+            [__('Items'), $closing['items']],
+            $closing['delivery'] != 0 ? [__('Delivery charge'), $closing['delivery']] : null,
+            $closing['discount'] != 0 ? [__('Discount'), -$closing['discount']] : null,
+            abs($closing['other']) >= 0.005 ? [__('Other lines and adjustments'), $closing['other']] : null,
+        ]) : [];
+    @endphp
+    @if (in_array($tab, ['items', 'categories'], true))
+    <div class="mb-5 space-y-5">
         {{-- Top items: tap one for the orders that had it; out of stock = a top seller you cannot sell now. --}}
+        @if ($tab === 'items')
         <section class="rounded-2xl border border-gray-200 bg-white p-4">
             <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <h2 class="text-base font-semibold text-gray-900">{{ __('Top items') }}</h2>
@@ -247,8 +268,10 @@
                 <button type="button" @click="showAll()" class="mt-2 inline-flex min-h-9 items-center rounded-lg border border-gray-300 px-3 text-sm font-medium text-gray-700 hover:bg-gray-50">{{ __('All items (:n)', ['n' => $items->count()]) }} ›</button>
             @endif
         </section>
+        @endif
 
         {{-- Categories: the share of the money. --}}
+        @if ($tab === 'categories')
         <section class="rounded-2xl border border-gray-200 bg-white p-4">
             <h2 class="mb-2 text-base font-semibold text-gray-900">{{ __('By category') }}</h2>
             @forelse ($cats as $ci => $c)
@@ -263,7 +286,19 @@
             @endforelse
             @if ($cats->isNotEmpty())<p class="mt-2 text-xs text-gray-500">{{ __(':m in all. Tap a category for its items by size.', ['m' => $money($cats->sum('money'))]) }}</p>@endif
         </section>
+        @endif
+
+        @if ($closingLines)
+            <section class="rounded-2xl border border-gray-200 bg-white p-4 text-sm">
+                <h2 class="mb-2 text-base font-semibold text-gray-900">{{ __('From items to the :s money', ['s' => $stageWord]) }}</h2>
+                @foreach ($closingLines as [$label, $value])
+                    <p class="flex justify-between gap-3 py-1 tabular-nums"><span class="text-gray-600">{{ $label }}</span><span class="text-gray-900">{{ $money($value) }}</span></p>
+                @endforeach
+                <p class="mt-1 flex justify-between gap-3 border-t border-gray-200 pt-2 font-semibold tabular-nums"><span>{{ trans_choice('Total of the :n order|Total of the :n orders', $closing['orders'], ['n' => number_format($closing['orders'])]) }}</span><span>{{ $money($closing['total']) }}</span></p>
+            </section>
+        @endif
     </div>
+    @endif
 
     {{-- Every item of this step, shown in the popup (All items). --}}
     {{-- Each category's items by size, shown in the popup. --}}

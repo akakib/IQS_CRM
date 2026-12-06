@@ -145,6 +145,42 @@ class SalesReport
         return $out;
     }
 
+    /** The tabs of the Sales report (owner 2026-12-06): each a portion of it with its own Print / PDF and Excel. My list is apart. */
+    public const TABS = ['all', 'team', 'time', 'items', 'categories'];
+
+    /** Money as the report writes it: whole taka, with the paisa when there are any, so a total never looks a taka off its parts. */
+    public static function taka(float|int|string|null $n): string
+    {
+        $n = round((float) $n, 2);
+
+        return ($n < 0 ? '-' : '').'৳'.number_format(abs($n), abs($n - round($n)) >= 0.005 ? 2 : 0);
+    }
+
+    /** One day picked: its hours. More days: each day; past two months: each month. */
+    public static function periodBy(string $from, string $to): string
+    {
+        return Carbon::parse($from)->diffInDays(Carbon::parse($to)) + 1 > 62 ? 'month' : ($from === $to ? 'hour' : 'day');
+    }
+
+    /**
+     * How a list of items closes on the money of its orders (owner 2026-12-06: the bottom of a list is the top of the
+     * page, to the taka): the item lines listed, the delivery charges, the discounts, and whatever is left (a line that
+     * is not a product, as on an order from before T5 CRM), shown and never hidden. total is the step's own money.
+     *
+     * @return array{items: float, delivery: float, discount: float, other: float, total: float, orders: int}
+     */
+    public function closing(string $stage, string $from, string $to, float $listed): array
+    {
+        $o = DB::table('orders as o')->joinSub($this->stage($stage, $from, $to), 's', 's.order_id', '=', 'o.id')
+            ->selectRaw('COUNT(*) as orders, COALESCE(SUM(o.grand_total), 0) as total, COALESCE(SUM(o.delivery_charge), 0) as delivery, COALESCE(SUM(o.discount_total), 0) as discount')->first();
+        $total = round((float) $o->total, 2);
+        $delivery = round((float) $o->delivery, 2);
+        $discount = round((float) $o->discount, 2);
+        $listed = round($listed, 2);
+
+        return ['items' => $listed, 'delivery' => $delivery, 'discount' => $discount, 'other' => round($total - $listed - $delivery + $discount, 2), 'total' => $total, 'orders' => (int) $o->orders];
+    }
+
     /** One row per item sold at this step: how many, how much (g / ml) and the money of those lines. Most money first. */
     public function products(string $stage, string $from, string $to): Collection
     {

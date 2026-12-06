@@ -13,6 +13,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
@@ -21,7 +22,8 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
  * Sales report: how many orders were confirmed, packed and delivered in the dates (side by side, against
  * the same number of days before), where they came from (channel, returning or new customer), by day
  * (by month past two months), the top items and the categories. Every number opens its orders in a popup
- * (orders()). Print / PDF and Excel give the chosen step's items.
+ * (orders()). The portions are tabs (All sales, Team, By hour, Top items, By category), and Print / PDF and Excel give
+ * the open tab for the chosen step, each list closed by totals that match the step's tile.
  */
 class SalesReportController extends Controller
 {
@@ -32,20 +34,34 @@ class SalesReportController extends Controller
 
     public function index(Request $request): View
     {
-        [$from, $to, $stage] = $this->filters($request);
-        if ($request->query('tab') === 'mine') {
+        [$from, $to, $stage, $tab] = $this->filters($request);
+        if ($tab === 'mine') {
             // My list: the products and categories this person keeps an eye on, today, 7 and 30 days, per channel.
             return view('reports.sales-mine', ['stage' => $stage, 'rows' => $this->sales->watch($request->user()->id, $stage)]);
         }
-        $start = Carbon::parse($from);
-        $days = $start->diffInDays(Carbon::parse($to)) + 1;
-        // One day picked: its 24 hours. More days: each day (each month past two months). (owner 2026-12-01)
-        $by = $days > 62 ? 'month' : ($from === $to ? 'hour' : 'day');
+        $by = SalesReport::periodBy($from, $to);
+        // Each tab reads only what it shows (owner 2026-12-06: the portions side by side as tabs, each with its own Print / PDF and Excel).
+        $products = in_array($tab, ['items', 'categories'], true) ? $this->sales->products($stage, $from, $to) : collect();
 
-        // Every hour, day or month in the dates, the empty ones too, oldest first: the bars.
+        return view('reports.sales', [
+            'from' => $from, 'to' => $to, 'stage' => $stage, 'by' => $by, 'tab' => $tab,
+            'summary' => $this->sales->summary($from, $to),
+            'channels' => $tab === 'all' ? $this->sales->channels($stage, $from, $to) : collect(),
+            'products' => $products,
+            'closing' => $products->isNotEmpty() ? $this->sales->closing($stage, $from, $to, (float) $products->sum('money')) : null,
+            'team' => $tab === 'team' ? $this->sales->team($stage, $from, $to) : ['channels' => [], 'rows' => [], 'total' => ['cells' => [], 'orders' => 0, 'money' => 0.0]],
+            'bars' => $tab === 'time' ? $this->bars($stage, $from, $to, $by) : collect(),
+        ]);
+    }
+
+    /** Every hour, day or month in the dates, the empty ones too, oldest first: the bars. One day picked: its 24 hours (owner 2026-12-01). */
+    private function bars(string $stage, string $from, string $to, string $by): Collection
+    {
+        $start = Carbon::parse($from);
         $found = $this->sales->periods($stage, $from, $to, $by)->keyBy('period');
         $hourName = fn (int $h) => ($h % 12 ?: 12).($h < 12 ? 'am' : 'pm');
-        $bars = $by === 'hour' ? collect(range(0, 23))->map(function (int $h) use ($found, $from, $start, $hourName) {
+
+        return $by === 'hour' ? collect(range(0, 23))->map(function (int $h) use ($found, $from, $start, $hourName) {
             $key = $from.' '.sprintf('%02d', $h);
             $r = $found[$key] ?? null;
 
@@ -59,15 +75,6 @@ class SalesReportController extends Controller
                 return ['key' => $key, 'label' => $d->format($by === 'month' ? 'M' : 'j'), 'title' => $d->format($by === 'month' ? 'M Y' : 'd M, D'),
                     'orders' => $r->orders ?? 0, 'money' => $r->money ?? 0, 'kg' => round(($r->grams ?? 0) / 1000, 2)]; // weight only: litres are not kilos
             })->values();
-
-        return view('reports.sales', [
-            'from' => $from, 'to' => $to, 'stage' => $stage, 'by' => $by,
-            'summary' => $this->sales->summary($from, $to),
-            'channels' => $this->sales->channels($stage, $from, $to),
-            'products' => $this->sales->products($stage, $from, $to),
-            'team' => $this->sales->team($stage, $from, $to),
-            'bars' => $bars,
-        ]);
     }
 
     /** My list: products and categories to pick from (?q=), as the search box wants them. */
@@ -118,56 +125,156 @@ class SalesReportController extends Controller
         return response()->view('reports._sales-orders', $list + ['only' => $only, 'canOpen' => $request->user()->can('orders.edit')])->header('X-Pages', (string) $list['pages']);
     }
 
+    /** Print / PDF of the open tab: its rows, closed by totals that are the step's own numbers. */
     public function print(Request $request): View
     {
-        [$from, $to, $stage] = $this->filters($request);
+        [$from, $to, $stage, $tab] = $this->filters($request);
+        $tab = $tab === 'mine' ? 'all' : $tab;
 
         return view('reports.sales-print', [
-            'from' => $from, 'to' => $to, 'stage' => $stage,
+            'from' => $from, 'to' => $to, 'stage' => $stage, 'tab' => $tab,
             'summary' => $this->sales->summary($from, $to)[$stage],
-            'products' => $this->sales->products($stage, $from, $to),
+            'portion' => $this->portion($tab, $stage, $from, $to),
         ]);
     }
 
+    /** Excel of the open tab, the same rows and totals as its Print / PDF. From All sales: every tab, a sheet each (the orders first). */
     public function excel(Request $request): BinaryFileResponse
     {
-        [$from, $to, $stage] = $this->filters($request);
-        $rows = $this->sales->products($stage, $from, $to)->map(fn ($p) => [
-            $p->product.($p->variant !== 'Default' ? ' · '.$p->variant : ''), $p->sku, (float) $p->qty,
-            $p->grams > 0 ? round($p->grams / 1000, 3) : null, $p->ml > 0 ? round($p->ml / 1000, 3) : null, (float) $p->money,
-        ]);
-        // Three sheets (owner 2026-11-30): the orders one by one, the team per channel, and the items.
-        $statuses = OrderStatus::map();
-        $orders = $this->sales->orderRows($stage, $from, $to)->map(fn ($o) => [
-            Carbon::parse($o->at)->format('d M Y, g:i A'), $o->order_no, $o->consignment_id ?: '-', $o->ship_name, Order::channelLabel($o->channel), $o->person ?? '-',
-            (float) $o->grand_total, (float) $o->cod_amount, __($statuses[$o->status_id]['name'] ?? '-'),
-        ]);
-        $team = $this->sales->team($stage, $from, $to);
-        $teamHead = [__('Person')];
-        foreach ($team['channels'] as $c) {
-            array_push($teamHead, Order::channelLabel($c).' '.__('orders'), Order::channelLabel($c).' '.__('amount'));
-        }
-        array_push($teamHead, __('Total orders'), __('Total amount'));
-        $teamRow = function (string $name, array $r) use ($team) {
-            $row = [$name];
-            foreach ($team['channels'] as $c) {
-                array_push($row, $r['cells'][$c]['orders'] ?? 0, $r['cells'][$c]['money'] ?? 0);
-            }
+        [$from, $to, $stage, $tab] = $this->filters($request);
+        $tabs = in_array($tab, ['all', 'mine'], true) ? SalesReport::TABS : [$tab];
+        $portions = array_map(fn (string $t) => $this->portion($t, $stage, $from, $to), $tabs);
+        $file = Xlsx::writeSheets(array_map(fn (array $p) => $this->sheet($p), $portions));
+        $name = __('Sales :s :f to :t', ['s' => __(SalesReport::STAGES[$stage]).(count($tabs) === 1 ? ' '.$portions[0]['name'] : ''), 'f' => $from, 't' => $to]);
 
-            return [...$row, $r['orders'], $r['money']];
-        };
-        $teamRows = [...array_map(fn ($r) => $teamRow($r['name'], $r), $team['rows']), $teamRow(__('Total'), $team['total'])];
-        $file = Xlsx::writeSheets([
-            [__('Orders'), [__('When'), __('Order'), 'CN', __('Customer'), __('Source'), __('Person'), __('Amount'), 'COD', __('Status now')], $orders, [22, 12, 14, 28, 18, 18, 12, 12, 18]],
-            [__('Team'), $teamHead, $teamRows, [22, ...array_fill(0, count($teamHead) - 1, 16)]],
-            [__('Items'), [__('Item'), 'SKU', __('Qty'), __('Kg'), __('Litre'), __('Amount')], $rows, [48, 16, 8, 10, 10, 12]],
-        ]);
-
-        return response()->download($file, __('Sales :s :f to :t', ['s' => __(SalesReport::STAGES[$stage]), 'f' => $from, 't' => $to]).'.xlsx',
-            ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])->deleteFileAfterSend();
+        return response()->download($file, $name.'.xlsx', ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])->deleteFileAfterSend();
     }
 
-    /** @return array{0: string, 1: string, 2: string} from, to, step */
+    /**
+     * One tab of the Sales report as a table, for Print / PDF and Excel alike (owner 2026-12-06): what the tab shows,
+     * row by row, closed by totals that are the step's own numbers, so the bottom of a list is the top of the page to
+     * the taka. A column has a label, a type (text, int, num, money, or amount: a [grams, ml] pair, one cell on paper
+     * and Kg and Litre in Excel), and may have a width and another label for Excel.
+     *
+     * @return array{name: string, cols: list<array{label: string, type: string, w: ?int, xl: ?string}>, rows: list<list<mixed>>, foot: list<list<mixed>>, note: ?string}
+     */
+    private function portion(string $tab, string $stage, string $from, string $to): array
+    {
+        $col = fn (string $label, string $type = 'text', ?int $w = null, ?string $xl = null) => ['label' => $label, 'type' => $type, 'w' => $w, 'xl' => $xl];
+        $moneyCol = $col(__('Money'), 'money', 14, __('Amount'));
+        $note = null;
+
+        if ($tab === 'team') {
+            $team = $this->sales->team($stage, $from, $to);
+            $cols = [$col(__('Person'), 'text', 22)];
+            foreach ($team['channels'] as $c) {
+                array_push($cols, $col(Order::channelLabel($c).' '.__('orders'), 'int', 16), $col(Order::channelLabel($c).' '.__('amount'), 'money', 16));
+            }
+            array_push($cols, $col(__('Total orders'), 'int', 16), $col(__('Total amount'), 'money', 16));
+            $row = function (string $name, array $r) use ($team) {
+                $out = [$name];
+                foreach ($team['channels'] as $c) {
+                    array_push($out, $r['cells'][$c]['orders'] ?? 0, (float) ($r['cells'][$c]['money'] ?? 0));
+                }
+
+                return [...$out, (int) $r['orders'], (float) $r['money']];
+            };
+
+            return ['name' => __('Team'), 'cols' => $cols, 'rows' => array_map(fn ($r) => $row($r['name'], $r), $team['rows']), 'foot' => [$row(__('Total'), $team['total'])], 'note' => $note];
+        }
+
+        if ($tab === 'time') {
+            $by = SalesReport::periodBy($from, $to);
+            $hour = fn (int $h) => ($h % 12 ?: 12).($h < 12 ? 'am' : 'pm');
+            $label = fn (string $p) => match ($by) {
+                'hour' => $hour((int) substr($p, 11, 2)).' '.__('to').' '.$hour(((int) substr($p, 11, 2) + 1) % 24),
+                'month' => Carbon::parse($p.'-01')->format('M Y'),
+                default => Carbon::parse($p)->format('d M Y, D'),
+            };
+            $periods = $this->sales->periods($stage, $from, $to, $by)->sortBy('period')->values();
+
+            return ['name' => ['hour' => __('By hour'), 'month' => __('By month')][$by] ?? __('By day'),
+                'cols' => [$col(['hour' => __('Hour'), 'month' => __('Month')][$by] ?? __('Day'), 'text', 22), $col(__('Orders'), 'int', 10), $moneyCol, $col(__('Amount'), 'amount')],
+                'rows' => $periods->map(fn ($r) => [$label($r->period), (int) $r->orders, (float) $r->money, [(float) $r->grams, (float) $r->ml]])->all(),
+                'foot' => [[__('Total'), (int) $periods->sum('orders'), round((float) $periods->sum('money'), 2), [(float) $periods->sum('grams'), (float) $periods->sum('ml')]]], 'note' => $note];
+        }
+
+        if (in_array($tab, ['items', 'categories'], true)) {
+            $products = $this->sales->products($stage, $from, $to);
+            $close = $this->sales->closing($stage, $from, $to, (float) $products->sum('money'));
+            $weight = [(float) $products->sum('grams'), (float) $products->sum('ml')];
+            // The closing lines: what the list adds up to, then what takes it to the money of its orders.
+            $lines = array_filter([
+                [__('Items'), $close['items'], true],
+                $close['delivery'] != 0 ? [__('Delivery charge'), $close['delivery'], false] : null,
+                $close['discount'] != 0 ? [__('Discount'), -$close['discount'], false] : null,
+                abs($close['other']) >= 0.005 ? [__('Other lines and adjustments'), $close['other'], false] : null,
+                [trans_choice('Total of the :n order|Total of the :n orders', $close['orders'], ['n' => number_format($close['orders'])]), $close['total'], false],
+            ]);
+            if ($tab === 'items') {
+                return ['name' => __('Items'),
+                    'cols' => [$col(__('Item'), 'text', 48), $col('SKU', 'text', 16), $col(__('Qty'), 'num', 8), $col(__('Amount'), 'amount'), $moneyCol],
+                    'rows' => $products->map(fn ($p) => [$p->product.($p->variant !== 'Default' ? ' · '.$p->variant : ''), $p->sku, (float) $p->qty, [(float) $p->grams, (float) $p->ml], (float) $p->money])->all(),
+                    'foot' => array_values(array_map(fn ($l) => [$l[0], '', $l[2] ? (float) $products->sum('qty') : '', $l[2] ? $weight : null, $l[1]], $lines)), 'note' => $note];
+            }
+            $cats = $this->sales->categories($products);
+            $all = (float) $cats->sum('money');
+
+            return ['name' => __('Categories'),
+                'cols' => [$col(__('Category'), 'text', 30), $col(__('Amount'), 'amount'), $col(__('Pieces (no size set)'), 'num', 18), $moneyCol, $col(__('Share'), 'text', 10)],
+                'rows' => $cats->map(fn ($c) => [$c['name'], [$c['grams'], $c['ml']], $c['pcs'] > 0 ? $c['pcs'] : '', $c['money'], $all > 0 ? (int) round($c['money'] / $all * 100).'%' : '-'])->all(),
+                'foot' => array_values(array_map(fn ($l) => [$l[0], $l[2] ? $weight : null, $l[2] && $cats->sum('pcs') > 0 ? (float) $cats->sum('pcs') : '', $l[1], ''], $lines)), 'note' => $note];
+        }
+
+        // All sales: the orders of the step, one a row (who: packed by the packer, else whoever confirmed).
+        $statuses = OrderStatus::map();
+        $limit = 100000;
+        $orders = $this->sales->orderRows($stage, $from, $to, $limit);
+        if ($orders->count() >= $limit) {
+            $note = __('Only the first :n orders are listed, and the total below is theirs. Pick fewer days for the rest.', ['n' => number_format($limit)]);
+        }
+
+        return ['name' => __('Orders'),
+            'cols' => [$col(__('When'), 'text', 22), $col(__('Order'), 'text', 12), $col('CN', 'text', 14), $col(__('Customer'), 'text', 28), $col(__('Source'), 'text', 18), $col(__('Person'), 'text', 18),
+                $col(__('Money'), 'money', 12, __('Amount')), $col('COD', 'money', 12), $col(__('Status now'), 'text', 18)],
+            'rows' => $orders->map(fn ($o) => [Carbon::parse($o->at)->format('d M Y, g:i A'), $o->order_no, $o->consignment_id ?: '-', $o->ship_name, Order::channelLabel($o->channel), $o->person ?? '-',
+                (float) $o->grand_total, (float) $o->cod_amount, __($statuses[$o->status_id]['name'] ?? '-')])->all(),
+            'foot' => [[__('Total'), trans_choice(':n order|:n orders', $orders->count(), ['n' => number_format($orders->count())]), '', '', '', '', round((float) $orders->sum('grand_total'), 2), round((float) $orders->sum('cod_amount'), 2), '']],
+            'note' => $note];
+    }
+
+    /** A portion as an Excel sheet: [name, headings, rows with the totals last, widths]. */
+    private function sheet(array $p): array
+    {
+        $head = [];
+        $widths = [];
+        foreach ($p['cols'] as $c) {
+            if ($c['type'] === 'amount') {
+                array_push($head, __('Kg'), __('Litre'));
+                array_push($widths, 10, 10);
+
+                continue;
+            }
+            $head[] = $c['xl'] ?? $c['label'];
+            $widths[] = $c['w'] ?? ($c['type'] === 'text' ? 22 : 12);
+        }
+        $flat = function (array $row) use ($p) {
+            $out = [];
+            foreach ($row as $i => $v) {
+                if ($p['cols'][$i]['type'] === 'amount') {
+                    array_push($out, ($v[0] ?? 0) > 0 ? round($v[0] / 1000, 3) : null, ($v[1] ?? 0) > 0 ? round($v[1] / 1000, 3) : null);
+                } else {
+                    $out[] = $v === '' ? null : $v;
+                }
+            }
+
+            return $out;
+        };
+
+        return [$p['name'], $head, [...array_map($flat, $p['rows']), ...array_map($flat, $p['foot'])], $widths];
+    }
+
+    /** @return array{0: string, 1: string, 2: string, 3: string} from, to, step, tab */
     /**
      * The daily sales sheet (owner 2026-12-01, from the sheet the moderators used to send): the orders booked with
      * the courier that day, one line each with source, customer, CN, amount, delivery charge and what is left after
@@ -268,7 +375,8 @@ class SalesReportController extends Controller
             [$from, $to] = [$to, $from];
         }
         $stage = array_key_exists((string) $request->query('stage'), SalesReport::STAGES) ? $request->query('stage') : 'confirmed';
+        $tab = in_array($request->query('tab'), [...SalesReport::TABS, 'mine'], true) ? $request->query('tab') : 'all';
 
-        return [$from, $to, $stage];
+        return [$from, $to, $stage, $tab];
     }
 }

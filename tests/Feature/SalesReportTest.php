@@ -70,8 +70,10 @@ class SalesReportTest extends TestCase
 
         // The page: the three side by side, the chosen step's items, by day; Print / PDF and Excel.
         $this->actingAs($owner)->get(route('sales-report.index'))->assertOk()
-            ->assertSeeInOrder(['Confirmed', '2', 'Packed', '1', 'Delivered', '1'])->assertSee('2 kg · 2 L')->assertSee('Dates 500g')->assertSee('1.5 kg')
-            ->assertSee('Confirmed by hour')->assertSee('Where the orders came from')->assertSee('Messenger');
+            ->assertSeeInOrder(['Confirmed', '2', 'Packed', '1', 'Delivered', '1'])->assertSee('2 kg · 2 L')->assertSee('Where the orders came from')->assertSee('Messenger')
+            ->assertSeeInOrder(['All sales', 'Team', 'By hour', 'Top items', 'By category', 'My list'])->assertDontSee('Confirmed by hour');
+        $this->get(route('sales-report.index', ['tab' => 'items']))->assertOk()->assertSee('Dates 500g')->assertSee('1.5 kg')->assertDontSee('Where the orders came from');
+        $this->get(route('sales-report.index', ['tab' => 'time']))->assertOk()->assertSee('Confirmed by hour');
 
         // Where they came from: both new customers; then a third order by the first (delivered) customer is returning.
         $sales = app(SalesReport::class);
@@ -93,8 +95,8 @@ class SalesReportTest extends TestCase
         DB::table('orders')->where('id', $c->id)->update(['active_shipment_id' => $ship]);
         $this->get(route('sales-report.orders', ['channel' => 'whatsapp']))->assertOk()->assertSee('Steadfast: In review');
         // One day picked: the chart is by hour, and an hour's bar opens that hour's orders. More days: by day.
-        $this->get(route('sales-report.index'))->assertSee('Confirmed by hour')->assertDontSee('Confirmed by day');
-        $this->get(route('sales-report.index', ['from' => today()->subDay()->toDateString(), 'to' => today()->toDateString()]))->assertSee('Confirmed by day');
+        $this->get(route('sales-report.index', ['tab' => 'time']))->assertSee('Confirmed by hour')->assertDontSee('Confirmed by day');
+        $this->get(route('sales-report.index', ['tab' => 'time', 'from' => today()->subDay()->toDateString(), 'to' => today()->toDateString()]))->assertSee('Confirmed by day')->assertSee('By day');
         $this->get(route('sales-report.orders', ['day' => today()->toDateString().' '.now()->format('H')]))->assertOk()->assertSee('3 orders');
         $this->get(route('sales-report.orders', ['day' => today()->toDateString().' '.now()->addHours(2)->format('H')]))->assertOk()->assertSee('No orders.');
         $this->get(route('sales-report.orders'))->assertNotFound();
@@ -108,7 +110,7 @@ class SalesReportTest extends TestCase
         $dates = collect($cat['items'])->firstWhere('name', 'Dates 500g');
         $this->assertSame([2500.0, 0.0], [$dates['grams'], $dates['ml']]);
         $this->assertSame([2000.0, 2000.0], [$cat['grams'] - 500, $cat['ml']]);
-        $this->get(route('sales-report.index'))->assertSee('Tap a category for its items by size.');
+        $this->get(route('sales-report.index', ['tab' => 'categories']))->assertSee('Tap a category for its items by size.');
         $this->get(route('sales-report.orders', ['product' => $dates['product_id']]))->assertOk()->assertSee($a->order_no)->assertSee($c->order_no);
 
         // Cancelled after it was confirmed: no sale, so it leaves today's Confirmed (the tile, the lists, the popups); the tile says what was left out.
@@ -118,13 +120,13 @@ class SalesReportTest extends TestCase
         $this->assertSame(2, $sales->count('confirmed', today()->toDateString(), today()->toDateString()));
         $this->get(route('sales-report.index'))->assertSee('1 cancelled (')->assertSee('not counted. With it: 3 orders');
         $this->get(route('sales-report.orders', ['item' => $oil->id]))->assertDontSee($b->order_no);
-        $this->get(route('sales-report.index', ['stage' => 'packed']))->assertOk()->assertSee('1.5 kg')->assertDontSee('Oil 1 L');
-        $this->get(route('sales-report.print', ['stage' => 'confirmed']))->assertOk()->assertSee('Sales: Confirmed')->assertDontSee('Oil 1 L'); // the only order with oil was cancelled
+        $this->get(route('sales-report.index', ['stage' => 'packed', 'tab' => 'items']))->assertOk()->assertSee('1.5 kg')->assertDontSee('Oil 1 L');
+        $this->get(route('sales-report.print', ['stage' => 'confirmed', 'tab' => 'items']))->assertOk()->assertSee('Sales: Confirmed')->assertDontSee('Oil 1 L'); // the only order with oil was cancelled
         $this->get(route('sales-report.excel'))->assertOk()->assertDownload();
         // The team, per channel, and the Excel file with its three sheets: the orders one by one, the team, the items.
         $team = $sales->team('confirmed', today()->toDateString(), today()->toDateString());
         $this->assertSame([2, array_sum(array_column($team['rows'], 'orders'))], [$team['total']['orders'], $team['total']['orders']]);
-        $this->get(route('sales-report.index'))->assertSee('Team')->assertSee('by person and source');
+        $this->get(route('sales-report.index', ['tab' => 'team']))->assertSee('Team')->assertSee('by person and source');
 
         // On hold after it was confirmed: not a sale until it is confirmed again, so it is left out the same way and said so.
         DB::table('orders')->where('id', $c->id)->update(['status_id' => OrderStatus::idFor('hold')]);
@@ -148,6 +150,100 @@ class SalesReportTest extends TestCase
 
         $staff = User::factory()->create();
         $this->actingAs($staff)->get(route('sales-report.index'))->assertForbidden();
+    }
+
+    public function test_every_tab_prints_and_exports_its_rows_closed_by_totals_that_equal_the_tile_to_the_paisa(): void
+    {
+        (new CatalogSeeder)->run();
+        (new CustomerSeeder)->run();
+        (new OrderConfigSeeder)->run();
+        OrderStatus::forget();
+        $this->travelTo(now()->setTime(13, 0));
+        Product::factory()->withVariant(500, ['sku' => 'T5-DATE'])->create(['name' => 'T5 TEST Dates']);
+        Product::factory()->withVariant(300, ['sku' => 'T5-OIL'])->create(['name' => 'T5 TEST Oil']);
+        $dates = ProductVariant::firstWhere('sku', 'T5-DATE');
+        $oil = ProductVariant::firstWhere('sku', 'T5-OIL');
+        $owner = $this->owner();
+        $sm = app(OrderStateMachine::class);
+        $n = 0;
+        // An order confirmed today, with its delivery charge, a discount and an odd paisa on top (an adjustment), packed and delivered or not.
+        $sell = function (string $channel, array $items, float $delivery, float $discount = 0, float $extra = 0, bool $packed = false, bool $delivered = false) use (&$n, $sm, $owner) {
+            $n++;
+            $o = app(OrderService::class)->create(['channel' => $channel, 'phone' => '0171300000'.$n, 'name' => 'T5 TEST '.$n, 'address_line' => 'R', 'items' => $items], null);
+            $sm->transition($o->fresh(), 'record_verified', null, 'rule');
+            $sm->transition($o->fresh(), 'confirmed', $owner);
+            $sub = (float) DB::table('order_items')->where('order_id', $o->id)->sum('line_total');
+            DB::table('orders')->where('id', $o->id)->update(['delivery_charge' => $delivery, 'discount_total' => $discount, 'grand_total' => $sub - $discount + $delivery + $extra,
+                'cod_amount' => $sub - $discount + $delivery + $extra, 'packed_at' => $packed ? now() : null, 'packer_id' => $packed ? $owner->id : null]);
+            if ($delivered) {
+                DB::table('order_events')->insert(['order_id' => $o->id, 'from_status_id' => null, 'to_status_id' => OrderStatus::idFor('delivered'), 'source' => 'webhook', 'created_at' => now()]);
+            }
+
+            return $o->fresh();
+        };
+        $sell('web', [['variant_id' => $dates->id, 'qty' => 3]], 130, 0, 0, true, true);
+        $sell('messenger', [['variant_id' => $oil->id, 'qty' => 2], ['variant_id' => $dates->id, 'qty' => 1]], 70, 50, 0, true);
+        $sell('whatsapp', [['variant_id' => $oil->id, 'qty' => 1]], 130, 0, 7.5);                     // 7.50 over its lines: an adjustment
+        $gone = $sell('web', [['variant_id' => $dates->id, 'qty' => 5]], 130, 0, 0, true);
+        DB::table('orders')->where('id', $gone->id)->update(['status_id' => OrderStatus::idFor('cancelled')]);  // cancelled since: in no list, in no total
+        $held = $sell('web', [['variant_id' => $oil->id, 'qty' => 4]], 130);
+        DB::table('orders')->where('id', $held->id)->update(['status_id' => OrderStatus::idFor('hold')]);
+
+        $day = today()->toDateString();
+        $summary = app(SalesReport::class)->summary($day, $day);
+        $this->assertSame([3, 2, 1], [$summary['confirmed']['orders'], $summary['packed']['orders'], $summary['delivered']['orders']]);
+        $this->assertSame(1500.0 + 130 + 600 + 500 + 70 - 50 + 300 + 130 + 7.5, $summary['confirmed']['money']);
+
+        $this->actingAs($owner);
+        foreach (array_keys(SalesReport::STAGES) as $stage) {
+            $top = $summary[$stage];
+            foreach (SalesReport::TABS as $tab) {
+                $this->get(route('sales-report.index', ['stage' => $stage, 'tab' => $tab]))->assertOk();
+                $p = $this->get(route('sales-report.print', ['stage' => $stage, 'tab' => $tab]))->assertOk()->viewData('portion');
+                $foot = $p['foot'];
+                $last = end($foot);
+                [$orders, $money] = match ($tab) {
+                    'all' => [count($p['rows']), $foot[0][6]],
+                    'team' => [$last[count($last) - 2], $last[count($last) - 1]],
+                    'time' => [$foot[0][1], $foot[0][2]],
+                    'items' => [null, $last[4]],
+                    'categories' => [null, $last[3]],
+                };
+                $this->assertEqualsWithDelta($top['money'], $money, 0.001, "$stage / $tab: the bottom is not the tile");
+                if ($orders !== null) {
+                    $this->assertSame($top['orders'], (int) $orders, "$stage / $tab: the order count is not the tile's");
+                }
+                if (in_array($tab, ['items', 'categories'], true)) {
+                    // The list adds up to its first closing line, and the closing lines add up to the last one.
+                    $col = $tab === 'items' ? 4 : 3;
+                    $this->assertEqualsWithDelta(array_sum(array_column($p['rows'], $col)), $foot[0][$col], 0.001);
+                    $this->assertEqualsWithDelta(array_sum(array_column(array_slice($foot, 0, -1), $col)), $last[$col], 0.001);
+                    $this->assertStringContainsString(trans_choice('Total of the :n order|Total of the :n orders', $top['orders'], ['n' => $top['orders']]), $last[0]);
+                }
+                $this->get(route('sales-report.excel', ['stage' => $stage, 'tab' => $tab]))->assertOk()->assertDownload();
+            }
+        }
+        // On paper the confirmed money keeps its paisa, the same at the top and the bottom.
+        $this->get(route('sales-report.print', ['tab' => 'items']))->assertSee('Delivery charge')->assertSee('Discount')->assertSee('Other lines and adjustments')
+            ->assertSee('৳3,187.50')->assertSee('Total of the 3 orders');
+        $this->get(route('sales-report.index', ['tab' => 'items']))->assertSee('৳3,187.50')->assertSee('From items to the confirmed money');
+        // Excel from All sales: every tab a sheet; from another tab: that tab alone.
+        $book = function (array $q) {
+            $zip = new \ZipArchive;
+            $zip->open($this->get(route('sales-report.excel', $q))->baseResponse->getFile()->getPathname());
+
+            return $zip->getFromName('xl/workbook.xml');
+        };
+        $all = $book([]);
+        foreach (['Orders', 'Team', 'By hour', 'Items', 'Categories'] as $sheet) {
+            $this->assertStringContainsString('name="'.$sheet.'"', $all);
+        }
+        $one = $book(['tab' => 'categories']);
+        $this->assertStringContainsString('name="Categories"', $one);
+        $this->assertStringNotContainsString('name="Orders"', $one);
+        // A tab carries over to the dates and the step, and My list links back to the tabs.
+        $this->get(route('sales-report.index', ['tab' => 'team']))->assertSee(route('sales-report.print', ['from' => $day, 'to' => $day, 'stage' => 'confirmed', 'tab' => 'team']));
+        $this->get(route('sales-report.index', ['tab' => 'mine']))->assertOk()->assertSee('Top items')->assertSee('By category');
     }
 
     public function test_my_list_shows_each_watched_product_and_category_by_channel_for_today_7_and_30_days(): void

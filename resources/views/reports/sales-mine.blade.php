@@ -10,7 +10,7 @@
 @endphp
 
 <x-layouts.app :heading="__('Sales report')">
-    <x-tabs :tabs="['all' => [__('All sales'), route('sales-report.index', ['stage' => $stage])], 'mine' => [__('My list'), route('sales-report.index', ['tab' => 'mine', 'stage' => $stage])]]" active="mine" />
+    @include('reports._sales-tabs', ['active' => 'mine'])
 
     <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-wrap gap-2">

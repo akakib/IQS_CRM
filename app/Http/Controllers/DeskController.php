@@ -172,10 +172,12 @@ class DeskController extends Controller
         $rows = DB::table('orders')->leftJoin('users as pk', 'pk.id', '=', 'orders.packer_id')->leftJoin('users as md', 'md.id', '=', 'orders.moderator_id')
             ->tap($scope)
             ->when($found, fn ($q) => $q->where(fn ($w) => collect($where)->each(fn ($c) => $w->orWhereRaw($c[0], $c[1]))), fn ($q) => $q->whereRaw($where[$tab][0], $where[$tab][1]))
-            // Open work: the running timer, then the oldest. Ended orders: the newest change first.
+            // Open work: the running timer, then new orders before returned No response calls and advance calls
+            // (owner 2026-12-06: a new order comes first), the oldest first inside each. Ended orders: the newest change first.
             ->when($biggest, fn ($q) => $q->orderByDesc('orders.grand_total')->orderByDesc('orders.id'),
                 fn ($q) => $q->when($found || in_array($tab, $ended, true), fn ($q) => $q->orderByDesc('orders.updated_at')->orderByDesc('orders.id'),
-                    fn ($q) => $q->orderByRaw('action_due_at IS NULL')->orderBy('action_due_at')->orderBy('assigned_at')->orderBy('orders.id')))
+                    fn ($q) => $q->orderByRaw('action_due_at IS NULL')->orderBy('action_due_at')
+                        ->orderByRaw('CASE orders.status_id WHEN ? THEN 0 WHEN ? THEN 1 ELSE 2 END', [$s('record_verified'), $s('no_answer')])->orderBy('assigned_at')->orderBy('orders.id')))
             ->forPage($page, self::PER_PAGE)
             ->get(['orders.id', 'order_no', 'external_ref', 'ship_name', 'ship_thana', 'ship_district', 'grand_total', 'channel', 'status_id', 'orders.created_at', 'assigned_at',
                 'action_due_at', 'next_call_at', 'no_response_count', 'booking_state', 'advance_waiver_requested_at', DB::raw('EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0) as waiting_check'), DB::raw(OrderService::stockIssueSql('orders').' as stock_issue'), 'is_duplicate_flag', 'duplicate_of_no', 'duplicate_items', 'duplicate_address', 'packer_id', 'packed_at',

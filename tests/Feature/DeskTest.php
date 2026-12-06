@@ -1474,4 +1474,29 @@ class DeskTest extends TestCase
         $this->assertSame(-1.0, (float) DB::table('point_ledger')->where('order_id', $b->id)->where('trigger_key', 'order_cancelled')->sum('points'));
         $this->assertDatabaseMissing('order_notes', ['order_id' => $b->id, 'body' => 'No point cut: the customer could not be reached in 4 calls, each with its proof.']);
     }
+
+    /** Owner 2026-12-06: a new order comes first, when orders are given out and on the moderator's own list. */
+    public function test_new_orders_come_before_returned_no_response_calls(): void
+    {
+        // An old No response order that lost its person waits with two newer orders: the new ones go out first.
+        $old = $this->web();
+        app(OrderStateMachine::class)->transition($old, 'record_verified', null, 'rule');
+        app(OrderStateMachine::class)->transition($old->fresh(), 'no_answer', null, 'rule');
+        $new = $this->web();
+        $newer = $this->web();
+        $this->assertSame($new->id, $this->desk()->takeNext($this->mahim)->id);
+        DB::table('users')->where('id', $this->rima->id)->update(['last_seen_at' => now()]);
+        app(SettingsService::class)->set(['desk.assign_on_arrival' => true]);
+        $this->assertSame(1, $this->desk()->autoAssign());
+        $this->assertSame($this->rima->id, $newer->fresh()->moderator_id);
+        $this->assertNull($old->fresh()->moderator_id); // still waiting: it goes out once nothing new waits
+
+        // Mahim's Call tab: the order not called yet is listed above his No response call that is due, though that one is older in his hand.
+        app(SettingsService::class)->set(['desk.timer_enabled' => false]);
+        $this->travel(5)->minutes();
+        $this->desk()->assign($old->id, $this->mahim->id, 'claimed');
+        DB::table('orders')->where('id', $old->id)->update(['assigned_at' => now()->subHours(3), 'next_call_at' => now()->subMinute()]);
+        app(OrderStateMachine::class)->transition($new->fresh(), 'record_verified', $this->mahim);
+        $this->actingAs($this->mahim)->get('/desk?tab=call')->assertOk()->assertSeeInOrder([$new->order_no, $old->order_no]);
+    }
 }

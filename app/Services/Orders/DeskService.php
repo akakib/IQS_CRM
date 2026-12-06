@@ -56,6 +56,15 @@ class DeskService
             ->whereIn('status_id', OrderStatus::idsFor(['new', 'record_verified', 'no_answer']));
     }
 
+    /**
+     * New orders first (owner 2026-12-06): of the orders anyone may be given, the ones not called yet (New, Record
+     * verified) go out before a No response order that lost its person; the oldest first inside each.
+     */
+    public function newFirst($query)
+    {
+        return $query->orderByRaw('CASE WHEN status_id = ? THEN 1 ELSE 0 END', [OrderStatus::idFor('no_answer')])->orderBy('id');
+    }
+
     /** One person holds at most this many orders waiting for an advance (they do not count in the active limit). */
     public const ADVANCE_CAP = 5;
 
@@ -211,7 +220,7 @@ class DeskService
         // Up to their batch size, oldest first. Of two people pressing at once, each gets different orders.
         $first = null;
         for ($got = 0, $try = 0; $got < $limit && $try < $limit + 5; $try++) {
-            $id = $this->waitingQuery()->orderBy('id')->value('id');
+            $id = $this->newFirst($this->waitingQuery())->value('id');
             if (! $id) {
                 // Nothing to verify or call: an order waiting for its advance (the call to ask for it), up to the parked cap.
                 $id = $this->advanceHeldCount($user->id) < self::ADVANCE_CAP ? $this->waitingAdvanceQuery()->orderBy('id')->value('id') : null;
@@ -541,9 +550,9 @@ class DeskService
     {
         // As soon as they come in (Settings), or once nobody took them for the auto-assign minutes.
         $onArrival = (bool) settings('desk.assign_on_arrival');
-        $due = $this->waitingQuery()->where('channel', 'web')
-            ->where('queue_since', '<=', now()->subMinutes($onArrival ? 0 : (int) settings('desk.auto_assign_minutes')))
-            ->orderBy('id')->limit(50)->get(['id', 'order_no', 'queue_since']);
+        $due = $this->newFirst($this->waitingQuery()->where('channel', 'web')
+            ->where('queue_since', '<=', now()->subMinutes($onArrival ? 0 : (int) settings('desk.auto_assign_minutes'))))
+            ->limit(50)->get(['id', 'order_no', 'queue_since']);
 
         // A batch at a time: only people with empty hands, each up to their own batch size,
         // the one free the longest first (fair: nobody gets every order, nobody waits for none).

@@ -5,11 +5,8 @@ namespace App\Http\Controllers;
 use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Services\Reports\SalesReport;
-use App\Support\ProductSearch;
 use App\Support\Xlsx;
 use Carbon\CarbonPeriod;
-use Illuminate\Http\JsonResponse;
-use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Carbon;
@@ -35,10 +32,6 @@ class SalesReportController extends Controller
     public function index(Request $request): View
     {
         [$from, $to, $stage, $tab] = $this->filters($request);
-        if ($tab === 'mine') {
-            // My list: the products and categories this person keeps an eye on, today, 7 and 30 days, per channel.
-            return view('reports.sales-mine', ['stage' => $stage, 'rows' => $this->sales->watch($request->user()->id, $stage)]);
-        }
         $by = SalesReport::periodBy($from, $to);
         // Each tab reads only what it shows (owner 2026-12-06: the portions side by side as tabs, each with its own Print / PDF and Excel).
         $products = in_array($tab, ['items', 'categories'], true) ? $this->sales->products($stage, $from, $to) : collect();
@@ -77,37 +70,6 @@ class SalesReportController extends Controller
             })->values();
     }
 
-    /** My list: products and categories to pick from (?q=), as the search box wants them. */
-    public function watchOptions(Request $request): JsonResponse
-    {
-        $q = trim((string) $request->query('q'));
-        $like = '%'.$q.'%';
-        $cats = DB::table('categories')->when($q !== '', fn ($w) => $w->where('name', 'like', $like))->orderBy('name')->limit(6)->get(['id', 'name']);
-        $products = DB::table('products as p')->whereNull('p.deleted_at')->where('p.status', '!=', 'archived')
-            ->when($q !== '', fn ($w) => $w->whereIn('p.id', ProductSearch::apply(DB::table('product_variants')->select('product_id'), $q)))
-            ->orderBy('p.name')->limit(14)->get(['p.id', 'p.name']);
-
-        return response()->json($cats->map(fn ($c) => ['value' => 'category:'.$c->id, 'label' => $c->name, 'sub' => __('Category')])
-            ->concat($products->map(fn ($p) => ['value' => 'product:'.$p->id, 'label' => $p->name, 'sub' => __('Product')]))->values());
-    }
-
-    public function watchAdd(Request $request): RedirectResponse
-    {
-        $data = $request->validate(['item' => ['required', 'regex:/^(product|category):\d+$/']]);
-        [$kind, $id] = explode(':', $data['item']);
-        abort_unless(DB::table($kind === 'product' ? 'products' : 'categories')->where('id', $id)->exists(), 404);
-        DB::table('sales_watch_items')->insertOrIgnore(['user_id' => $request->user()->id, 'kind' => $kind, 'ref_id' => (int) $id, 'created_at' => now()]);
-
-        return back()->with('success', __('Added to My list.'));
-    }
-
-    public function watchRemove(Request $request, int $item): RedirectResponse
-    {
-        DB::table('sales_watch_items')->where('id', $item)->where('user_id', $request->user()->id)->delete(); // only your own list
-
-        return back()->with('success', __('Removed from My list.'));
-    }
-
     /** A popup's orders: one day (or month), one item or one channel at the chosen step. */
     public function orders(Request $request): Response
     {
@@ -129,7 +91,6 @@ class SalesReportController extends Controller
     public function print(Request $request): View
     {
         [$from, $to, $stage, $tab] = $this->filters($request);
-        $tab = $tab === 'mine' ? 'all' : $tab;
 
         return view('reports.sales-print', [
             'from' => $from, 'to' => $to, 'stage' => $stage, 'tab' => $tab,
@@ -142,7 +103,7 @@ class SalesReportController extends Controller
     public function excel(Request $request): BinaryFileResponse
     {
         [$from, $to, $stage, $tab] = $this->filters($request);
-        $tabs = in_array($tab, ['all', 'mine'], true) ? SalesReport::TABS : [$tab];
+        $tabs = $tab === 'all' ? SalesReport::TABS : [$tab];
         $portions = array_map(fn (string $t) => $this->portion($t, $stage, $from, $to), $tabs);
         $file = Xlsx::writeSheets(array_map(fn (array $p) => $this->sheet($p), $portions));
         $name = __('Sales :s :f to :t', ['s' => __(SalesReport::STAGES[$stage]).(count($tabs) === 1 ? ' '.$portions[0]['name'] : ''), 'f' => $from, 't' => $to]);
@@ -375,7 +336,7 @@ class SalesReportController extends Controller
             [$from, $to] = [$to, $from];
         }
         $stage = array_key_exists((string) $request->query('stage'), SalesReport::STAGES) ? $request->query('stage') : 'confirmed';
-        $tab = in_array($request->query('tab'), [...SalesReport::TABS, 'mine'], true) ? $request->query('tab') : 'all';
+        $tab = in_array($request->query('tab'), SalesReport::TABS, true) ? $request->query('tab') : 'all';
 
         return [$from, $to, $stage, $tab];
     }

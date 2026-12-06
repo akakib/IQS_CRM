@@ -243,9 +243,8 @@ All items opens there too. Since 2026-12-06 the portions are tabs (`?tab=` all, 
 chosen step from one table, `SalesReportController::portion()`: rows, then totals that are the step's tile to the
 paisa (Items and By category close with `SalesReport::closing()`: items + delivery charge - discount + other lines =
 the orders' `grand_total`). Excel from All sales has every tab as a sheet. Money shows paisa when there are any
-(`SalesReport::taka`). `SalesReportTest` checks every step x tab. Tab **My list** (`?tab=mine`,
-`sales_watch_items`, one list per person): watched products and categories with orders, pieces and money today, last 7
-and last 30 days per channel and in total, plus stock now (`SalesReport::watch`, two grouped queries). How much
+(`SalesReport::taka`). `SalesReportTest` checks every step x tab. The **My list** tab (watched products) was taken away 2026-12-06 (owner: managers do not need it, moderators
+cannot open the report); its table `sales_watch_items` stays, empty and unused. How much
 an item holds is `product_variants.size_qty / size_unit` (grams or ml), read from the names (`Units::sizeFromName`).
 
 **Daily packaging sheet** (`SalesReportController::dailySheet`, the Packaging sheet button on the Sales report; it was the Daily sales sheet): every parcel

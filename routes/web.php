@@ -1,41 +1,74 @@
 <?php
 
 use App\Http\Controllers\ActivityLogController;
+use App\Http\Controllers\AfterSaleController;
 use App\Http\Controllers\Auth\LoginController;
-use App\Http\Controllers\BreakController;
-use App\Http\Controllers\DeskController;
-use App\Http\Controllers\AvailabilityController;
-use App\Http\Controllers\CategoryController;
-use App\Http\Controllers\CustomerController;
-use App\Http\Controllers\OrderController;
-use App\Http\Controllers\OrderSettingsController;
-use App\Http\Controllers\PackagingController;
-use App\Http\Controllers\ProductController;
-use App\Http\Controllers\ProductImportController;
 use App\Http\Controllers\Auth\PasswordResetController;
+use App\Http\Controllers\Auth\TwoFactorController;
+use App\Http\Controllers\AvailabilityController;
+use App\Http\Controllers\BreakController;
+use App\Http\Controllers\CallListController;
+use App\Http\Controllers\CampaignController;
+use App\Http\Controllers\CategoryController;
+use App\Http\Controllers\ChatController;
+use App\Http\Controllers\ChatReportController;
+use App\Http\Controllers\CodPayoutController;
+use App\Http\Controllers\CourierAccountController;
+use App\Http\Controllers\CustomerCallController;
+use App\Http\Controllers\CustomerController;
+use App\Http\Controllers\CustomerImportController;
+use App\Http\Controllers\CustomerJourneyController;
+use App\Http\Controllers\DeskController;
+use App\Http\Controllers\FakeReportController;
+use App\Http\Controllers\GoogleDriveController;
 use App\Http\Controllers\HandoverController;
 use App\Http\Controllers\HealthController;
+use App\Http\Controllers\HoldLimitController;
 use App\Http\Controllers\HotlineController;
 use App\Http\Controllers\IntegrationController;
-use App\Http\Controllers\Webhooks\SteadfastWebhookController;
-use App\Http\Controllers\Webhooks\WooCommerceWebhookController;
 use App\Http\Controllers\LocationController;
 use App\Http\Controllers\MarketingController;
-use App\Http\Controllers\UsdLotController;
 use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\NotificationRuleController;
+use App\Http\Controllers\OrderActivityController;
+use App\Http\Controllers\OrderController;
+use App\Http\Controllers\OrderExportController;
+use App\Http\Controllers\OrderSearchController;
+use App\Http\Controllers\OrderSettingsController;
+use App\Http\Controllers\PackagingController;
+use App\Http\Controllers\PackerReportController;
+use App\Http\Controllers\PaymentController;
 use App\Http\Controllers\PointsController;
+use App\Http\Controllers\ProductController;
+use App\Http\Controllers\ProductImportController;
 use App\Http\Controllers\ProfileController;
+use App\Http\Controllers\RefundController;
 use App\Http\Controllers\ReportController;
+use App\Http\Controllers\ReturnController;
+use App\Http\Controllers\ReturnReportController;
+use App\Http\Controllers\RiderCallController;
 use App\Http\Controllers\RoleController;
+use App\Http\Controllers\SalesReportController;
+use App\Http\Controllers\ScorecardController;
 use App\Http\Controllers\SettingsController;
 use App\Http\Controllers\ShippingController;
-use App\Http\Controllers\UserAccessController;
+use App\Http\Controllers\StockController;
 use App\Http\Controllers\TeamController;
 use App\Http\Controllers\TelegramController;
 use App\Http\Controllers\TrackingSettingsController;
+use App\Http\Controllers\UpsellReportController;
+use App\Http\Controllers\UsdLotController;
+use App\Http\Controllers\UserAccessController;
 use App\Http\Controllers\UserController;
 use App\Http\Controllers\VerificationRuleController;
+use App\Http\Controllers\Webhooks\SteadfastWebhookController;
+use App\Http\Controllers\Webhooks\WooCommerceWebhookController;
+use App\Http\Controllers\WebsiteApiController;
+use App\Http\Controllers\WebsiteStatusController;
+use App\Http\Controllers\WorkTimeController;
+use App\Models\User;
+use App\Services\Calls\CallProof;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
 // Called by other systems (no login; each verifies its own signature).
@@ -63,16 +96,13 @@ Route::middleware('guest')->group(function () {
 });
 
 Route::middleware('auth')->group(function () {
-    Route::get('/', [\App\Http\Controllers\Auth\LoginController::class, 'home'])->name('home');
+    Route::get('/', [LoginController::class, 'home'])->name('home');
     Route::get('/dashboard', [ReportController::class, 'dashboard'])->name('dashboard');
     Route::get('/kpi', [ReportController::class, 'kpi'])->name('kpi.index'); // own numbers for everyone; kpi.view sees the team
     Route::get('/analysis', [ReportController::class, 'analysis'])->middleware('can:analysis.view')->name('analysis.index');
-    Route::middleware('can:analysis.view')->controller(\App\Http\Controllers\SalesReportController::class)->group(function () {
+    Route::middleware('can:analysis.view')->controller(SalesReportController::class)->group(function () {
         Route::get('/sales-report', 'index')->name('sales-report.index');
         Route::get('/sales-report/orders', 'orders')->name('sales-report.orders');
-        Route::get('/sales-report/my-list/options', 'watchOptions')->name('sales-report.watch.options');
-        Route::post('/sales-report/my-list', 'watchAdd')->name('sales-report.watch.add');
-        Route::delete('/sales-report/my-list/{item}', 'watchRemove')->whereNumber('item')->name('sales-report.watch.remove');
         Route::get('/sales-report/print', 'print')->name('sales-report.print');
         Route::get('/sales-report/excel', 'excel')->name('sales-report.excel');
         Route::get('/sales-report/daily-sheet', 'dailySheet')->name('sales-report.daily-sheet');
@@ -80,11 +110,11 @@ Route::middleware('auth')->group(function () {
     Route::post('/logout', [LoginController::class, 'destroy'])->name('logout');
 
     // Google Authenticator: set up once, then a code once per device every 7 days (EnsureTwoFactor, owner 2026-12-02).
-    Route::get('/two-factor/setup', [\App\Http\Controllers\Auth\TwoFactorController::class, 'setup'])->name('two-factor.setup');
-    Route::post('/two-factor/setup', [\App\Http\Controllers\Auth\TwoFactorController::class, 'confirm'])->middleware('throttle:10,1')->name('two-factor.confirm');
-    Route::get('/two-factor', [\App\Http\Controllers\Auth\TwoFactorController::class, 'challenge'])->name('two-factor.challenge');
-    Route::post('/two-factor', [\App\Http\Controllers\Auth\TwoFactorController::class, 'verify'])->middleware('throttle:10,1')->name('two-factor.verify');
-    Route::post('/users/{user}/reset-two-factor', [\App\Http\Controllers\Auth\TwoFactorController::class, 'reset'])->whereNumber('user')->middleware('can:staff.edit')->name('users.reset-two-factor');
+    Route::get('/two-factor/setup', [TwoFactorController::class, 'setup'])->name('two-factor.setup');
+    Route::post('/two-factor/setup', [TwoFactorController::class, 'confirm'])->middleware('throttle:10,1')->name('two-factor.confirm');
+    Route::get('/two-factor', [TwoFactorController::class, 'challenge'])->name('two-factor.challenge');
+    Route::post('/two-factor', [TwoFactorController::class, 'verify'])->middleware('throttle:10,1')->name('two-factor.verify');
+    Route::post('/users/{user}/reset-two-factor', [TwoFactorController::class, 'reset'])->whereNumber('user')->middleware('can:staff.edit')->name('users.reset-two-factor');
 
     Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
     Route::patch('/profile', [ProfileController::class, 'update'])->name('profile.update');
@@ -99,9 +129,9 @@ Route::middleware('auth')->group(function () {
 
     // Catalog. Static paths before the resource so they are not read as {product}.
     Route::get('/products/search', [ProductController::class, 'search'])->middleware('can:products.view')->name('products.search');
-    Route::get('/products/stock', [\App\Http\Controllers\StockController::class, 'index'])->middleware('can:products.view')->name('products.stock');
-    Route::get('/products/stock/{variant}/history', [\App\Http\Controllers\StockController::class, 'history'])->whereNumber('variant')->middleware('can:products.view')->name('products.stock.history');
-    Route::post('/products/stock/{variant}', [\App\Http\Controllers\StockController::class, 'count'])->whereNumber('variant')->middleware('can:products.availability')->name('products.stock.count');
+    Route::get('/products/stock', [StockController::class, 'index'])->middleware('can:products.view')->name('products.stock');
+    Route::get('/products/stock/{variant}/history', [StockController::class, 'history'])->whereNumber('variant')->middleware('can:products.view')->name('products.stock.history');
+    Route::post('/products/stock/{variant}', [StockController::class, 'count'])->whereNumber('variant')->middleware('can:products.availability')->name('products.stock.count');
     Route::get('/products/availability', [AvailabilityController::class, 'index'])->middleware('can:products.availability')->name('products.availability');
     Route::post('/products/availability', [AvailabilityController::class, 'update'])->middleware('can:products.availability')->name('products.availability.update');
     Route::middleware('can:products.create')->group(function () {
@@ -121,25 +151,25 @@ Route::middleware('auth')->group(function () {
     // Orders
     Route::get('/orders/delivery-charge', [OrderController::class, 'deliveryCharge'])->middleware('can:orders.create')->name('orders.delivery-charge');
     Route::get('/orders', [OrderController::class, 'index'])->middleware('can:orders.view')->name('orders.index');
-    Route::get('/orders/export/count', [\App\Http\Controllers\OrderExportController::class, 'count'])->middleware('can:orders.export')->name('orders.export.count');
-    Route::get('/orders/export/excel', [\App\Http\Controllers\OrderExportController::class, 'excel'])->middleware('can:orders.export')->name('orders.export.excel');
-    Route::get('/orders/export/print', [\App\Http\Controllers\OrderExportController::class, 'print'])->middleware('can:orders.export')->name('orders.export.print');
-    Route::post('/orders/{order}/website-status', \App\Http\Controllers\WebsiteStatusController::class)->whereNumber('order')->middleware('can:orders.edit')->name('orders.website-status');
+    Route::get('/orders/export/count', [OrderExportController::class, 'count'])->middleware('can:orders.export')->name('orders.export.count');
+    Route::get('/orders/export/excel', [OrderExportController::class, 'excel'])->middleware('can:orders.export')->name('orders.export.excel');
+    Route::get('/orders/export/print', [OrderExportController::class, 'print'])->middleware('can:orders.export')->name('orders.export.print');
+    Route::post('/orders/{order}/website-status', WebsiteStatusController::class)->whereNumber('order')->middleware('can:orders.edit')->name('orders.website-status');
     Route::post('/orders/sync-website', [OrderController::class, 'syncWebsite'])->middleware('can:orders.reassign')->name('orders.sync-website');
     // Order management desk (moderators). New orders are only ever given by Take next.
     Route::get('/desk', [DeskController::class, 'index'])->middleware('can:orders.edit')->name('desk.index');
-    Route::post('/desk/hold-limit', [\App\Http\Controllers\HoldLimitController::class, 'ask'])->middleware(['can:orders.edit', 'throttle:10,1'])->name('hold-limits.ask');
-    Route::get('/upsell', \App\Http\Controllers\UpsellReportController::class)->middleware('can:orders.edit')->name('upsell.index');
-    Route::get('/hold-limits', [\App\Http\Controllers\HoldLimitController::class, 'index'])->middleware('can:orders.approve')->name('hold-limits.index');
-    Route::post('/hold-limits/{id}', [\App\Http\Controllers\HoldLimitController::class, 'decide'])->whereNumber('id')->middleware('can:orders.approve')->name('hold-limits.decide');
+    Route::post('/desk/hold-limit', [HoldLimitController::class, 'ask'])->middleware(['can:orders.edit', 'throttle:10,1'])->name('hold-limits.ask');
+    Route::get('/upsell', UpsellReportController::class)->middleware('can:orders.edit')->name('upsell.index');
+    Route::get('/hold-limits', [HoldLimitController::class, 'index'])->middleware('can:orders.approve')->name('hold-limits.index');
+    Route::post('/hold-limits/{id}', [HoldLimitController::class, 'decide'])->whereNumber('id')->middleware('can:orders.approve')->name('hold-limits.decide');
     // Report as fake (owner 2026-12-04): a moderator reports, a manager or owner decides (FakeReportController).
-    Route::post('/desk/orders/{order}/fake', [\App\Http\Controllers\FakeReportController::class, 'ask'])->middleware(['can:orders.edit', 'throttle:10,1'])->name('fake-reports.ask');
-    Route::get('/fake-reports', [\App\Http\Controllers\FakeReportController::class, 'index'])->middleware('can:orders.approve')->name('fake-reports.index');
-    Route::post('/fake-reports/{id}', [\App\Http\Controllers\FakeReportController::class, 'decide'])->whereNumber('id')->middleware('can:orders.approve')->name('fake-reports.decide');
-    Route::post('/orders/{order}/after-sale', [\App\Http\Controllers\AfterSaleController::class, 'ask'])->whereNumber('order')->middleware(['can:orders.edit', 'throttle:10,1'])->name('after-sales.ask');
-    Route::get('/exchange-refund', [\App\Http\Controllers\AfterSaleController::class, 'index'])->middleware('can:orders.approve')->name('after-sales.index');
-    Route::post('/exchange-refund/{id}', [\App\Http\Controllers\AfterSaleController::class, 'decide'])->whereNumber('id')->middleware('can:orders.approve')->name('after-sales.decide');
-    Route::post('/exchange-refund/{id}/received', [\App\Http\Controllers\AfterSaleController::class, 'receive'])->whereNumber('id')->middleware('can:orders.approve')->name('after-sales.receive');
+    Route::post('/desk/orders/{order}/fake', [FakeReportController::class, 'ask'])->middleware(['can:orders.edit', 'throttle:10,1'])->name('fake-reports.ask');
+    Route::get('/fake-reports', [FakeReportController::class, 'index'])->middleware('can:orders.approve')->name('fake-reports.index');
+    Route::post('/fake-reports/{id}', [FakeReportController::class, 'decide'])->whereNumber('id')->middleware('can:orders.approve')->name('fake-reports.decide');
+    Route::post('/orders/{order}/after-sale', [AfterSaleController::class, 'ask'])->whereNumber('order')->middleware(['can:orders.edit', 'throttle:10,1'])->name('after-sales.ask');
+    Route::get('/exchange-refund', [AfterSaleController::class, 'index'])->middleware('can:orders.approve')->name('after-sales.index');
+    Route::post('/exchange-refund/{id}', [AfterSaleController::class, 'decide'])->whereNumber('id')->middleware('can:orders.approve')->name('after-sales.decide');
+    Route::post('/exchange-refund/{id}/received', [AfterSaleController::class, 'receive'])->whereNumber('id')->middleware('can:orders.approve')->name('after-sales.receive');
     Route::post('/desk/next', [DeskController::class, 'takeNext'])->middleware('can:orders.take')->name('desk.next');
     Route::get('/desk/notice/{order}', [DeskController::class, 'fromNotice'])->whereNumber('order')->name('desk.notice');
     Route::get('/desk/pulse', [DeskController::class, 'pulse'])->middleware('can:orders.take')->name('desk.pulse');
@@ -148,24 +178,24 @@ Route::middleware('auth')->group(function () {
 
     Route::get('/desk/control', [TeamController::class, 'control'])->middleware('can:orders.reassign')->name('desk.control');
     Route::get('/desk/control/list', [TeamController::class, 'controlList'])->middleware('can:orders.reassign')->name('desk.control.list');
-    Route::get('/orders/activity', [\App\Http\Controllers\OrderActivityController::class, 'index'])->middleware('can:orders.reassign')->name('orders.activity');
-    Route::get('/chat-report', [\App\Http\Controllers\ChatReportController::class, 'index'])->middleware('can:orders.reassign')->name('chat-report.index');
-    Route::get('/riders-report', [\App\Http\Controllers\RiderCallController::class, 'report'])->middleware('can:orders.reassign')->name('riders-report.index');
-    Route::get('/rider-calls/find', [\App\Http\Controllers\RiderCallController::class, 'find'])->middleware('can:rider-calls')->name('rider-calls.find');
-    Route::post('/rider-calls', [\App\Http\Controllers\RiderCallController::class, 'store'])->middleware('can:rider-calls')->name('rider-calls.store');
-    Route::get('/customer-calls/find', [\App\Http\Controllers\CustomerCallController::class, 'find'])->name('customer-calls.find');
-    Route::get('/customer-calls/live', [\App\Http\Controllers\CustomerCallController::class, 'live'])->name('customer-calls.live');
-    Route::post('/customer-calls/incoming', [\App\Http\Controllers\CustomerCallController::class, 'incoming'])->name('customer-calls.incoming');
-    Route::get('/calls-report', [\App\Http\Controllers\CustomerCallController::class, 'report'])->middleware('can:orders.reassign')->name('calls-report.index');
-    Route::post('/customer-calls',[\App\Http\Controllers\CustomerCallController::class, 'start'])->middleware('can:orders.edit')->name('customer-calls.start');
-    Route::patch('/customer-calls/{call}', [\App\Http\Controllers\CustomerCallController::class, 'finish'])->whereNumber('call')->middleware('can:orders.edit')->name('customer-calls.finish');
-    Route::get('/returns-report', [\App\Http\Controllers\ReturnReportController::class, 'index'])->middleware('can:orders.reassign')->name('returns-report.index');
-    Route::post('/returns/{order}/reason', [\App\Http\Controllers\ReturnReportController::class, 'reason'])->middleware('can:orders.edit')->name('returns.reason');
-    Route::get('/packers-report', [\App\Http\Controllers\PackerReportController::class, 'index'])->middleware('can:packaging.manage')->name('packers-report.index');
-    Route::get('/scorecard', [\App\Http\Controllers\ScorecardController::class, 'index'])->middleware('can:orders.reassign')->name('scorecard.index');
-    Route::post('/scorecard/close', [\App\Http\Controllers\ScorecardController::class, 'close'])->middleware('can:staff.edit')->name('scorecard.close');
-    Route::post('/scorecard/{user}/bonus', [\App\Http\Controllers\ScorecardController::class, 'bonus'])->whereNumber('user')->middleware('can:staff.edit')->name('scorecard.bonus');
-    Route::get('/work-time', [\App\Http\Controllers\WorkTimeController::class, 'index'])->middleware('can:orders.reassign')->name('work-time.index');
+    Route::get('/orders/activity', [OrderActivityController::class, 'index'])->middleware('can:orders.reassign')->name('orders.activity');
+    Route::get('/chat-report', [ChatReportController::class, 'index'])->middleware('can:orders.reassign')->name('chat-report.index');
+    Route::get('/riders-report', [RiderCallController::class, 'report'])->middleware('can:orders.reassign')->name('riders-report.index');
+    Route::get('/rider-calls/find', [RiderCallController::class, 'find'])->middleware('can:rider-calls')->name('rider-calls.find');
+    Route::post('/rider-calls', [RiderCallController::class, 'store'])->middleware('can:rider-calls')->name('rider-calls.store');
+    Route::get('/customer-calls/find', [CustomerCallController::class, 'find'])->name('customer-calls.find');
+    Route::get('/customer-calls/live', [CustomerCallController::class, 'live'])->name('customer-calls.live');
+    Route::post('/customer-calls/incoming', [CustomerCallController::class, 'incoming'])->name('customer-calls.incoming');
+    Route::get('/calls-report', [CustomerCallController::class, 'report'])->middleware('can:orders.reassign')->name('calls-report.index');
+    Route::post('/customer-calls', [CustomerCallController::class, 'start'])->middleware('can:orders.edit')->name('customer-calls.start');
+    Route::patch('/customer-calls/{call}', [CustomerCallController::class, 'finish'])->whereNumber('call')->middleware('can:orders.edit')->name('customer-calls.finish');
+    Route::get('/returns-report', [ReturnReportController::class, 'index'])->middleware('can:orders.reassign')->name('returns-report.index');
+    Route::post('/returns/{order}/reason', [ReturnReportController::class, 'reason'])->middleware('can:orders.edit')->name('returns.reason');
+    Route::get('/packers-report', [PackerReportController::class, 'index'])->middleware('can:packaging.manage')->name('packers-report.index');
+    Route::get('/scorecard', [ScorecardController::class, 'index'])->middleware('can:orders.reassign')->name('scorecard.index');
+    Route::post('/scorecard/close', [ScorecardController::class, 'close'])->middleware('can:staff.edit')->name('scorecard.close');
+    Route::post('/scorecard/{user}/bonus', [ScorecardController::class, 'bonus'])->whereNumber('user')->middleware('can:staff.edit')->name('scorecard.bonus');
+    Route::get('/work-time', [WorkTimeController::class, 'index'])->middleware('can:orders.reassign')->name('work-time.index');
     Route::get('/attendance', [TeamController::class, 'attendance'])->middleware('can:attendance.view')->name('attendance.index');
     Route::middleware('can:attendance.edit')->group(function () {
         Route::post('/attendance/breaks/{break}', [TeamController::class, 'correctBreak'])->whereNumber('break')->name('attendance.breaks.correct');
@@ -179,10 +209,10 @@ Route::middleware('auth')->group(function () {
     Route::post('/breaks', [BreakController::class, 'start'])->name('breaks.start');
     Route::post('/breaks/end', [BreakController::class, 'end'])->name('breaks.end');
     // Chat mode: everyone with a chat channel (checked in ChatService).
-    Route::get('/chat', [\App\Http\Controllers\ChatController::class, 'state'])->name('chat.state');
-    Route::post('/chat/start', [\App\Http\Controllers\ChatController::class, 'start'])->name('chat.start');
-    Route::post('/chat/stop', [\App\Http\Controllers\ChatController::class, 'stop'])->name('chat.stop');
-    Route::post('/chat/events', [\App\Http\Controllers\ChatController::class, 'record'])->name('chat.record');
+    Route::get('/chat', [ChatController::class, 'state'])->name('chat.state');
+    Route::post('/chat/start', [ChatController::class, 'start'])->name('chat.start');
+    Route::post('/chat/stop', [ChatController::class, 'stop'])->name('chat.stop');
+    Route::post('/chat/events', [ChatController::class, 'record'])->name('chat.record');
 
     Route::get('/orders/create', [OrderController::class, 'create'])->middleware('can:orders.create')->name('orders.create');
     Route::post('/orders', [OrderController::class, 'store'])->middleware('can:orders.create')->name('orders.store');
@@ -210,10 +240,10 @@ Route::middleware('auth')->group(function () {
     Route::post('/orders/{order}/unblock', [OrderController::class, 'unblock'])->middleware('can:orders.approve')->name('orders.unblock');
     Route::post('/orders/{order}/stock-waiver', [OrderController::class, 'askStockWaiver'])->middleware('can:orders.edit')->name('orders.stock-waiver');
     Route::post('/orders/{order}/stock-waiver/decide', [OrderController::class, 'decideStockWaiver'])->middleware('can:orders.approve')->name('orders.stock-waiver.decide');
-    Route::get('/order-search', [\App\Http\Controllers\OrderSearchController::class, 'index'])->name('orders.search'); // every staff member
+    Route::get('/order-search', [OrderSearchController::class, 'index'])->name('orders.search'); // every staff member
 
     // Call lists: managers make and give them; callers work the ones given to them.
-    Route::controller(\App\Http\Controllers\CallListController::class)->group(function () {
+    Route::controller(CallListController::class)->group(function () {
         Route::middleware('can:calls.manage')->group(function () {
             Route::get('/call-lists', 'index')->name('calls.lists');
             Route::get('/call-lists/create', 'create')->name('calls.lists.create');
@@ -234,18 +264,18 @@ Route::middleware('auth')->group(function () {
             Route::post('/my-calls/{list}/{item}/touch', 'touch')->whereNumber(['list', 'item'])->name('calls.touch');
         });
     });
-    Route::get('/call-proof/{call}', [\App\Http\Controllers\CallListController::class, 'proof'])->whereNumber('call')->name('calls.proof');
-    Route::get('/rider-call-proof/{call}', fn (\Illuminate\Http\Request $request, int $call) => app(\App\Services\Calls\CallProof::class)->response('rider_calls', $call, $request->user()))
+    Route::get('/call-proof/{call}', [CallListController::class, 'proof'])->whereNumber('call')->name('calls.proof');
+    Route::get('/rider-call-proof/{call}', fn (Request $request, int $call) => app(CallProof::class)->response('rider_calls', $call, $request->user()))
         ->whereNumber('call')->name('rider-calls.proof');
-    Route::get('/journey', [\App\Http\Controllers\CustomerJourneyController::class, 'index'])->middleware('can:customers.view')->name('journey.index');
-    Route::get('/journey/{customer}', [\App\Http\Controllers\CustomerJourneyController::class, 'show'])->middleware('can:customers.view')->withTrashed()->name('journey.show');
-    Route::get('/payments', [\App\Http\Controllers\PaymentController::class, 'index'])->name('payments.index');
-    Route::post('/payments/decide', [\App\Http\Controllers\PaymentController::class, 'decide'])->name('payments.decide');
-    Route::get('/payments/cod', [\App\Http\Controllers\CodPayoutController::class, 'index'])->name('cod.index');
-    Route::post('/payments/cod', [\App\Http\Controllers\CodPayoutController::class, 'upload'])->name('cod.upload');
-    Route::get('/payments/refunds', [\App\Http\Controllers\RefundController::class, 'index'])->name('refunds.index');
-    Route::post('/payments/refunds/{order}/refund', [\App\Http\Controllers\RefundController::class, 'refund'])->name('refunds.refund');
-    Route::post('/payments/refunds/{order}/credit', [\App\Http\Controllers\RefundController::class, 'credit'])->name('refunds.credit');
+    Route::get('/journey', [CustomerJourneyController::class, 'index'])->middleware('can:customers.view')->name('journey.index');
+    Route::get('/journey/{customer}', [CustomerJourneyController::class, 'show'])->middleware('can:customers.view')->withTrashed()->name('journey.show');
+    Route::get('/payments', [PaymentController::class, 'index'])->name('payments.index');
+    Route::post('/payments/decide', [PaymentController::class, 'decide'])->name('payments.decide');
+    Route::get('/payments/cod', [CodPayoutController::class, 'index'])->name('cod.index');
+    Route::post('/payments/cod', [CodPayoutController::class, 'upload'])->name('cod.upload');
+    Route::get('/payments/refunds', [RefundController::class, 'index'])->name('refunds.index');
+    Route::post('/payments/refunds/{order}/refund', [RefundController::class, 'refund'])->name('refunds.refund');
+    Route::post('/payments/refunds/{order}/credit', [RefundController::class, 'credit'])->name('refunds.credit');
 
     // Courier desk
     Route::get('/shipping', [ShippingController::class, 'index'])->middleware('can:shipping.view')->name('shipping.index');
@@ -270,7 +300,7 @@ Route::middleware('auth')->group(function () {
         Route::view('/packaging/printer-test', 'packaging.printer-test')->name('packaging.printer-test');
         Route::post('/packaging/report', [PackagingController::class, 'report'])->name('packaging.report');
         Route::get('/packaging/issues', [PackagingController::class, 'issues'])->name('packaging.issues');
-        Route::get('/returns', [\App\Http\Controllers\ReturnController::class, 'index'])->name('returns.index');
+        Route::get('/returns', [ReturnController::class, 'index'])->name('returns.index');
         // Reprint labels: the packers, and the packaging managers to look back and reprint (checked inside).
         Route::get('/packaging/print-station', [PackagingController::class, 'printStation'])->name('packaging.print-station');
         Route::post('/packaging/print-station/batch', [PackagingController::class, 'stationBatch'])->name('packaging.station-batch');
@@ -279,17 +309,17 @@ Route::middleware('auth')->group(function () {
         Route::get('/handover', [HandoverController::class, 'index'])->name('handover.index');
         Route::get('/handover/{session}', [HandoverController::class, 'show'])->whereNumber('session')->name('handover.show');
         Route::get('/handover/{session}/manifest', [HandoverController::class, 'manifest'])->whereNumber('session')->name('handover.manifest');
-        Route::get('/handover/{session}/excel', [\App\Http\Controllers\OrderExportController::class, 'handoverExcel'])->whereNumber('session')->name('handover.excel');
-        Route::get('/handover/{session}/print', [\App\Http\Controllers\OrderExportController::class, 'handoverPrint'])->whereNumber('session')->name('handover.print');
+        Route::get('/handover/{session}/excel', [OrderExportController::class, 'handoverExcel'])->whereNumber('session')->name('handover.excel');
+        Route::get('/handover/{session}/print', [OrderExportController::class, 'handoverPrint'])->whereNumber('session')->name('handover.print');
     });
     Route::post('/packaging/shift', [PackagingController::class, 'shift'])->middleware('can:packaging.manage')->name('packaging.shift');
     Route::post('/packaging/pause', [PackagingController::class, 'pause'])->name('packaging.pause'); // managers (checked inside)
     Route::post('/packaging/orders/{order}/resume-held', [PackagingController::class, 'resumeHeld'])->middleware('can:orders.approve')->name('packaging.resume-held');
     Route::middleware('can:packaging.create')->group(function () {
         Route::post('/packaging/scan', [PackagingController::class, 'scan'])->name('packaging.scan.post');
-        Route::post('/returns/find', [\App\Http\Controllers\ReturnController::class, 'find'])->name('returns.find');
-        Route::post('/returns/receive-many', [\App\Http\Controllers\ReturnController::class, 'receiveMany'])->name('returns.receive-many');
-        Route::post('/returns/{order}', [\App\Http\Controllers\ReturnController::class, 'receive'])->name('returns.receive');
+        Route::post('/returns/find', [ReturnController::class, 'find'])->name('returns.find');
+        Route::post('/returns/receive-many', [ReturnController::class, 'receiveMany'])->name('returns.receive-many');
+        Route::post('/returns/{order}', [ReturnController::class, 'receive'])->name('returns.receive');
         Route::post('/packaging/orders/{order}/pack', [PackagingController::class, 'pack'])->name('packaging.pack');
         Route::post('/packaging/orders/{order}/hold', [PackagingController::class, 'hold'])->name('packaging.hold');
         Route::post('/packaging/orders/{order}/brought', [PackagingController::class, 'brought'])->name('packaging.brought');
@@ -320,7 +350,7 @@ Route::middleware('auth')->group(function () {
     Route::post('/issues/{issue}/resolve', [HotlineController::class, 'resolve'])->whereNumber('issue')->middleware('can:orders.view')->name('issues.resolve');
 
     // Customers
-    Route::middleware('can:customers.import')->controller(\App\Http\Controllers\CustomerImportController::class)->group(function () {
+    Route::middleware('can:customers.import')->controller(CustomerImportController::class)->group(function () {
         Route::get('/customers/history', 'index')->name('customers.history');
         Route::post('/customers/history', 'store')->name('customers.history.store');
         Route::get('/customers/history/sample', 'sample')->name('customers.history.sample');
@@ -372,9 +402,9 @@ Route::middleware('auth')->group(function () {
     Route::get('/settings/tracking', [TrackingSettingsController::class, 'index'])->middleware('can:settings.view')->name('settings.tracking');
     Route::put('/settings/tracking/{event}', [TrackingSettingsController::class, 'update'])->whereNumber('event')->middleware('can:settings.edit')->name('settings.tracking.update');
 
-    Route::get('/settings/chat-channels', [\App\Http\Controllers\ChatController::class, 'index'])->middleware('can:settings.view')->name('settings.chat-channels');
-    Route::post('/settings/chat-channels/{channel}/people', [\App\Http\Controllers\ChatController::class, 'people'])->whereNumber('channel')->middleware('can:staff.edit')->name('settings.chat-channels.people');
-    Route::post('/settings/chat-channels/{channel?}', [\App\Http\Controllers\ChatController::class, 'save'])->whereNumber('channel')->middleware('can:settings.edit')->name('settings.chat-channels.save');
+    Route::get('/settings/chat-channels', [ChatController::class, 'index'])->middleware('can:settings.view')->name('settings.chat-channels');
+    Route::post('/settings/chat-channels/{channel}/people', [ChatController::class, 'people'])->whereNumber('channel')->middleware('can:staff.edit')->name('settings.chat-channels.people');
+    Route::post('/settings/chat-channels/{channel?}', [ChatController::class, 'save'])->whereNumber('channel')->middleware('can:settings.edit')->name('settings.chat-channels.save');
     Route::get('/settings/charges', [OrderSettingsController::class, 'charges'])->middleware('can:settings.view')->name('settings.charges');
     Route::get('/settings/reasons', [OrderSettingsController::class, 'reasons'])->middleware('can:settings.view')->name('settings.reasons');
     Route::middleware('can:settings.edit')->group(function () {
@@ -402,7 +432,7 @@ Route::middleware('auth')->group(function () {
     // Component library: local development only.
     if (app()->environment('local', 'testing')) {
         Route::view('/dev/components', 'dev.components')->name('dev.components');
-        Route::get('/dev/search-demo', fn (\Illuminate\Http\Request $r) => \App\Models\User::query()
+        Route::get('/dev/search-demo', fn (Request $r) => User::query()
             ->where('name', 'like', $r->query('q', '').'%')->orderBy('name')->limit(20)
             ->get(['id', 'name', 'email'])->map(fn ($u) => ['value' => $u->id, 'label' => $u->name, 'sub' => $u->email]))
             ->name('dev.search-demo');
@@ -411,8 +441,8 @@ Route::middleware('auth')->group(function () {
     // Marketing: ad spend, ROAS and dollar lots.
     Route::get('/marketing', [MarketingController::class, 'index'])->middleware('can:marketing.view')->name('marketing.index');
     Route::get('/usd-lots', [UsdLotController::class, 'index'])->middleware('can:marketing.view')->name('usd-lots.index');
-    Route::get('/campaigns', [\App\Http\Controllers\CampaignController::class, 'index'])->middleware('can:marketing.view')->name('campaigns.index');
-    Route::post('/campaigns/import', [\App\Http\Controllers\CampaignController::class, 'import'])->middleware('can:marketing.create')->name('campaigns.import');
+    Route::get('/campaigns', [CampaignController::class, 'index'])->middleware('can:marketing.view')->name('campaigns.index');
+    Route::post('/campaigns/import', [CampaignController::class, 'import'])->middleware('can:marketing.create')->name('campaigns.import');
     Route::get('/usd-lots/vendors/{vendor}', [UsdLotController::class, 'vendor'])->whereNumber('vendor')->middleware('can:marketing.view')->name('usd-lots.vendor');
     Route::middleware('can:marketing.create')->group(function () {
         Route::post('/marketing/accounts', [MarketingController::class, 'storeAccount'])->name('marketing.accounts.store');
@@ -462,22 +492,22 @@ Route::middleware('auth')->group(function () {
     Route::middleware('can:access.manage')->group(function () {
         Route::get('/health', HealthController::class)->name('health');
         Route::get('/settings/integrations', [IntegrationController::class, 'index'])->name('settings.integrations');
-        Route::post('/settings/website-api', [\App\Http\Controllers\WebsiteApiController::class, 'store'])->name('settings.website-api.store');
-        Route::put('/settings/website-api/{account}', [\App\Http\Controllers\WebsiteApiController::class, 'update'])->whereNumber('account')->name('settings.website-api.update');
-        Route::post('/settings/website-api/{account}/check', [\App\Http\Controllers\WebsiteApiController::class, 'check'])->whereNumber('account')->name('settings.website-api.check');
-        Route::post('/settings/website-api/pull', [\App\Http\Controllers\WebsiteApiController::class, 'pull'])->name('settings.website-api.pull');
-        Route::get('/settings/google-drive', [\App\Http\Controllers\GoogleDriveController::class, 'index'])->name('settings.google-drive');
-        Route::post('/settings/google-drive', [\App\Http\Controllers\GoogleDriveController::class, 'save'])->name('settings.google-drive.save');
-        Route::post('/settings/google-drive/connect', [\App\Http\Controllers\GoogleDriveController::class, 'connect'])->name('settings.google-drive.connect');
-        Route::get('/settings/google-drive/callback', [\App\Http\Controllers\GoogleDriveController::class, 'callback'])->name('settings.google-drive.callback');
-        Route::post('/settings/google-drive/test', [\App\Http\Controllers\GoogleDriveController::class, 'test'])->name('settings.google-drive.test');
-        Route::post('/settings/google-drive/move', [\App\Http\Controllers\GoogleDriveController::class, 'move'])->name('settings.google-drive.move');
-        Route::post('/settings/google-drive/disconnect', [\App\Http\Controllers\GoogleDriveController::class, 'disconnect'])->name('settings.google-drive.disconnect');
-        Route::get('/settings/couriers', [\App\Http\Controllers\CourierAccountController::class, 'index'])->name('settings.couriers');
-        Route::post('/settings/couriers', [\App\Http\Controllers\CourierAccountController::class, 'store'])->name('settings.couriers.store');
-        Route::put('/settings/couriers/{account}', [\App\Http\Controllers\CourierAccountController::class, 'update'])->whereNumber('account')->name('settings.couriers.update');
-        Route::post('/settings/couriers/{account}/check', [\App\Http\Controllers\CourierAccountController::class, 'check'])->whereNumber('account')->name('settings.couriers.check');
-        Route::post('/settings/couriers/{account}/test-webhook', [\App\Http\Controllers\CourierAccountController::class, 'testWebhook'])->whereNumber('account')->name('settings.couriers.test-webhook');
+        Route::post('/settings/website-api', [WebsiteApiController::class, 'store'])->name('settings.website-api.store');
+        Route::put('/settings/website-api/{account}', [WebsiteApiController::class, 'update'])->whereNumber('account')->name('settings.website-api.update');
+        Route::post('/settings/website-api/{account}/check', [WebsiteApiController::class, 'check'])->whereNumber('account')->name('settings.website-api.check');
+        Route::post('/settings/website-api/pull', [WebsiteApiController::class, 'pull'])->name('settings.website-api.pull');
+        Route::get('/settings/google-drive', [GoogleDriveController::class, 'index'])->name('settings.google-drive');
+        Route::post('/settings/google-drive', [GoogleDriveController::class, 'save'])->name('settings.google-drive.save');
+        Route::post('/settings/google-drive/connect', [GoogleDriveController::class, 'connect'])->name('settings.google-drive.connect');
+        Route::get('/settings/google-drive/callback', [GoogleDriveController::class, 'callback'])->name('settings.google-drive.callback');
+        Route::post('/settings/google-drive/test', [GoogleDriveController::class, 'test'])->name('settings.google-drive.test');
+        Route::post('/settings/google-drive/move', [GoogleDriveController::class, 'move'])->name('settings.google-drive.move');
+        Route::post('/settings/google-drive/disconnect', [GoogleDriveController::class, 'disconnect'])->name('settings.google-drive.disconnect');
+        Route::get('/settings/couriers', [CourierAccountController::class, 'index'])->name('settings.couriers');
+        Route::post('/settings/couriers', [CourierAccountController::class, 'store'])->name('settings.couriers.store');
+        Route::put('/settings/couriers/{account}', [CourierAccountController::class, 'update'])->whereNumber('account')->name('settings.couriers.update');
+        Route::post('/settings/couriers/{account}/check', [CourierAccountController::class, 'check'])->whereNumber('account')->name('settings.couriers.check');
+        Route::post('/settings/couriers/{account}/test-webhook', [CourierAccountController::class, 'testWebhook'])->whereNumber('account')->name('settings.couriers.test-webhook');
         Route::post('/settings/integrations/inbox/{inbox}/retry', [IntegrationController::class, 'retry'])->whereNumber('inbox')->name('settings.integrations.retry');
 
         Route::resource('roles', RoleController::class)->except(['index', 'show']);

@@ -6,11 +6,21 @@ use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Models\Product;
 use App\Models\ProductVariant;
+use App\Models\Role;
 use App\Models\User;
+use App\Services\Courier\Data\BookingRequest;
+use App\Services\Courier\FakeCourierDriver;
 use App\Services\Orders\DeskService;
+use App\Services\Orders\OrderEditor;
+use App\Services\Orders\OrderPresence;
 use App\Services\Orders\OrderService;
 use App\Services\Orders\OrderStateMachine;
+use App\Services\Packaging\ScanService;
+use App\Services\PermissionService;
+use App\Services\Points\PointHooks;
+use App\Services\SettingsService;
 use App\Services\Work\BreakService;
+use App\Services\Work\DeskRules;
 use Database\Seeders\CatalogSeeder;
 use Database\Seeders\CustomerSeeder;
 use Database\Seeders\OrderConfigSeeder;
@@ -18,6 +28,7 @@ use Database\Seeders\PointsSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
@@ -45,14 +56,14 @@ class DeskTest extends TestCase
         Artisan::call('notifications:sync');
         OrderStatus::forget();
         // A batch of one: each Take next gives exactly the oldest order. The countdown is off by default; most tests here cover it switched on.
-        app(\App\Services\SettingsService::class)->set(['desk.active_limit' => 1, 'desk.timer_enabled' => true, 'desk.assign_on_arrival' => false]);
+        app(SettingsService::class)->set(['desk.active_limit' => 1, 'desk.timer_enabled' => true, 'desk.assign_on_arrival' => false]);
 
         $role = $this->role(['orders.view' => 'own', 'orders.create', 'orders.edit', 'orders.take'], [], 'Moderator');
         $this->mahim = User::factory()->create(['name' => 'Mahim']);
         $this->rima = User::factory()->create(['name' => 'Rima']);
         $this->mahim->roles()->attach($role->id);
         $this->rima->roles()->attach($role->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
 
         Product::factory()->withVariant(600, ['sku' => 'DATE-500'])->create(['name' => 'Dates']);
         $this->variant = ProductVariant::firstWhere('sku', 'DATE-500');
@@ -83,8 +94,8 @@ class DeskTest extends TestCase
 
     public function test_a_held_order_goes_back_to_where_it_was_held_never_to_an_earlier_step(): void
     {
-        $machine = app(\App\Services\Orders\OrderStateMachine::class);
-        $hold = \Illuminate\Support\Facades\DB::table('status_reasons')->where('reason_type', 'hold')->value('id');
+        $machine = app(OrderStateMachine::class);
+        $hold = DB::table('status_reasons')->where('reason_type', 'hold')->value('id');
         $this->actingAs($this->mahim);
 
         // Held during the call: the call comes back.
@@ -111,7 +122,7 @@ class DeskTest extends TestCase
 
     public function test_clicking_a_new_order_notice_takes_the_next_order_or_says_who_has_it(): void
     {
-        app(\App\Services\SettingsService::class)->set(['desk.active_limit' => 1]); // the shop default: one at a time
+        app(SettingsService::class)->set(['desk.active_limit' => 1]); // the shop default: one at a time
         $older = $this->web();
         $newer = $this->web();
         // Mahim clicks the notice of the newer one: he gets the oldest (no jumping the queue).
@@ -127,7 +138,7 @@ class DeskTest extends TestCase
         $this->get("/desk/notice/{$newer->id}")->assertSessionHas('success', "{$newer->order_no} is already with Rima.");
 
         // Room for more (limit 3) but a 10-minute timer runs: the click goes back to that order, nothing is taken.
-        app(\App\Services\SettingsService::class)->set(['desk.active_limit' => 3]);
+        app(SettingsService::class)->set(['desk.active_limit' => 3]);
         $third = $this->web();
         $this->assertNotNull($older->fresh()->action_due_at); // still running from Take next
         $this->get("/desk/notice/{$third->id}")->assertRedirect("/desk?tab=verify&order={$older->id}")
@@ -155,7 +166,8 @@ class DeskTest extends TestCase
         $this->actingAs($this->mahim)->get('/desk?tab=verify')->assertOk()->assertSee('Anika Rahman')->assertDontSee('Babul Mia')->assertDontSee('Chandni Akter')
             ->assertDontSee('Everyone')->assertSee('With courier')->assertSee('Delivered');
         // What they finished shows in the ended stages, today's, and only their own.
-        $a2 = $this->web(); $b2 = $this->web();
+        $a2 = $this->web();
+        $b2 = $this->web();
         $a2->forceFill(['ship_name' => 'Done By Mahim', 'moderator_id' => $this->mahim->id, 'status_id' => OrderStatus::idFor('delivered')])->save();
         $b2->forceFill(['ship_name' => 'Done By Rima', 'moderator_id' => $this->rima->id, 'status_id' => OrderStatus::idFor('delivered')])->save();
         $this->get('/desk?tab=delivered')->assertOk()->assertSee('Done By Mahim')->assertDontSee('Done By Rima');
@@ -192,7 +204,7 @@ class DeskTest extends TestCase
 
     public function test_take_next_gives_a_batch_and_the_next_batch_only_when_all_are_done(): void
     {
-        app(\App\Services\SettingsService::class)->set(['desk.active_limit' => 2]);
+        app(SettingsService::class)->set(['desk.active_limit' => 2]);
         [$a, $b, $c] = [$this->web(), $this->web(), $this->web()];
 
         $this->actingAs($this->mahim)->get('/desk')->assertSee('Take next 2');
@@ -291,7 +303,7 @@ class DeskTest extends TestCase
 
     public function test_extra_time_once_per_order_with_a_daily_limit_and_a_small_cost(): void
     {
-        app(\App\Services\SettingsService::class)->set(['desk.extend_daily_limit' => 1]);
+        app(SettingsService::class)->set(['desk.extend_daily_limit' => 1]);
         [$a, $b] = [$this->web(), $this->web()];
         $this->actingAs($this->mahim)->post('/desk/next');
         $due = $a->fresh()->action_due_at;
@@ -341,8 +353,8 @@ class DeskTest extends TestCase
     {
         $o = $this->web();
         $this->desk()->assign($o->id, $this->mahim->id, 'claimed');
-        app(\App\Services\Orders\OrderStateMachine::class)->transition($o->fresh(), 'record_verified', $this->mahim);
-        app(\App\Services\Orders\OrderStateMachine::class)->transition($o->fresh(), 'no_answer', $this->mahim);
+        app(OrderStateMachine::class)->transition($o->fresh(), 'record_verified', $this->mahim);
+        app(OrderStateMachine::class)->transition($o->fresh(), 'no_answer', $this->mahim);
         DB::table('orders')->where('id', $o->id)->update(['next_call_at' => now()->subMinute()]);
 
         // Mahim is away (not seen), Rima is at work: Rima gets it to call; it stays Mahim's order.
@@ -354,9 +366,9 @@ class DeskTest extends TestCase
         $this->actingAs($this->rima)->get(route('desk.index', ['order' => $o->id]))->assertSee("Mahim's order");
 
         // Rima confirms: +3 for helping; the delivery points stay Mahim's.
-        app(\App\Services\Orders\OrderStateMachine::class)->transition($o->fresh(), 'confirmed', $this->rima);
+        app(OrderStateMachine::class)->transition($o->fresh(), 'confirmed', $this->rima);
         $this->assertEquals(3, DB::table('point_ledger')->where('user_id', $this->rima->id)->where('trigger_key', 'order_helped')->sum('points'));
-        app(\App\Services\Points\PointHooks::class)->transition($o->fresh(), ['key' => 'handed_over', 'final' => false], ['key' => 'delivered', 'final' => true], null);
+        app(PointHooks::class)->transition($o->fresh(), ['key' => 'handed_over', 'final' => false], ['key' => 'delivered', 'final' => true], null);
         $this->assertSame(1, DB::table('point_ledger')->where('user_id', $this->mahim->id)->where('trigger_key', 'order_delivered')->count());
         $this->assertSame(0, DB::table('point_ledger')->where('user_id', $this->rima->id)->where('trigger_key', 'order_delivered')->count());
     }
@@ -432,13 +444,13 @@ class DeskTest extends TestCase
 
     public function test_a_hold_needs_a_follow_up_date_and_a_moderator_may_keep_only_so_many(): void
     {
-        app(\App\Services\SettingsService::class)->set(['desk.hold_limit' => 2, 'desk.timer_enabled' => false]);
+        app(SettingsService::class)->set(['desk.hold_limit' => 2, 'desk.timer_enabled' => false]);
         $reason = DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', 'customer_wait')->value('id');
         $orders = collect(range(1, 3))->map(function () {
             $o = $this->web();
             $this->desk()->assign($o->id, $this->mahim->id, 'claimed');
             if ($this->key($o) === 'new') {
-                app(\App\Services\Orders\OrderStateMachine::class)->transition($o->fresh(), 'record_verified', $this->mahim);
+                app(OrderStateMachine::class)->transition($o->fresh(), 'record_verified', $this->mahim);
             }
 
             return $o->fresh();
@@ -463,7 +475,6 @@ class DeskTest extends TestCase
             ->assertSessionHasErrors(['hold_limit' => 'You already hold 2 orders on hold. Settle one of them first (call, confirm or cancel), or ask your manager for more.']);
         $this->assertSame('record_verified', $this->key($orders[2]));
 
-
         // A manager is not limited (the order page), but still gives a date.
         $boss = $this->manager();
         $this->actingAs($boss)->post("/orders/{$orders[2]->id}/transition", ['to' => 'hold', 'reason_id' => $reason, 'lock_version' => $orders[2]->fresh()->lock_version])
@@ -476,14 +487,14 @@ class DeskTest extends TestCase
         $role = $this->role(['orders.view' => 'all', 'orders.edit', 'orders.approve'], [], 'Shop manager');
         DB::table('roles')->where('id', $role->id)->update(['system_key' => 'manager']);
         $chief->roles()->attach($role->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
         $boss = $chief;
         // At the limit, Mahim asks the manager with a reason; a second ask waits; the manager gives 4, so a third hold goes through.
         $orders[2]->forceFill(['moderator_id' => null])->save();
         $fourth = $this->web();
         $this->desk()->assign($fourth->id, $this->mahim->id, 'claimed');
         if ($this->key($fourth) === 'new') {
-            app(\App\Services\Orders\OrderStateMachine::class)->transition($fourth->fresh(), 'record_verified', $this->mahim);
+            app(OrderStateMachine::class)->transition($fourth->fresh(), 'record_verified', $this->mahim);
         }
         $this->actingAs($this->mahim);
         $this->act($fourth->fresh(), 'hold', ['note' => 'Customer travelling', 'reason_id' => $reason, 'hold_expected_date' => today()->addDay()->toDateString()])->assertSessionHasErrors('hold_limit');
@@ -501,8 +512,8 @@ class DeskTest extends TestCase
         DB::table('hold_limit_requests')->insert(['user_id' => $boss->id, 'current_limit' => 2, 'reason' => 'mine', 'status' => 'pending', 'created_at' => now(), 'updated_at' => now()]);
         $this->post(route('hold-limits.decide', DB::table('hold_limit_requests')->where('user_id', $boss->id)->value('id')), ['approve' => 1, 'new_limit' => 9])->assertForbidden();
         $this->assertDatabaseHas('app_notifications', ['user_id' => $this->mahim->id]);
-        app()->forgetInstance(\App\Services\Work\DeskRules::class);
-        app()->forgetInstance(\App\Services\Orders\DeskService::class);
+        app()->forgetInstance(DeskRules::class);
+        app()->forgetInstance(DeskService::class);
         $this->actingAs($this->mahim);
         $this->act($fourth->fresh(), 'hold', ['note' => 'Customer travelling', 'reason_id' => $reason, 'hold_expected_date' => today()->addDay()->toDateString()])->assertSessionHasNoErrors();
         $this->assertSame('hold', $this->key($fourth));
@@ -510,7 +521,7 @@ class DeskTest extends TestCase
 
     public function test_on_arrival_an_order_goes_to_whoever_was_free_longest_with_chat_and_shift_rules(): void
     {
-        app(\App\Services\SettingsService::class)->set(['desk.assign_on_arrival' => true, 'desk.assign_to_chat' => false, 'desk.chat_fallback_minutes' => 5]);
+        app(SettingsService::class)->set(['desk.assign_on_arrival' => true, 'desk.assign_to_chat' => false, 'desk.chat_fallback_minutes' => 5]);
         DB::table('users')->whereIn('id', [$this->mahim->id, $this->rima->id])->update(['last_seen_at' => now()]);
         // Mahim had an order a while ago; Rima none today: Rima has been free longer.
         DB::table('order_assignments')->insert(['order_id' => $this->web()->id, 'user_id' => $this->mahim->id, 'role' => 'moderator', 'how' => 'claimed', 'started_at' => now()->subHour(), 'ended_at' => now()->subMinutes(50), 'ended_reason' => 'finished']);
@@ -544,7 +555,7 @@ class DeskTest extends TestCase
         $d = $this->web();
         $this->desk()->autoAssign();
         $this->assertNull($d->fresh()->moderator_id);
-        app(\App\Services\SettingsService::class)->set(['desk.respect_shifts' => false]);
+        app(SettingsService::class)->set(['desk.respect_shifts' => false]);
         $this->desk()->autoAssign();
         $this->assertNotNull($d->fresh()->moderator_id);
     }
@@ -582,14 +593,14 @@ class DeskTest extends TestCase
         app(OrderStateMachine::class)->transition($a, 'record_verified', null, 'rule');
         $this->actingAs($this->mahim)->post('/desk/next');
         // Confirm books the courier right away. Here the courier is down for the first try.
-        \Illuminate\Support\Facades\Cache::put('fake-courier:fail', 'temporary');
+        Cache::put('fake-courier:fail', 'temporary');
         $this->act($a, 'confirm')->assertSessionHas('success');
         $a->refresh();
         $this->assertSame('confirmed', $this->key($a));
         $this->assertSame('queued', $a->booking_state);
         $this->assertSame(1, $a->booking_attempts);
         $this->assertNull($a->booking_claim);
-        $this->assertTrue(\Illuminate\Support\Carbon::parse($a->book_after)->between(now()->addSeconds(50), now()->addSeconds(70))); // next try in 1 minute
+        $this->assertTrue(Carbon::parse($a->book_after)->between(now()->addSeconds(50), now()->addSeconds(70))); // next try in 1 minute
 
         // Not in the packaging queue before a consignment exists.
         try {
@@ -635,7 +646,7 @@ class DeskTest extends TestCase
         // 2. Its edit waits while the courier is being booked.
         $this->actingAs($this->mahim);
         try {
-            app(\App\Services\Orders\OrderEditor::class)->request($a->fresh(), ['items' => [['variant_id' => $this->variant->id, 'qty' => 2]]],
+            app(OrderEditor::class)->request($a->fresh(), ['items' => [['variant_id' => $this->variant->id, 'qty' => 2]]],
                 (int) DB::table('status_reasons')->where('reason_type', 'amendment')->value('id'), $this->mahim, $a->fresh()->lock_version);
             $this->fail('Edit during booking');
         } catch (ValidationException $e) {
@@ -651,7 +662,7 @@ class DeskTest extends TestCase
 
         // 4. Died half way and the courier already has it: never booked again, a person checks.
         $b = $confirmed();
-        app(\App\Services\Courier\FakeCourierDriver::class)->bookBulk([new \App\Services\Courier\Data\BookingRequest(invoice: $b->order_no, recipientName: 'x', recipientPhone: '01700000000', recipientAddress: 'x', codAmount: 1, note: null)]);
+        app(FakeCourierDriver::class)->bookBulk([new BookingRequest(invoice: $b->order_no, recipientName: 'x', recipientPhone: '01700000000', recipientAddress: 'x', codAmount: 1, note: null)]);
         DB::table('orders')->where('id', $b->id)->update(['booking_claim' => 'dead-request', 'booking_claimed_at' => now()->subMinutes(10)]);
         $desk->recoverStale();
         $this->assertSame('failed', $b->fresh()->booking_state);
@@ -660,19 +671,19 @@ class DeskTest extends TestCase
 
         // 5. The courier refused the parcel's data: Booking failed at once, no pointless retries.
         $c = $confirmed();
-        \Illuminate\Support\Facades\Cache::put('fake-courier:fail', 'rejected');
+        Cache::put('fake-courier:fail', 'rejected');
         $desk->runBookings([$c->id]);
         $this->assertSame('failed', $c->fresh()->booking_state);
         $this->assertSame(1, $c->fresh()->booking_attempts);
 
         // 6. Keys refused: the order waits (not blamed), one alert however many orders.
         $boss = User::factory()->create();
-        $boss->roles()->attach(\App\Models\Role::firstWhere('system_key', 'owner')?->id ?? $this->role([], [], 'Owner')->id);
+        $boss->roles()->attach(Role::firstWhere('system_key', 'owner')?->id ?? $this->role([], [], 'Owner')->id);
         DB::table('roles')->where('id', DB::table('user_roles')->where('user_id', $boss->id)->value('role_id'))->update(['system_key' => 'owner']);
         $d = $confirmed();
         $e = $confirmed();
         foreach ([$d, $e] as $o) {
-            \Illuminate\Support\Facades\Cache::put('fake-courier:fail', 'auth');
+            Cache::put('fake-courier:fail', 'auth');
             $desk->runBookings([$o->id]);
             $this->assertSame('queued', $o->fresh()->booking_state);
             $this->assertSame(0, $o->fresh()->booking_attempts);
@@ -682,7 +693,7 @@ class DeskTest extends TestCase
         // 7. Temporary failures: 1 minute, 5 minutes, then Booking failed.
         $f = $confirmed();
         foreach ([1 => 'queued', 2 => 'queued', 3 => 'failed'] as $try => $state) {
-            \Illuminate\Support\Facades\Cache::put('fake-courier:fail', 'temporary');
+            Cache::put('fake-courier:fail', 'temporary');
             DB::table('orders')->where('id', $f->id)->update(['book_after' => null]);
             $desk->runBookings([$f->id]);
             $this->assertSame($state, $f->fresh()->booking_state, "try $try");
@@ -724,7 +735,7 @@ class DeskTest extends TestCase
 
         // The old label never scans.
         $packer = User::factory()->create();
-        $scan = app(\App\Services\Packaging\ScanService::class)->open($label, $packer);
+        $scan = app(ScanService::class)->open($label, $packer);
         $this->assertStringContainsString('Do not pack', json_encode($scan));
 
         // No second parcel until the first is deleted at the courier.
@@ -739,12 +750,12 @@ class DeskTest extends TestCase
         // 2. A packer started it: the moderator cannot, a manager can, and the packer must unpack.
         $b = $booked();
         $bLabel = DB::table('shipment_labels')->where('order_id', $b->id)->whereNull('voided_at')->value('barcode');
-        app(\App\Services\Packaging\ScanService::class)->open($bLabel, $packer);
+        app(ScanService::class)->open($bLabel, $packer);
         $this->assertSame($packer->id, (int) $b->fresh()->packer_id);
         $this->post("/orders/{$b->id}/take-back", ['why' => 'Customer had not confirmed'])->assertSessionHasErrors('order');
         $manager = User::factory()->create();
         $manager->roles()->attach($this->role(['orders.view' => 'all', 'orders.edit', 'orders.approve', 'orders.reassign'], [], 'Manager')->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
         $this->actingAs($manager)->post("/orders/{$b->id}/take-back", ['why' => 'Wrong customer confirmed'])->assertSessionHas('success');
         $b->refresh();
         $this->assertSame('record_verified', $this->key($b));
@@ -778,7 +789,7 @@ class DeskTest extends TestCase
         $bkash = DB::table('payment_methods')->where('system_key', 'bkash')->value('id');
         $manager = User::factory()->create();
         $manager->roles()->attach($this->role(['orders.view' => 'all', 'orders.edit', 'payments.verify'], [], 'Accounts')->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
 
         // A big advance (over ৳500): Confirm parks the order in On hold until it is checked; the hand is free.
         $a = $this->web();
@@ -834,7 +845,7 @@ class DeskTest extends TestCase
     public function test_by_default_the_next_order_cannot_be_taken_before_the_current_one_is_finished(): void
     {
         $this->assertSame(1, config('settings')['desk.active_limit'][1]);
-        app(\App\Services\SettingsService::class)->set(['desk.active_limit' => 1]);
+        app(SettingsService::class)->set(['desk.active_limit' => 1]);
         [$a, $b] = [$this->web(), $this->web()];
 
         $this->actingAs($this->mahim)->post('/desk/next');
@@ -859,7 +870,7 @@ class DeskTest extends TestCase
     public function test_while_one_timer_runs_other_waiting_orders_cannot_be_worked_on(): void
     {
         [$a, $b] = [$this->web(), $this->web()];
-        app(\App\Services\SettingsService::class)->set(['desk.active_limit' => 2]);
+        app(SettingsService::class)->set(['desk.active_limit' => 2]);
         $this->actingAs($this->mahim)->post('/desk/next'); // a and b taken; the clock runs on a only (one at a time)
         $this->assertNotNull($a->fresh()->action_due_at);
         $this->assertNull($b->fresh()->action_due_at);
@@ -917,19 +928,19 @@ class DeskTest extends TestCase
         $this->getJson('/desk/pulse')->assertJsonPath('can_take', true);
         $this->travel(16)->minutes();
         $this->get('/desk'); // seen at work
-        \Illuminate\Support\Facades\Cache::forget('desk:auto-assign');
+        Cache::forget('desk:auto-assign');
         $this->getJson('/desk/pulse')->assertOk();
         $this->assertNotNull($b->fresh()->moderator_id);
     }
 
     public function test_busy_people_and_the_owner_are_not_told_about_new_orders_and_the_owner_cannot_take(): void
     {
-        app(\App\Services\SettingsService::class)->set(['desk.active_limit' => 1]);
+        app(SettingsService::class)->set(['desk.active_limit' => 1]);
         $a = $this->web();
         $this->desk()->takeNext($this->mahim); // Mahim's hands are full
         $owner = User::factory()->create(['name' => 'Boss']);
-        $owner->roles()->attach(\App\Models\Role::create(['name' => 'Owner', 'system_key' => 'owner'])->id);
-        app(\App\Services\PermissionService::class)->bump();
+        $owner->roles()->attach(Role::create(['name' => 'Owner', 'system_key' => 'owner'])->id);
+        app(PermissionService::class)->bump();
 
         $busy = $this->desk()->notFreeForNewOrders();
         $this->assertContains($this->mahim->id, $busy);
@@ -938,7 +949,7 @@ class DeskTest extends TestCase
         $this->assertTrue($owner->fresh()->isOwner());
         $this->assertContains($owner->id, $busy);
         $this->web();
-        $this->expectException(\Illuminate\Validation\ValidationException::class);
+        $this->expectException(ValidationException::class);
         $this->desk()->takeNext($owner->fresh());
     }
 
@@ -946,7 +957,7 @@ class DeskTest extends TestCase
     {
         $boss = User::factory()->create(['name' => 'Boss']);
         $boss->roles()->attach($this->role(['orders.view' => 'all', 'orders.edit', 'orders.reassign'], [], 'Manager')->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
 
         return $boss;
     }
@@ -970,6 +981,13 @@ class DeskTest extends TestCase
         $this->get('/orders/activity?from=2020-01-01&to=2020-01-02')->assertOk()
             ->assertSee($b->order_no)->assertDontSee($a->order_no)->assertSee('The dates above do not change this list.');
         $this->get('/orders/activity?column=waiting&page=2')->assertOk()->assertDontSee($b->order_no); // only 2 orders: page 2 is empty
+
+        // New, nobody took: the order that came in last is on top; the other columns stay oldest first.
+        [$c, $d] = [$this->web(), $this->web()];
+        DB::table('orders')->where('id', $c->id)->update(['queue_since' => now()->subMinutes(20)]);
+        DB::table('orders')->where('id', $d->id)->update(['queue_since' => now()->subMinutes(5)]);
+        DB::table('orders')->where('id', $b->id)->update(['queue_since' => now()->subMinutes(40)]);
+        $this->get('/orders/activity', ['X-Board' => '1'])->assertOk()->assertSeeInOrder([$d->order_no, $c->order_no, $b->order_no]);
 
         // Staff cannot open the board.
         $this->actingAs($this->mahim)->get('/orders/activity')->assertForbidden();
@@ -1003,7 +1021,7 @@ class DeskTest extends TestCase
         $a = $this->web();
         $this->desk()->takeNext($this->mahim); // Mahim's 10-minute timer runs
         $boss = $this->manager();
-        $presence = app(\App\Services\Orders\OrderPresence::class);
+        $presence = app(OrderPresence::class);
 
         // Both have it open: each sees the other.
         $presence->checkIn($a->fresh(), $this->mahim, 'view');
@@ -1029,7 +1047,7 @@ class DeskTest extends TestCase
 
         // A screen that stops checking in (tab closed) stops counting after a short while.
         $presence->checkIn($a->fresh(), $boss, 'edit');
-        $this->travel(\App\Services\Orders\OrderPresence::STALE + 1)->seconds();
+        $this->travel(OrderPresence::STALE + 1)->seconds();
         $this->assertNull($presence->editorOtherThan($a->id, $this->mahim->id));
 
         // A manager can take over from someone who is editing.
@@ -1067,7 +1085,7 @@ class DeskTest extends TestCase
 
     public function test_chat_orders_belong_to_their_creator_without_timer_or_limit(): void
     {
-        app(\App\Services\SettingsService::class)->set(['desk.active_limit' => 1]);
+        app(SettingsService::class)->set(['desk.active_limit' => 1]);
         $chat = app(OrderService::class)->create([
             'channel' => 'messenger', 'phone' => '01712000001', 'name' => 'Chat', 'address_line' => 'Road 2',
             'items' => [['variant_id' => $this->variant->id, 'qty' => 1]],
@@ -1092,7 +1110,7 @@ class DeskTest extends TestCase
         $this->post('/breaks', ['reason_id' => $lunch])->assertSessionHasErrors(['reason_id' => 'Finish '.$a->order_no.' first, then take the break.']);
         $this->assertNull($this->mahim->fresh()->current_break_id);
         if ($this->key($a) === 'new') {
-            app(\App\Services\Orders\OrderStateMachine::class)->transition($a->fresh(), 'record_verified', $this->mahim);
+            app(OrderStateMachine::class)->transition($a->fresh(), 'record_verified', $this->mahim);
         }
         $this->desk()->noResponse($a->fresh(), $this->mahim);
 
@@ -1165,7 +1183,7 @@ class DeskTest extends TestCase
         foreach (range(1, 4) as $i) {
             $this->web();
         }
-        app(\App\Services\SettingsService::class)->set(['desk.active_limit' => 3]);
+        app(SettingsService::class)->set(['desk.active_limit' => 3]);
         $this->actingAs($this->mahim);
         $this->post('/desk/next'); // a batch of 3
         $this->travel(4)->seconds();
@@ -1199,7 +1217,7 @@ class DeskTest extends TestCase
     {
         $owner = $this->owner(['name' => 'Boss']);
         // A manager cannot set their own bonus, target or shift.
-        $manager = \App\Models\User::factory()->create(['name' => 'Mgr']);
+        $manager = User::factory()->create(['name' => 'Mgr']);
         $manager->roles()->attach($this->role(['staff.view', 'staff.edit', 'settings.edit', 'orders.reassign'], [], 'Mgr')->id);
         $this->actingAs($manager)->post(route('kpi.targets'), ['user_id' => $manager->id, 'delivered_count' => 1])->assertForbidden();
         $this->post(route('users.schedule', $manager), ['days' => []])->assertForbidden();
@@ -1215,13 +1233,13 @@ class DeskTest extends TestCase
         $a = $this->web();
         DB::table('app_notifications')->insert(['user_id' => $this->mahim->id, 'type_id' => DB::table('notification_types')->where('system_key', 'new_order')->value('id'),
             'priority' => 'normal', 'title' => 'New order '.$a->order_no, 'subject_type' => 'order', 'subject_id' => $a->id, 'created_at' => now(), 'updated_at' => now()]);
-        app(\App\Services\Orders\DeskService::class)->assign($a->id, $this->mahim->id, 'auto');
+        app(DeskService::class)->assign($a->id, $this->mahim->id, 'auto');
         $this->assertSame(0, DB::table('app_notifications')->where('subject_id', $a->id)->where('title', 'New order '.$a->order_no)->count()); // gone: one order, one notice
     }
 
     public function test_a_website_order_given_out_on_arrival_tells_only_its_person_and_everyone_only_when_nobody_is_free(): void
     {
-        app(\App\Services\SettingsService::class)->set(['desk.assign_on_arrival' => true, 'desk.active_limit' => 1]);
+        app(SettingsService::class)->set(['desk.assign_on_arrival' => true, 'desk.active_limit' => 1]);
         DB::table('users')->whereIn('id', [$this->mahim->id, $this->rima->id])->update(['last_seen_at' => now()]);
         $newOrder = DB::table('notification_types')->where('system_key', 'new_order')->value('id');
 
@@ -1244,7 +1262,7 @@ class DeskTest extends TestCase
 
     public function test_with_two_orders_in_hand_only_the_first_opens_the_second_waits_its_turn(): void
     {
-        app(\App\Services\SettingsService::class)->set(['desk.active_limit' => 2, 'desk.timer_enabled' => false]); // countdown off: the queue keeps one at a time
+        app(SettingsService::class)->set(['desk.active_limit' => 2, 'desk.timer_enabled' => false]); // countdown off: the queue keeps one at a time
         $a = $this->web();
         $b = $this->web();
         $this->actingAs($this->mahim)->post('/desk/next');
@@ -1256,7 +1274,7 @@ class DeskTest extends TestCase
         $this->get('/orders/'.$b->id.'/edit')->assertStatus(409);
 
         // Busy on the first for longer than the idle limit: the locked second is not taken back from them.
-        app(\App\Services\SettingsService::class)->set(['desk.idle_return_minutes' => 20]);
+        app(SettingsService::class)->set(['desk.idle_return_minutes' => 20]);
         $this->travel(15)->minutes();
         app(OrderStateMachine::class)->transition($a->fresh(), 'record_verified', $this->mahim);
         $this->travel(10)->minutes();
@@ -1277,7 +1295,7 @@ class DeskTest extends TestCase
                 'role_id' => DB::table('user_roles')->where('user_id', $this->rima->id)->value('role_id'), 'channel_in_app' => true, 'channel_telegram' => true,
                 'channel_sms' => false, 'is_active' => true, 'created_at' => now(), 'updated_at' => now()]);
         }
-        app(\App\Services\SettingsService::class)->set(['desk.assign_on_arrival' => true, 'desk.active_limit' => 1]);
+        app(SettingsService::class)->set(['desk.assign_on_arrival' => true, 'desk.active_limit' => 1]);
         DB::table('users')->whereIn('id', [$this->mahim->id, $this->rima->id])->update(['last_seen_at' => now()]);
 
         $orders = [$this->web(), $this->web(), $this->web()]; // two people free, three orders: the third waits

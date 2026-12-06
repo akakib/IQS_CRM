@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\OrderStatus;
+use App\Services\Orders\OrderService;
+use App\Services\Orders\OrderStages;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Carbon;
@@ -101,7 +103,7 @@ class OrderActivityController extends Controller
     /** Stage columns, left to right (the same rules the export uses). */
     private function columns(): array
     {
-        return \App\Services\Orders\OrderStages::moving();
+        return OrderStages::moving();
     }
 
     private function countIn($base, array $col): int
@@ -116,8 +118,9 @@ class OrderActivityController extends Controller
             ->leftJoin('users as p', 'p.id', '=', 'o.packer_id')
             ->leftJoin('status_reasons as hr', 'hr.id', '=', 'o.hold_reason_id')
             ->leftJoin('shipments as cs', 'cs.id', '=', 'o.active_shipment_id')
-            // Oldest first: what has waited longest is what needs a look.
-            ->orderByRaw('COALESCE(o.queue_since, o.assigned_at, o.created_at)')->orderBy('o.id')
+            // Oldest first: what has waited longest is what needs a look. New, nobody took is the other way round
+            // (owner 2026-12-06): the order that just came in is on top. Only this board: orders are still given oldest first.
+            ->orderByRaw('COALESCE(o.queue_since, o.assigned_at, o.created_at)'.(empty($col['newest_first']) ? '' : ' DESC'))->orderBy('o.id', empty($col['newest_first']) ? 'asc' : 'desc')
             ->forPage($page, self::PER_COLUMN)
             ->get(['o.id', 'o.order_no', 'o.external_ref', 'o.ship_name', 'o.ship_phone', 'o.grand_total', 'o.channel', 'o.status_id', 'o.created_at', 'o.queue_since',
                 'o.assigned_at', 'o.action_due_at', 'o.next_call_at', 'o.no_response_count', 'o.booking_state', 'o.booking_error',
@@ -125,6 +128,6 @@ class OrderActivityController extends Controller
                 'o.moderator_id', 'm.name as moderator', 'm.photo_path as moderator_photo', 'm.current_break_id as moderator_on_break',
                 'p.name as packer', 'p.photo_path as packer_photo', 'hr.label_en as hold_reason', 'cs.courier', 'cs.courier_status',
                 DB::raw("EXISTS (SELECT 1 FROM order_amendments ca WHERE ca.order_id = o.id AND ca.courier_action = 'update_cod' AND ca.courier_action_done_at IS NULL) as cod_pending"),
-                DB::raw(\App\Services\Orders\OrderService::stockIssueSql('o')." AND o.stock_waived_at IS NULL as stock_issue")]);
+                DB::raw(OrderService::stockIssueSql('o').' AND o.stock_waived_at IS NULL as stock_issue')]);
     }
 }

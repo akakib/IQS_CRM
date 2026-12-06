@@ -87,7 +87,7 @@
                 $amount = $s['money'];
                 $confirmedNet = $summary['confirmed']['orders'];
                 $extra = match ($key) {
-                    'confirmed' => $n ? __('avg :m an order', ['m' => $money($amount / $n)]) : null,
+                    'confirmed' => $n ? __('avg :m an order', ['m' => '৳'.number_format($amount / $n)]) : null,
                     'packed' => $confirmedNet ? __(':p% of confirmed', ['p' => (int) round($n / $confirmedNet * 100)]) : null,
                     default => null,
                 };

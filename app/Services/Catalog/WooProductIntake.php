@@ -37,6 +37,9 @@ class WooProductIntake
                     ! $whole && (($p['type'] ?? '') === 'variation' || (int) ($p['parent_id'] ?? 0) > 0) => $this->importer->applyNewVariation($p),
                     default => $this->importer->applyProduct($p),
                 };
+                if ($inbox->topic !== 'product.deleted' && (int) ($p['parent_id'] ?? 0) === 0 && $this->importer->hideGoneSizes($p) && $result === 'skipped') {
+                    $result = 'updated'; // a size the website no longer has is off here too
+                }
                 DB::table('integration_inbox')->where('id', $inboxId)->update(['status' => 'processed', 'error' => null, 'processed_at' => now()]);
 
                 return $result;

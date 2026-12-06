@@ -2,10 +2,13 @@
 
 namespace Tests\Feature;
 
+use App\Models\OrderStatus;
 use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\WebsiteAccount;
+use App\Services\Catalog\WooNamePictureSweep;
 use Database\Seeders\CatalogSeeder;
+use Database\Seeders\OrderConfigSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -22,8 +25,8 @@ class WebsiteApiTest extends TestCase
     {
         parent::setUp();
         (new CatalogSeeder)->run();
-        (new \Database\Seeders\OrderConfigSeeder)->run(); // stock changes release waiting orders: statuses must exist
-        \App\Models\OrderStatus::forget();
+        (new OrderConfigSeeder)->run(); // stock changes release waiting orders: statuses must exist
+        OrderStatus::forget();
         config(['store.woocommerce.webhook_secret' => self::SECRET]);
     }
 
@@ -83,11 +86,11 @@ class WebsiteApiTest extends TestCase
         // search finds it by the new name; the price stays as it is here.
         DB::table('variant_prices')->where('variant_id', $v->id)->update(['regular_price' => 999]);
         DB::table('products')->where('id', $dates->id)->update(['name' => 'Old name', 'image_url' => 'https://x/old.jpg', 'gallery' => null]);
-        $this->assertSame(['checked' => 2, 'renamed' => 1, 'pictures' => 1, 'busy' => false, 'error' => null], app(\App\Services\Catalog\WooNamePictureSweep::class)->sync());
+        $this->assertSame(['checked' => 2, 'renamed' => 1, 'pictures' => 1, 'busy' => false, 'error' => null], app(WooNamePictureSweep::class)->sync());
         $this->assertSame(['Ajwa Dates 500g', 'https://x/img1.jpg', ['https://x/img2.jpg']], [$dates->fresh()->name, $dates->fresh()->image_url, $dates->fresh()->gallery]);
         $this->assertStringContainsString('ajwa', mb_strtolower($v->fresh()->search_text));
         $this->assertEquals(999, DB::table('variant_prices')->where('variant_id', $v->id)->value('regular_price'));
-        $this->assertSame(['checked' => 2, 'renamed' => 0, 'pictures' => 0, 'busy' => false, 'error' => null], app(\App\Services\Catalog\WooNamePictureSweep::class)->sync()); // nothing new: nothing written
+        $this->assertSame(['checked' => 2, 'renamed' => 0, 'pictures' => 0, 'busy' => false, 'error' => null], app(WooNamePictureSweep::class)->sync()); // nothing new: nothing written
         $this->assertSame('in_stock', $v->availability_status);
         $this->assertSame('850.00', (string) $v->prices()->first()->sale_price);
 
@@ -162,5 +165,54 @@ class WebsiteApiTest extends TestCase
         $this->assertNotNull(Product::where('external_id', '101')->first());
         $this->assertSame(1, Product::withTrashed()->where('external_id', '101')->count());
         $this->assertSame(6, DB::table('integration_inbox')->where('external_id', 'like', 'product:101:%')->where('status', 'processed')->count()); // 4 + the two sent with name and pictures only
+    }
+
+    public function test_sizes_made_on_the_website_get_their_name_and_price_and_the_old_ones_go_off(): void
+    {
+        $this->fakeWebsite();
+        $this->actingAs($this->owner())->post('/settings/website-api', ['name' => 'Shop', 'url' => 'https://shop.test', 'consumer_key' => 'ck_x', 'consumer_secret' => 'cs_x']);
+        $n = 0;
+        $send = function (array $payload, string $topic) use (&$n) {
+            $body = json_encode($payload + ['date_modified' => '2026-12-06T14:00:'.str_pad((string) $n++, 2, '0', STR_PAD_LEFT)]);
+
+            return $this->call('POST', '/webhooks/woocommerce', [], [], [], [
+                'CONTENT_TYPE' => 'application/json', 'HTTP_X_WC_WEBHOOK_TOPIC' => $topic,
+                'HTTP_X_WC_WEBHOOK_SIGNATURE' => base64_encode(hash_hmac('sha256', $body, self::SECRET, true)),
+            ], $body);
+        };
+        $parent = ['id' => 301, 'sku' => '', 'name' => 'Dry Pink Lemon', 'status' => 'publish', 'categories' => [], 'images' => [], 'stock_status' => 'instock'];
+        $send($parent + ['type' => 'simple', 'regular_price' => '250', 'sale_price' => ''], 'product.created')->assertOk();
+        $old = ProductVariant::where('sku', 'WC-301')->firstOrFail();
+        config(['store.pull_fields' => 'name,pictures']);
+
+        // Today on the live site: a size is made empty first (no weight, no price) and filled in a moment later.
+        $send(['id' => 401, 'type' => 'variation', 'parent_id' => 301, 'sku' => '', 'name' => 'Dry Pink Lemon', 'status' => 'publish', 'regular_price' => '', 'stock_status' => 'instock', 'attributes' => []], 'product.created')->assertOk();
+        $size = ProductVariant::where('sku', 'WC-401')->firstOrFail();
+        $this->assertSame(0, $size->prices()->count());
+        $send(['id' => 401, 'type' => 'variation', 'parent_id' => 301, 'sku' => '', 'name' => 'Dry Pink Lemon - 100g', 'status' => 'publish', 'regular_price' => '250', 'sale_price' => '', 'stock_status' => 'instock', 'attributes' => [['name' => 'Weight', 'option' => '100g']]], 'product.updated')->assertOk();
+        $size->refresh();
+        $this->assertSame(['100g', '250.00'], [$size->name, (string) $size->prices()->first()->regular_price]);
+        $this->assertStringContainsString('100g', $size->search_text);
+        // A price set here stays: the website's later price is not taken (prices go from here to the website).
+        $send(['id' => 401, 'type' => 'variation', 'parent_id' => 301, 'sku' => '', 'name' => 'Dry Pink Lemon - 100g', 'status' => 'publish', 'regular_price' => '999', 'sale_price' => '', 'stock_status' => 'outofstock', 'attributes' => [['name' => 'Weight', 'option' => '100g']]], 'product.updated')->assertOk();
+        $this->assertSame(['250.00', 'in_stock'], [(string) $size->prices()->first()->regular_price, $size->fresh()->availability_status]);
+
+        // Half made (variable, no sizes listed yet): nothing goes off.
+        $send($parent + ['type' => 'variable', 'variations' => []], 'product.updated')->assertOk();
+        $this->assertTrue($old->fresh()->is_active);
+        // Saved with its sizes: the old one-size item the website no longer has goes off (kept, not deleted); the new size stays.
+        $send($parent + ['type' => 'variable', 'variations' => [401]], 'product.updated')->assertOk();
+        $this->assertFalse($old->fresh()->is_active);
+        $this->assertNotNull($old->fresh());
+        $this->assertTrue($size->fresh()->is_active);
+        // A size removed on the website goes off here the next time the product is saved there.
+        $send(['id' => 402, 'type' => 'variation', 'parent_id' => 301, 'sku' => '', 'name' => 'Dry Pink Lemon - 1kg', 'status' => 'publish', 'regular_price' => '2500', 'sale_price' => '', 'stock_status' => 'instock', 'attributes' => [['name' => 'Weight', 'option' => '1kg']]], 'product.created')->assertOk();
+        $kg = ProductVariant::where('sku', 'WC-402')->firstOrFail();
+        $this->assertSame(['1kg', '2500.00'], [$kg->name, (string) $kg->prices()->first()->regular_price]);
+        $send($parent + ['type' => 'variable', 'variations' => [402]], 'product.updated')->assertOk();
+        $this->assertSame([false, true], [$size->fresh()->is_active, $kg->fresh()->is_active]);
+        // Made a simple product again: its sizes go off.
+        $send($parent + ['type' => 'simple', 'variations' => []], 'product.updated')->assertOk();
+        $this->assertFalse($kg->fresh()->is_active);
     }
 }

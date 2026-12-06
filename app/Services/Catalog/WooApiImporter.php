@@ -3,6 +3,7 @@
 namespace App\Services\Catalog;
 
 use App\Models\Product;
+use App\Models\ProductVariant;
 use App\Services\Catalog\Store\WooApi;
 use Illuminate\Support\Facades\DB;
 use Throwable;
@@ -25,7 +26,7 @@ class WooApiImporter
 
     private ?string $weightUnit = null;
 
-    public function __construct(private WooApi $api, private WooCsvImporter $importer) {}
+    public function __construct(private WooApi $api, private WooCsvImporter $importer, private ProductService $products) {}
 
     /** A new pull: one import row that step() fills. @return int import id */
     public function start(?int $userId): int
@@ -104,9 +105,12 @@ class WooApiImporter
     public function applyNewVariation(array $v, ?int $userId = null): string
     {
         $parentId = (string) ($v['parent_id'] ?? '');
-        if ($parentId === '' || $parentId === '0' || empty($v['id'])
-            || DB::table('channel_product_links')->where('channel', 'woocommerce')->where('external_variant_id', (string) $v['id'])->exists()) {
+        if ($parentId === '' || $parentId === '0' || empty($v['id'])) {
             return 'skipped';
+        }
+        $known = DB::table('channel_product_links')->where('channel', 'woocommerce')->where('external_variant_id', (string) $v['id'])->value('variant_id');
+        if ($known) {
+            return $this->fillKnownSize((int) $known, $v, $userId);
         }
         if (Product::where('external_id', $parentId)->exists()) {
             return DB::transaction(fn () => $this->importer->importRow($this->row($v, 'variation', $parentId, (int) ($v['menu_order'] ?? 0)), $userId));
@@ -116,6 +120,61 @@ class WooApiImporter
         }
 
         return $this->applyProduct($this->api->get("products/{$parentId}")->json() ?: [], $userId);
+    }
+
+    /**
+     * A size already here, saved again on the website (owner 2026-12-06): the website makes a new size empty first
+     * and fills in its weight and price a moment later, so the size came in named after the product and with no
+     * price. Its name follows the website's size words ("500g"); a price is taken only while none is set here
+     * (a price set here stays, it goes from here to the website). Stock is never taken.
+     */
+    private function fillKnownSize(int $variantId, array $v, ?int $userId): string
+    {
+        $variant = ProductVariant::with('product')->find($variantId);
+        if (! $variant || ! $variant->product) {
+            return 'skipped';
+        }
+        $name = collect($v['attributes'] ?? [])->map(fn ($a) => trim((string) ($a['option'] ?? '')))->filter()->take(5)->join(' / ');
+        $online = DB::table('price_lists')->where('system_key', 'online')->value('id');
+        $noPrice = $online && ! DB::table('variant_prices')->where('variant_id', $variant->id)->where('price_list_id', $online)->exists();
+        $price = (string) ($v['regular_price'] ?? '');
+        $rename = $name !== '' && $name !== $variant->name;
+        $addPrice = $noPrice && is_numeric($price) && (float) $price > 0;
+        if (! $rename && ! $addPrice) {
+            return 'skipped';
+        }
+
+        DB::transaction(fn () => $this->products->saveVariant($variant->product, $variant, [
+            'sku' => $variant->sku, 'barcode' => $variant->barcode, 'name' => $rename ? $name : $variant->name,
+            'unit' => $variant->unit, 'pack_qty' => $variant->pack_qty, 'weight_g' => $variant->weight_g,
+            'is_active' => $variant->is_active, 'sort_order' => $variant->sort_order,
+            'prices' => $addPrice ? ['online' => ['regular' => $price, 'sale' => (string) ($v['sale_price'] ?? '')]] : [],
+        ], $userId, 'import', queueSync: false));
+
+        return 'updated';
+    }
+
+    /**
+     * A product saved on the website lists the sizes it has now (owner 2026-12-06): a size here linked to it that the
+     * website no longer has is turned off (not deleted: its orders and reports stay). A simple product has none of its
+     * own; a variable one with no sizes yet is half made, so nothing is turned off then. @return int sizes turned off
+     */
+    public function hideGoneSizes(array $p): int
+    {
+        $type = (string) ($p['type'] ?? '');
+        if (empty($p['id']) || ! array_key_exists('variations', $p) || ! in_array($type, ['simple', 'variable'], true)
+            || ($type === 'variable' && empty($p['variations']))) {
+            return 0;
+        }
+        $keep = array_map('strval', (array) $p['variations']);
+        $gone = DB::table('channel_product_links')->where('channel', 'woocommerce')->where('external_product_id', (string) $p['id'])
+            ->get(['variant_id', 'external_variant_id'])
+            ->filter(fn ($l) => $type === 'variable'
+                ? $l->external_variant_id === null || ! in_array((string) $l->external_variant_id, $keep, true)
+                : $l->external_variant_id !== null)
+            ->pluck('variant_id');
+
+        return $gone->isEmpty() ? 0 : ProductVariant::whereIn('id', $gone)->where('is_active', true)->update(['is_active' => false]);
     }
 
     /** Deleted on the website: put in the trash here (it comes back by itself if the website sends it again). */
@@ -176,7 +235,9 @@ class WooApiImporter
             'Description' => (string) ($p['description'] ?? ''),
             'Tags' => implode(',', array_map(fn ($t) => $t['name'] ?? '', $p['tags'] ?? [])),
             'Weight (kg)' => $this->weightKg($p['weight'] ?? ''),
-            'In stock?' => match ((string) ($p['stock_status'] ?? 'instock')) { 'outofstock' => '0', 'onbackorder' => 'backorder', default => '1' },
+            'In stock?' => match ((string) ($p['stock_status'] ?? 'instock')) {
+                'outofstock' => '0', 'onbackorder' => 'backorder', default => '1'
+            },
             'Parent' => $parentId ? 'id:'.$parentId : '',
             'Position' => (string) ($p['menu_order'] ?? $position),
         ];
@@ -233,6 +294,8 @@ class WooApiImporter
             }
         }
 
-        return (string) match ($this->weightUnit) { 'g' => $weight / 1000, 'lbs' => $weight * 0.4536, 'oz' => $weight * 0.02835, default => $weight };
+        return (string) match ($this->weightUnit) {
+            'g' => $weight / 1000, 'lbs' => $weight * 0.4536, 'oz' => $weight * 0.02835, default => $weight
+        };
     }
 }

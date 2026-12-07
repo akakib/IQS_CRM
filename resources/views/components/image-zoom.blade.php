@@ -9,7 +9,12 @@
 <script>
     (function () {
         var box = document.getElementById('image-zoom'), big = box.querySelector('img');
-        var close = function () { box.style.display = 'none'; big.removeAttribute('src'); };
+        // Opening adds a step to the browser history (owner 2026-12-07): the phone's Back closes the photo and leaves
+        // the page as it was, instead of leaving the page. The round button, the dark area and Escape step back too.
+        var open = false;
+        var hide = function () { box.style.display = 'none'; big.removeAttribute('src'); open = false; };
+        var close = function () { if (open && history.state && history.state.iqsZoom) { history.back(); } else { hide(); } };
+        window.addEventListener('popstate', function () { if (open) { hide(); } });
         // Before anything else on the page hears the tap: the photo's row, link or button must not act as well.
         document.addEventListener('click', function (e) {
             var img = e.target.closest ? e.target.closest('img') : null;
@@ -17,6 +22,7 @@
             e.preventDefault(); e.stopPropagation();
             var src = img.currentSrc || img.src;
             big.src = src; box.style.display = 'flex';
+            if (! open) { open = true; history.pushState({ iqsZoom: 1 }, ''); }
             // A website thumbnail (name-150x150.jpg): show the full photo once it has loaded, if there is one.
             var full = src.replace(/-\d{2,4}x\d{2,4}(\.(?:jpe?g|png|webp|gif))(\?.*)?$/i, '$1$2');
             if (full !== src) { var probe = new Image(); probe.onload = function () { if (big.getAttribute('src') === src) { big.src = full; } }; probe.src = full; }

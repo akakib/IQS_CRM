@@ -3,7 +3,7 @@
 
 <x-layouts.app :heading="__('Connections')">
     <x-connections-tabs active="meta" />
-    <p class="mb-4 text-sm text-gray-500">{{ __('With a Meta token, each ad account\'s daily spend comes in by itself every 3 hours (the last 3 days each time). A day typed or imported by hand is never written over.') }}</p>
+    <p class="mb-4 text-sm text-gray-500">{{ __('With a Meta token, each ad account\'s daily spend comes in by itself every 30 minutes (the last 3 days each time). A day typed or imported by hand is never written over.') }}</p>
 
     <div class="grid gap-6 lg:grid-cols-2">
         <x-card :title="__('Token')">

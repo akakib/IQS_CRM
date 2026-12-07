@@ -49,7 +49,8 @@ $summaryAt = rescue(fn () => (string) settings('reports.owner_summary_time'), '2
 Schedule::command('reports:owner-summary')->dailyAt(preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $summaryAt) ? $summaryAt : '22:00');
 
 // Ad spend (last 3 days re-pulled) and FIFO dollar cost.
-Schedule::command('ads:pull-spend')->everyThreeHours()->withoutOverlapping(30);
+// Every 30 minutes, day and night (owner 2026-12-07): Meta refreshes spend every 15 minutes; 5 reads a time.
+Schedule::command('ads:pull-spend')->everyThirtyMinutes()->withoutOverlapping(25);
 
 // Dollar vendor balances due by tomorrow.
 Schedule::command('vendors:due-reminders')->dailyAt('10:00');

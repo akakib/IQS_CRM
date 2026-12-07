@@ -39,7 +39,7 @@ class MetaAdsController extends Controller
         $tried = collect($rows)->filter(fn ($r) => $r['id']);
         $back = to_route('settings.meta-ads')->with('metaCheck', ['at' => now()->format('d M, h:i A'), 'rows' => $rows]);
         // A token Meta refuses for every account is not kept (the one before stays): a "saved" that pulls nothing
-        // would fail quietly every 3 hours.
+        // would fail quietly every 30 minutes.
         if ($tried->isNotEmpty() && $tried->where('ok', true)->isEmpty()) {
             return $back->with('error', __('Token not saved: Meta did not accept it for any ad account (:e). Copy the whole token again.', ['e' => $tried->first()['text']]));
         }

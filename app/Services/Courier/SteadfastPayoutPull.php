@@ -66,8 +66,11 @@ class SteadfastPayoutPull
             if ($cn === '' && $invoice === '') {
                 continue;
             }
+            // A returned parcel is in the payment only for its return charge; its cod_amount is what was asked, not
+            // collected. Only a delivered (or partly delivered) parcel brought money.
+            $brought = in_array($c['status'] ?? '', ['delivered', 'partial_delivered'], true);
             $rows[] = ['cn' => $cn ?: null, 'tracking' => null, 'invoice' => $invoice ?: null, 'key' => $cn ?: $invoice,
-                'collected' => round((float) ($c['cod_amount'] ?? 0), 2), 'charge' => null];
+                'collected' => $brought ? round((float) ($c['cod_amount'] ?? 0), 2) : 0.0, 'charge' => null];
         }
         // The payment's own figures: amount is the COD in it, total what reached the bank (after delivery and COD charges).
         $amount = round((float) ($payment['amount'] ?? 0), 2);

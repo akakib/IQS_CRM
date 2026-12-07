@@ -92,6 +92,8 @@ class CodPayoutTest extends TestCase
             app(BookingService::class)->book([$o->id], $owner);
         }
         DB::table('shipments')->where('order_id', $o->id)->update(['consignment_id' => '5550001', 'final_at' => now()->subDays(2), 'collected_amount' => 1060, 'delivery_charge' => 60]);
+        $back = DB::table('shipments')->insertGetId(['order_id' => $o->id, 'courier' => 'steadfast', 'consignment_id' => '5550002', 'is_active' => false, 'courier_status' => 'cancelled', 'cod_amount' => 1500,
+            'final_at' => now()->subDays(2), 'collected_amount' => 0, 'created_at' => now()->subDays(3), 'updated_at' => now()->subDays(3)]);
         $this->get(route('cod.index'))->assertSee('Still owed by the courier:')->assertSee('৳1,000');
 
         // Already recorded by hand: SFC-1 on 3 days ago. The pull starts from there.
@@ -111,6 +113,7 @@ class CodPayoutTest extends TestCase
                 return Http::response(['status' => 1, 'payment' => $list[2] + ['consignments' => [
                     ['consignment_id' => 5550001, 'invoice' => 'X', 'cod_amount' => 1060, 'status' => 'delivered'],
                     ['consignment_id' => 9990001, 'invoice' => 'B1', 'cod_amount' => 1000, 'status' => 'delivered'], // not ours
+                    ['consignment_id' => 5550002, 'invoice' => 'X2', 'cod_amount' => 1500, 'status' => 'cancelled'], // returned: only its charge
                 ]]]);
             }
 
@@ -122,8 +125,9 @@ class CodPayoutTest extends TestCase
         $out = $pull->run($steadfast);
         $this->assertSame(['SFC-2'], array_column($out['recorded'], 'reference'));
         $p = DB::table('courier_payouts')->where('reference', 'SFC-2')->first();
-        $this->assertSame([today()->subDay()->toDateString(), 1, 0, 1, 2060.0, 160.0, null], [$p->paid_on, (int) $p->matched, (int) $p->mismatched, (int) $p->unknown, (float) $p->total_collected, (float) $p->total_charge, $p->uploaded_by]);
-        $this->assertSame((int) $p->id, (int) DB::table('shipments')->where('order_id', $o->id)->value('payout_id'));
+        $this->assertSame([today()->subDay()->toDateString(), 2, 0, 1, 2060.0, 160.0, null], [$p->paid_on, (int) $p->matched, (int) $p->mismatched, (int) $p->unknown, (float) $p->total_collected, (float) $p->total_charge, $p->uploaded_by]);
+        $this->assertSame((int) $p->id, (int) DB::table('shipments')->where('consignment_id', '5550001')->value('payout_id'));
+        $this->assertSame([(int) $p->id, 0.0], [(int) DB::table('shipments')->where('id', $back)->value('payout_id'), (float) DB::table('shipments')->where('id', $back)->value('payout_collected')]);
         $this->assertSame(0, Http::recorded()->filter(fn ($x) => str_contains($x[0]->url(), 'SFC-0') || str_contains($x[0]->url(), 'SFC-3'))->count());
         $this->get(route('cod.index'))->assertSee('0 parcels, collected ৳0');
         $this->get(route('cod.index', ['tab' => 'statements']))->assertSee('SFC-2')->assertSee('Steadfast (automatic)')->assertSee('৳1,900');

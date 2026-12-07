@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Category;
 use App\Models\PriceList;
 use App\Models\ProductVariant;
 use App\Services\Catalog\StockService;
@@ -33,6 +34,31 @@ class StockController extends Controller
             $show = 'out';
         }
         $q = mb_strtolower($list->search);
+        // Category (owner 2026-12-07, the packer's page): the one picked stays for next time; All categories forgets it.
+        $category = null;
+        $categories = [];
+        if ($simple) {
+            if ($request->has('category')) {
+                $picked = (int) $request->query('category');
+                $picked > 0 ? $request->session()->put('stock.category', $picked) : $request->session()->forget('stock.category');
+            }
+            $category = $request->session()->get('stock.category');
+            $categories = Category::where('is_active', true)->orderBy('name')->pluck('name', 'id')->all();
+            if ($category && ! isset($categories[$category])) {
+                $request->session()->forget('stock.category'); // stopped or gone since
+                $category = null;
+            }
+        }
+        // A category with sub-categories brings their products too.
+        $catIds = [];
+        if ($category) {
+            $catIds = $next = [(int) $category];
+            for ($depth = 0; $next && $depth < 5; $depth++) {
+                $next = Category::whereIn('parent_id', $next)->whereNotIn('id', $catIds)->pluck('id')->all();
+                $catIds = array_merge($catIds, $next);
+            }
+        }
+        $inCategory = fn ($w) => $w->when($catIds, fn ($x) => $x->whereHas('product', fn ($p) => $p->whereIn('category_id', $catIds)));
 
         $variants = ProductVariant::query()
             ->select(['id', 'product_id', 'sku', 'name', 'shelf_code', 'availability_status', 'stock_qty', 'stock_counted_at', 'stock_of_variant_id', 'stock_units'])
@@ -44,13 +70,14 @@ class StockController extends Controller
             ->when($show === 'out', fn ($w) => $w->where('availability_status', 'out_of_stock'))
             ->when($show === 'in', fn ($w) => $w->where('availability_status', '<>', 'out_of_stock')->when($simple, fn ($x) => $x->orderByRaw("availability_status = 'backorder' DESC")))
             ->when($q !== '', fn ($w) => ProductSearch::apply($w, $q))
+            ->tap($inCategory)
             ->tap(fn ($w) => $list->applySort($w))
             ->paginate($list->perPage)
             ->withQueryString();
 
         $counts = ProductVariant::query()->selectRaw('COUNT(*) as all_n, SUM(CASE WHEN stock_qty IS NULL THEN 1 ELSE 0 END) as not_counted,
             SUM(CASE WHEN stock_qty > 0 AND stock_qty <= 5 THEN 1 ELSE 0 END) as low, SUM(CASE WHEN availability_status = \'out_of_stock\' THEN 1 ELSE 0 END) as out_n,
-            SUM(CASE WHEN availability_status = \'backorder\' THEN 1 ELSE 0 END) as pre_n')->first();
+            SUM(CASE WHEN availability_status = \'backorder\' THEN 1 ELSE 0 END) as pre_n')->tap($inCategory)->first();
 
         // The selling price beside each row (owner 2026-11-30): the Online list's, the sale price while a sale runs.
         $onlineId = DB::table('price_lists')->where('system_key', PriceList::ONLINE)->value('id');
@@ -66,7 +93,7 @@ class StockController extends Controller
             // Out of stock: the owner marks it, a manager gives a yes of two, anyone else only asks.
             $approver = $u->isOwner() ? 'owner' : (StockIssueService::approves($u) ? 'manager' : null);
 
-            return view('products.stock-simple', compact('variants', 'list', 'show', 'counts', 'canChange', 'sizes', 'approver'));
+            return view('products.stock-simple', compact('variants', 'list', 'show', 'counts', 'canChange', 'sizes', 'approver', 'category', 'categories'));
         }
 
         $last = app(StockService::class)->lastChanges($variants->pluck('id')->all());

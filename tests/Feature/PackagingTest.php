@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\Category;
 use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Models\PriceList;
@@ -1214,6 +1215,23 @@ class PackagingTest extends TestCase
         $this->get('/products/stock?show=in')->assertOk()->assertSee('৳1,234');
         $this->dates->forceFill(['availability_status' => 'out_of_stock'])->save();
         $this->get('/products/stock?show=in')->assertOk()->assertDontSee($this->dates->product->name.' ', false);
+        // Category (owner 2026-12-07): picked once, it stays on the next visit; All categories (or Clear) shows all again.
+        $nuts = Category::create(['name' => 'T5 TEST Nuts', 'slug' => 't5-test-nuts', 'is_active' => true]);
+        $other = Category::create(['name' => 'T5 TEST Other', 'slug' => 't5-test-other', 'is_active' => true]);
+        $this->dates->product->forceFill(['category_id' => $other->id])->save();
+        $name = $this->dates->product->name;
+        $this->get('/products/stock')->assertSee('All categories')->assertSee('T5 TEST Nuts')->assertSee($name);
+        $this->get("/products/stock?category={$nuts->id}")->assertOk()->assertDontSee($name.' ', false)->assertSee('Clear');
+        $this->get('/products/stock')->assertDontSee($name.' ', false); // remembered
+        $this->get("/products/stock?category={$other->id}")->assertSee($name);
+        $child = Category::create(['name' => 'T5 TEST Child', 'slug' => 't5-test-child', 'is_active' => true, 'parent_id' => $nuts->id]);
+        $this->dates->product->forceFill(['category_id' => $child->id])->save();
+        $this->get("/products/stock?category={$nuts->id}")->assertSee($name); // a sub-category's products come with it
+        $this->dates->product->forceFill(['category_id' => $other->id])->save();
+        $this->get('/products/stock?category=')->assertSee($name)->assertDontSee('>Clear<', false); // All categories: forgotten
+        $this->get("/products/stock?category={$nuts->id}");
+        $nuts->forceFill(['is_active' => false])->save();
+        $this->get('/products/stock')->assertOk()->assertSee($name); // a stopped category is forgotten too
         // Who counts stock keeps the full page.
         $this->actingAs($this->desk)->get('/products/stock')->assertOk()->assertSee('Stock count')->assertSee('Not counted')->assertSee('৳1,234'); // the price is there too
     }

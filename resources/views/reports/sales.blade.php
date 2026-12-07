@@ -289,7 +289,7 @@
             @else
                 <template x-for="it in top" :key="it.id">
                     <button type="button" @click="show({ product: it.id }, it.name)" class="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 rounded-xl px-1.5 py-2 text-left hover:bg-gray-50">
-                        <span class="flex min-w-0 items-center gap-2 text-sm font-medium text-gray-900"><x-product-thumb x-src="it.image" size="sm" /><span class="min-w-0 truncate"><span x-text="it.name"></span><span x-show="it.out" class="ml-1.5 rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-bold text-red-700" x-text="it.out === 'all' ? @js(__('Out of stock')) : @js(__('Some sizes out'))"></span></span></span>
+                        <span class="flex min-w-0 items-center gap-2 text-sm font-medium text-gray-900"><x-product-thumb x-src="it.image" size="sm" /><span class="line-clamp-2 min-w-0"><span x-text="it.name"></span><span x-show="it.out" class="ml-1.5 rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-bold text-red-700" x-text="it.out === 'all' ? @js(__('Out of stock')) : @js(__('Some sizes out'))"></span></span></span>
                         <span class="text-sm font-semibold tabular-nums text-gray-900"><span x-text="itemMetric === 'money' ? it.moneyText : it.amountText"></span> <span class="text-primary">›</span></span>
                         <span class="col-span-2 h-2 overflow-hidden rounded-full bg-gray-100"><span class="block h-full rounded-full bg-primary" :style="`width: ${top[0][itemMetric] ? it[itemMetric] / top[0][itemMetric] * 100 : 0}%`"></span></span>
                     </button>

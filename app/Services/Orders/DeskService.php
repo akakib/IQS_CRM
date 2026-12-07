@@ -922,7 +922,7 @@ class DeskService
             $fresh = Order::whereKey($order->id)->lockForUpdate()->firstOrFail();
             $key = OrderStatus::map()[$fresh->status_id]['key'];
             if (in_array(OrderStatus::map()[$fresh->status_id]['group'], ['courier', 'final'], true)) {
-                throw ValidationException::withMessages(['order' => __('The courier already has this parcel: use Cancel and ask the courier to return it.')]);
+                throw ValidationException::withMessages(['order' => __('The courier already has this parcel: use Customer cancelled on the order to ask the courier to return it.')]);
             }
             if (! $this->canTakeBack($fresh, $by)) {
                 throw ValidationException::withMessages(['order' => $key === 'ready_for_packaging' || in_array($key, ['packed', 'ready_for_pickup'], true)
@@ -950,11 +950,8 @@ class DeskService
                     'link' => route('orders.show', $fresh), 'subject' => ['order', $fresh->id], 'priority' => 'urgent',
                     'user_ids' => array_values(array_unique(array_filter([$fresh->moderator_id, $by->id, ...$this->managerIds()]))),
                 ]);
-            if ($touched && $packerId) {
-                $this->notifications->send('courier_cancel_needed', __('Stop: :no was taken back', ['no' => $fresh->order_no]),
-                    __('Do not pack or send it. Open the box, put the items back on the shelf, then press Put back done on the Packaging page (Undo pack).'), [
-                        'link' => route('packaging.index'), 'subject' => ['order', $fresh->id], 'priority' => 'urgent', 'user_ids' => [$packerId], 'only' => true,
-                    ]);
+            if ($touched) {
+                $this->tellPackersToUnpack($fresh->id, __('Stop: :no was taken back', ['no' => $fresh->order_no]), $packerId);
             }
         });
     }
@@ -1095,13 +1092,15 @@ class DeskService
                 __('Cancelled after booking (CN :cn). Delete it in the courier panel, then press "Deleted" on the order.', ['cn' => $cn ?? '-'])
                     .($order->packed_at ? ' '.__('It was packed: open the box and put the items back.') : ''), [
                         'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'priority' => 'urgent',
-                        'user_ids' => array_values(array_unique(array_filter([$order->moderator_id, $actor?->id, $order->packer_id, ...$this->managerIds()]))),
+                        // Not the packer: their notice says what they do (open the box), below.
+                        'user_ids' => array_values(array_unique(array_filter([$order->moderator_id, $actor?->id, ...$this->managerIds()]))),
                     ]);
         }
         // Cancelled with the packers (started, packed, or the label printed: the sticker is in their hands): it waits in Undo pack.
         $printedBy = $to['key'] === 'cancelled' ? DB::table('shipment_labels')->where('order_id', $order->id)->whereNotNull('printed_at')->orderByDesc('id')->value('printed_by') : null;
         if ($to['key'] === 'cancelled' && ($order->packer_id || $order->packed_at || $printedBy) && ! $order->unpack_needed_at) {
             DB::table('orders')->where('id', $order->id)->update(['unpack_needed_at' => now(), 'unpack_packer_id' => $order->packer_id ?: $printedBy, 'packer_id' => null, 'packaging_started_at' => null]);
+            $this->tellPackersToUnpack($order->id, __('Stop: :no was cancelled', ['no' => $order->order_no]), $order->packer_id ?: $printedBy);
         }
         if ($to['final']) {
             DB::table('order_assignments')->where('order_id', $order->id)->whereNull('ended_at')->update(['ended_at' => now(), 'ended_reason' => 'finished']);
@@ -1311,6 +1310,69 @@ class DeskService
     public static function holdQuickNotes(): array
     {
         return collect(preg_split('/\R/u', (string) settings('hold.quick_notes')))->map(fn ($l) => trim($l))->filter()->values()->all();
+    }
+
+    /**
+     * An order with the packers was cancelled or taken back (owner 2026-12-07: packers were not told and boxes waited a
+     * day or two): the packer who had it is told, else today's packers on duty, else everyone in Packaging. The packer
+     * page also shows it at once in a popup (packaging.pulse).
+     */
+    private function tellPackersToUnpack(int $orderId, string $title, ?int $packerId): void
+    {
+        $ids = $packerId ? [$packerId] : DB::table('packer_shifts as s')->join('users as u', 'u.id', '=', 's.user_id')
+            ->where('s.work_date', today()->toDateString())->where('u.is_active', true)->pluck('s.user_id')->all();
+        $ids = $ids ?: DB::table('user_roles as ur')->join('roles as r', 'r.id', '=', 'ur.role_id')->join('users as u', 'u.id', '=', 'ur.user_id')
+            ->where('r.system_key', 'packaging')->whereNull('r.deleted_at')->where('u.is_active', true)->distinct()->pluck('ur.user_id')->all();
+        if ($ids) {
+            $this->notifications->send('order_unpack_needed', $title,
+                __('Do not pack or send it. Open the box, put the items back on the shelf, then press Put back done (Undo pack).'), [
+                    'link' => route('packaging.index', ['show' => 'unpack']), 'subject' => ['order', $orderId], 'priority' => 'urgent', 'user_ids' => array_map('intval', $ids), 'only' => true,
+                ]);
+        }
+    }
+
+    /** The parcel is with the courier and nobody asked for it back yet: the Customer cancelled button shows. */
+    public function canAskReturn(Order $order): bool
+    {
+        return ! $order->return_asked_at && in_array(OrderStatus::map()[$order->status_id]['key'] ?? null, ['handed_over', 'in_transit'], true);
+    }
+
+    /**
+     * The customer cancelled after the courier took the parcel (owner 2026-12-07). It cannot be cancelled here any
+     * more: the managers are asked to tell Steadfast to return it. Steadfast's own "cancelled" then turns it into a
+     * return, which comes home through To Receive as before.
+     */
+    public function askReturn(Order $order, User $by, string $why): void
+    {
+        DB::transaction(function () use ($order, $by, $why) {
+            $fresh = Order::whereKey($order->id)->lockForUpdate()->firstOrFail();
+            if ($fresh->return_asked_at) {
+                throw ValidationException::withMessages(['why' => __('A return was already asked for :no.', ['no' => $fresh->order_no])]);
+            }
+            if (! $this->canAskReturn($fresh)) {
+                throw ValidationException::withMessages(['why' => __('Only a parcel the courier has (Handed over or In transit) can be asked back. This order is :s.', ['s' => OrderStatus::map()[$fresh->status_id]['name'] ?? '-'])]);
+            }
+            $fresh->update(['return_asked_at' => now(), 'return_asked_by' => $by->id, 'return_ask_reason' => $why]);
+            app(OrderService::class)->note($fresh, 'courier', __('Customer cancelled after handover: ask the courier to return it. Why: :w', ['w' => $why]), $by);
+        });
+
+        $cn = DB::table('shipments')->where('order_id', $order->id)->orderByDesc('id')->value('consignment_id');
+        $this->notifications->send('courier_return_needed', __('Tell Steadfast to return :no (CN :cn)', ['no' => $order->order_no, 'cn' => $cn ?: '-']),
+            __(':by: the customer cancelled. Ask Steadfast to return the parcel, then press Told courier on the order. Why: :w', ['by' => $by->name, 'w' => $why]), [
+                'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'priority' => 'urgent',
+                'user_ids' => $this->managerIds(), 'only' => true,
+            ]);
+    }
+
+    /** A manager told Steadfast to return the parcel: who and when are kept. */
+    public function markCourierTold(Order $order, User $by): void
+    {
+        $updated = Order::whereKey($order->id)->whereNotNull('return_asked_at')->whereNull('courier_told_at')
+            ->update(['courier_told_at' => now(), 'courier_told_by' => $by->id]);
+        if (! $updated) {
+            throw ValidationException::withMessages(['order' => __('No open return ask on :no.', ['no' => $order->order_no])]);
+        }
+        app(OrderService::class)->note($order->refresh(), 'courier', __('Steadfast was told to return the parcel.'), $by);
     }
 
     public function managerIds(): array

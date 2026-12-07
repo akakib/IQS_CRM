@@ -2,10 +2,12 @@
 
 namespace App\Models;
 
+use App\Services\Orders\DeskService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Str;
 
 /**
  * Status changes go ONLY through OrderStateMachine; item/price/address
@@ -45,7 +47,7 @@ class Order extends Model
     /** The website order in the website's admin, for a website order. */
     public static function websiteAdminUrl(object $order): ?string
     {
-        $base = $order->channel === 'web' && filled($order->external_ref ?? null) ? rtrim((string) \App\Models\WebsiteAccount::current()?->url, '/') : '';
+        $base = $order->channel === 'web' && filled($order->external_ref ?? null) ? rtrim((string) WebsiteAccount::current()?->url, '/') : '';
 
         return $base !== '' ? $base.'/wp-admin/admin.php?page=wc-orders&action=edit&id='.rawurlencode((string) $order->external_ref) : null;
     }
@@ -94,8 +96,8 @@ class Order extends Model
         return match (true) {
             $key === null => __('Not set'),
             isset(self::SOURCES[$key]) => __(self::SOURCES[$key]),
-            str_ends_with($key, '_ad') => \Illuminate\Support\Str::headline(substr($key, 0, -3)).' '.__('Ad'),
-            default => \Illuminate\Support\Str::headline($key).' '.__('Organic'),
+            str_ends_with($key, '_ad') => Str::headline(substr($key, 0, -3)).' '.__('Ad'),
+            default => Str::headline($key).' '.__('Organic'),
         };
     }
 
@@ -181,6 +183,8 @@ class Order extends Model
             'packaging_sent_at' => 'datetime',
             'book_after' => 'datetime',
             'taken_back_at' => 'datetime',
+            'return_asked_at' => 'datetime',
+            'courier_told_at' => 'datetime',
             'advance_waiver_requested_at' => 'datetime',
             'advance_waived_at' => 'datetime',
             'stock_waiver_requested_at' => 'datetime',
@@ -253,7 +257,7 @@ class Order extends Model
             'all' => $query,
             // Their own, and whatever waits for anyone to take (the Desk's one definition: new, record verified, no answer, advance holds).
             'own', 'team' => $query->where(fn ($q) => $q->where('orders.moderator_id', $user->id)
-                ->orWhere(fn ($q) => app(\App\Services\Orders\DeskService::class)->whereWaiting($q))),
+                ->orWhere(fn ($q) => app(DeskService::class)->whereWaiting($q))),
             default => $query->whereRaw('1 = 0'),
         };
     }

@@ -1333,6 +1333,43 @@ class PackagingTest extends TestCase
         $this->assertSame('in_stock', $this->dates->fresh()->availability_status); // a fresh first yes, not a second
     }
 
+    public function test_a_cancel_with_the_packers_tells_them_at_once_and_pops_up_on_their_page(): void
+    {
+        Artisan::call('notifications:sync');
+        $cancel = (int) DB::table('status_reasons')->where('reason_type', 'cancel')->value('id');
+        // The label is printed by the packer, nothing pressed yet: a manager cancels it.
+        $a = $this->booked('01822222222', [['variant_id' => $this->dates->id, 'qty' => 1]]);
+        DB::table('shipment_labels')->where('order_id', $a->id)->update(['printed_at' => now(), 'printed_by' => $this->packer->id]);
+        app(OrderStateMachine::class)->transition($a->fresh(), 'cancelled', $this->manager(), 'user', $cancel);
+        $this->assertSame($this->packer->id, $a->fresh()->unpack_packer_id);
+
+        // The packer is told what to do (open the box), not "delete it at the courier" (that is for the managers).
+        $told = fn (string $key, int $id) => DB::table('app_notifications as n')->join('notification_types as t', 't.id', '=', 'n.type_id')
+            ->where('t.system_key', $key)->where('n.subject_id', $id)->pluck('n.user_id')->map(fn ($u) => (int) $u)->all();
+        $this->assertSame([$this->packer->id], $told('order_unpack_needed', $a->id));
+        $this->assertDatabaseHas('app_notifications', ['title' => "Stop: {$a->order_no} was cancelled", 'user_id' => $this->packer->id]);
+        $this->assertNotContains($this->packer->id, $told('courier_cancel_needed', $a->id));
+
+        // The packer page pops it up at once, and the 30-second check brings it too (theirs, or nobody's).
+        $this->actingAs($this->packer)->get('/packaging')->assertOk()->assertSee('মাল ফেরত রেখেছি')->assertSee($a->order_no);
+        $this->getJson('/packaging/pulse')->assertJsonPath('unpack.0.no', $a->order_no)->assertJsonPath('unpack.0.taken_back', false);
+        $other = User::factory()->create();
+        DB::table('orders')->where('id', $a->id)->update(['unpack_packer_id' => $other->id]);
+        $this->getJson('/packaging/pulse')->assertJsonPath('unpack', []); // another packer's box is not popped up here
+        DB::table('orders')->where('id', $a->id)->update(['unpack_packer_id' => $this->packer->id]);
+
+        // "Put back done" from the popup: back on the shelf, nothing left to pop up.
+        $this->post(route('packaging.unpacked', $a->id))->assertSessionHas('success');
+        $this->getJson('/packaging/pulse')->assertJsonPath('unpack', []);
+
+        // Nobody had it by name (packed, no packer kept): today's packers on duty are told.
+        $b = $this->booked('01833333333', [['variant_id' => $this->dates->id, 'qty' => 1]]);
+        DB::table('orders')->where('id', $b->id)->update(['packed_at' => now()]);
+        DB::table('packer_shifts')->insert(['work_date' => today()->toDateString(), 'user_id' => $this->packer->id, 'created_at' => now()]);
+        app(OrderStateMachine::class)->transition($b->fresh(), 'cancelled', $this->manager(), 'user', $cancel);
+        $this->assertSame([$this->packer->id], $told('order_unpack_needed', $b->id));
+    }
+
     public function test_a_label_printed_then_taken_back_waits_in_undo_pack_and_the_scan_says_why(): void
     {
         // The label is printed (the sticker is with the packer) but nothing was pressed yet: taken back as booked by mistake.

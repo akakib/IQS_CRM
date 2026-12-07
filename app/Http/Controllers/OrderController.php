@@ -8,19 +8,33 @@ use App\Models\OrderStatus;
 use App\Models\PaymentMethod;
 use App\Models\StatusReason;
 use App\Models\User;
+use App\Models\VariantPrice;
+use App\Services\ActivityLogger;
+use App\Services\Calls\CallListService;
+use App\Services\Customers\CustomerBlocker;
 use App\Services\Orders\DeliveryCharges;
+use App\Services\Orders\DeskService;
 use App\Services\Orders\OrderEditor;
-use App\Services\Orders\VerificationEngine;
+use App\Services\Orders\OrderMerger;
+use App\Services\Orders\OrderPresence;
 use App\Services\Orders\OrderService;
 use App\Services\Orders\OrderStateMachine;
+use App\Services\Orders\VerificationEngine;
+use App\Services\Orders\WooOrderSweep;
+use App\Services\Work\ChatService;
 use App\Support\Lists\ListState;
+use App\Support\Units;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use Illuminate\View\ComponentAttributeBag;
 use Illuminate\View\View;
 
 class OrderController extends Controller
@@ -30,7 +44,7 @@ class OrderController extends Controller
 
     public function __construct(private OrderService $orders, private OrderStateMachine $machine) {}
 
-    public function index(Request $request): View|\Illuminate\Http\RedirectResponse
+    public function index(Request $request): View|RedirectResponse
     {
         $user = $request->user();
         // All orders is switched off (owner 2026-11-30): one order page. An old link or bookmark lands on the list
@@ -70,7 +84,7 @@ class OrderController extends Controller
                     'cancel_reason' => $last()->join('status_reasons as r', 'r.id', '=', 'e.reason_id')->select('r.label_en'),
                     'cancelled_by' => $last()->join('users as u', 'u.id', '=', 'e.user_id')->select('u.name')]);
             })
-            ->when($tab === 'take', fn ($w) => app(\App\Services\Orders\DeskService::class)->whereWaiting($w))
+            ->when($tab === 'take', fn ($w) => app(DeskService::class)->whereWaiting($w))
             ->when($tab === 'mine', fn ($w) => $w->where('moderator_id', $user->id)->whereNotIn('status_id', $finals))
             ->when($list->filter('status'), fn ($w, $k) => $w->where('status_id', OrderStatus::idFor($k)))
             ->when($list->filter('channel'), fn ($w, $c) => $w->where('channel', $c))
@@ -93,7 +107,7 @@ class OrderController extends Controller
         $total = DB::query()->fromSub((clone $query)->reorder()->setEagerLoads([])->select('orders.id')->limit(self::COUNT_CAP + 1), 'x')->count();
 
         $counts = [
-            'take' => app(\App\Services\Orders\DeskService::class)->whereWaiting(Order::visibleTo($user))->count(),
+            'take' => app(DeskService::class)->whereWaiting(Order::visibleTo($user))->count(),
             'mine' => Order::where('moderator_id', $user->id)->whereNotIn('status_id', $finals)->count(),
         ];
 
@@ -111,7 +125,7 @@ class OrderController extends Controller
     public function create(Request $request): View
     {
         // From the Chat window: the order starts on that chat's channel (only one of the person's own).
-        $chatChannels = app(\App\Services\Work\ChatService::class)->channelsFor($request->user());
+        $chatChannels = app(ChatService::class)->channelsFor($request->user());
         $chatChannel = $chatChannels->firstWhere('id', $request->integer('chat_channel'));
 
         return view('orders.create', [
@@ -125,7 +139,7 @@ class OrderController extends Controller
         ]);
     }
 
-    public function store(Request $request): RedirectResponse|\Illuminate\Http\Response
+    public function store(Request $request): RedirectResponse|Response
     {
         $data = $request->validate([
             'channel' => ['required', Rule::in(array_keys(Order::manualChannels()))],
@@ -146,10 +160,10 @@ class OrderController extends Controller
             // A custom size on a line: another amount than the listed one, with its price typed (OrderService::customItem).
             'items.*.custom' => ['nullable', 'boolean'],
             'items.*.custom_qty' => ['nullable', 'numeric', 'gt:0', 'max:100000'],
-            'items.*.custom_unit' => ['nullable', Rule::in(array_keys(\App\Support\Units::CUSTOM))],
+            'items.*.custom_unit' => ['nullable', Rule::in(array_keys(Units::CUSTOM))],
             'items.*.custom_price' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
             'items.*.pack_qty' => ['nullable', 'numeric', 'gt:0', 'max:1000000'],
-            'items.*.pack_of' => ['nullable', Rule::in(\App\Support\Units::PACK_OF)],
+            'items.*.pack_of' => ['nullable', Rule::in(Units::PACK_OF)],
             'order_discount' => ['nullable', 'numeric', 'min:0'],
             'customer_note' => ['nullable', 'string', 'max:500'],
             'advance.method_id' => ['nullable', 'integer'],
@@ -160,7 +174,7 @@ class OrderController extends Controller
             'call_item' => ['nullable', 'integer'],
         ]);
         if (! empty($data['chat_channel_id'])) {
-            $chat = app(\App\Services\Work\ChatService::class)->channelsFor($request->user())->firstWhere('id', (int) $data['chat_channel_id']);
+            $chat = app(ChatService::class)->channelsFor($request->user())->firstWhere('id', (int) $data['chat_channel_id']);
             if (! $chat) {
                 throw ValidationException::withMessages(['chat_channel_id' => __('This chat channel is not yours.')]);
             }
@@ -172,7 +186,7 @@ class OrderController extends Controller
 
         $message = __('Order :no created.', ['no' => $order->order_no]);
         // Taken during a call from a call list: linked to that call, and the caller stays on the call.
-        $linked = ! empty($data['call_item']) && app(\App\Services\Calls\CallListService::class)->linkOrder((int) $data['call_item'], $order->id, $request->user());
+        $linked = ! empty($data['call_item']) && app(CallListService::class)->linkOrder((int) $data['call_item'], $order->id, $request->user());
         // Made from the New order popup (Communication): the page behind it goes to Order management.
         if ($request->boolean('embed')) {
             if (empty($data['call_item'])) {
@@ -185,7 +199,7 @@ class OrderController extends Controller
         return redirect()->route('orders.show', $order)->with('success', $message);
     }
 
-    public function show(Order $order, Request $request): View|\Illuminate\Http\RedirectResponse
+    public function show(Order $order, Request $request): View|RedirectResponse
     {
         $user = $request->user();
         abort_unless(Order::visibleTo($user)->whereKey($order->id)->exists(), 403);
@@ -259,7 +273,7 @@ class OrderController extends Controller
         // Proof of a real call: a website order is confirmed by hand only after a logged call.
         if ($data['to'] === 'confirmed' && $order->channel === 'web'
             && ! DB::table('order_notes')->where('order_id', $order->id)->where('note_type', 'call')->exists()) {
-            throw \Illuminate\Validation\ValidationException::withMessages(['status' => __('Log the call first (Order management, or add a Call note below).')]);
+            throw ValidationException::withMessages(['status' => __('Log the call first (Order management, or add a Call note below).')]);
         }
 
         if ($data['to'] === 'confirmed' && $this->orders->hasUncheckedAdvance($order) && OrderStatus::map()[$order->status_id]['key'] !== 'hold') {
@@ -268,7 +282,7 @@ class OrderController extends Controller
             return back()->with('success', __(':no waits in On hold for the payment check, then goes to booking by itself.', ['no' => $order->order_no]));
         }
         if ($data['to'] === 'hold') {
-            app(\App\Services\Orders\DeskService::class)->checkHold($user, $order, $data['hold_expected_date'] ?? null, isset($data['reason_id']) ? (int) $data['reason_id'] : null);
+            app(DeskService::class)->checkHold($user, $order, $data['hold_expected_date'] ?? null, isset($data['reason_id']) ? (int) $data['reason_id'] : null);
         }
         $this->machine->transition($order, $data['to'], $user, 'user', $data['reason_id'] ?? null, $data['note'] ?? null, (int) $data['lock_version']);
         if ($data['to'] === 'hold' && ! empty($data['hold_expected_date'])) {
@@ -279,12 +293,30 @@ class OrderController extends Controller
     }
 
     /** Booked by mistake: back to Call; the parcel is deleted at the courier by hand. */
-    public function takeBack(Order $order, Request $request, \App\Services\Orders\DeskService $desk): RedirectResponse
+    public function takeBack(Order $order, Request $request, DeskService $desk): RedirectResponse
     {
         $data = $request->validate(['why' => ['required', 'string', 'min:5', 'max:300']]);
         $desk->takeBack($order, $request->user(), $data['why']);
 
         return back()->with('success', __(':no is back in Call. Delete its parcel at the courier, then press Deleted.', ['no' => $order->order_no]));
+    }
+
+    /** The customer cancelled after the courier took the parcel: the managers are asked to get it back. */
+    public function returnAsk(Order $order, Request $request, DeskService $desk): RedirectResponse
+    {
+        abort_unless(Order::visibleTo($request->user())->whereKey($order->id)->exists(), 403);
+        $data = $request->validate(['why' => ['required', 'string', 'min:5', 'max:300']]);
+        $desk->askReturn($order, $request->user(), $data['why']);
+
+        return back()->with('success', __('Return asked for :no. The managers are told to ask Steadfast.', ['no' => $order->order_no]));
+    }
+
+    /** A manager told Steadfast to return the parcel. */
+    public function courierTold(Order $order, Request $request, DeskService $desk): RedirectResponse
+    {
+        $desk->markCourierTold($order, $request->user());
+
+        return back()->with('success', __('Saved: Steadfast was told to return :no.', ['no' => $order->order_no]));
     }
 
     /** The COD was changed by hand in the courier's panel. */
@@ -306,7 +338,7 @@ class OrderController extends Controller
     }
 
     /** Screens with this order open check in here every few seconds (who else is on it, who is editing). */
-    public function presence(Order $order, Request $request, \App\Services\Orders\OrderPresence $presence): JsonResponse
+    public function presence(Order $order, Request $request, OrderPresence $presence): JsonResponse
     {
         abort_unless(Order::visibleTo($request->user())->whereKey($order->id)->exists(), 403);
         $data = $request->validate(['mode' => ['required', Rule::in(['view', 'edit', 'leave'])], 'take_over' => ['nullable', 'boolean']]);
@@ -329,7 +361,7 @@ class OrderController extends Controller
         if ($request->expectsJson()) {
             $entry = (object) ['note_type' => $data['type'], 'body' => $data['body'], 'user' => $request->user()->name, 'created_at' => now()];
 
-            return response()->json(['html' => view('components.timeline', ['entries' => [$entry], 'attributes' => new \Illuminate\View\ComponentAttributeBag])->render()]);
+            return response()->json(['html' => view('components.timeline', ['entries' => [$entry], 'attributes' => new ComponentAttributeBag])->render()]);
         }
 
         return back()->with('success', __('Note added.'));
@@ -378,7 +410,7 @@ class OrderController extends Controller
         $data = $request->validate(['date' => ['required', 'date', 'after_or_equal:today'], 'note' => ['required', 'string', 'min:3', 'max:500']]);
         $this->orders->advanceWillPayBy($order, $request->user(), $data['date'], $data['note']);
 
-        return back()->with('success', __('Noted. You are reminded on :d.', ['d' => \Illuminate\Support\Carbon::parse($data['date'])->format('d M')]));
+        return back()->with('success', __('Noted. You are reminded on :d.', ['d' => Carbon::parse($data['date'])->format('d M')]));
     }
 
     /** "Ask admin: process without advance". */
@@ -422,18 +454,18 @@ class OrderController extends Controller
         ]);
         $data['cancel'] = $request->boolean('cancel');
 
-        return back()->with('success', app(\App\Services\Customers\CustomerBlocker::class)->block($order, $request->user(), $data));
+        return back()->with('success', app(CustomerBlocker::class)->block($order, $request->user(), $data));
     }
 
     /** The IP a website order came from, read when the Block popup opens. */
-    public function blockInfo(Order $order): \Illuminate\Http\JsonResponse
+    public function blockInfo(Order $order): JsonResponse
     {
-        return response()->json(['ip' => app(\App\Services\Customers\CustomerBlocker::class)->ip($order)]);
+        return response()->json(['ip' => app(CustomerBlocker::class)->ip($order)]);
     }
 
     public function unblock(Order $order, Request $request): RedirectResponse
     {
-        return back()->with('success', app(\App\Services\Customers\CustomerBlocker::class)->unblock($order, $request->user()));
+        return back()->with('success', app(CustomerBlocker::class)->unblock($order, $request->user()));
     }
 
     /** Out of stock or pre-order: the moderator asks an admin to let it be confirmed without the stock. */
@@ -466,7 +498,7 @@ class OrderController extends Controller
             'zones' => DeliveryZone::where('is_active', true)->orderBy('sort_order')->pluck('name', 'id')->all(),
             'reasons' => StatusReason::options('amendment'),
             'policy' => OrderStatus::map()[$order->status_id]['edit_policy'],
-            'orderDiscount' => app(\App\Services\Orders\OrderEditor::class)->orderDiscount($order),
+            'orderDiscount' => app(OrderEditor::class)->orderDiscount($order),
             'paid' => (float) $order->advance_verified, // what the saved COD already takes off (OrderCalculator::applyPayments)
             'discountLimit' => (float) settings('orders.discount_limit'),
         ]);
@@ -478,7 +510,7 @@ class OrderController extends Controller
      * ones, so nothing they did is lost. Lines already on the order keep the
      * price they were sold at; new ones show today's online price.
      */
-    private function editLines(Order $order, ?array $typed): \Illuminate\Support\Collection
+    private function editLines(Order $order, ?array $typed): Collection
     {
         $sold = $order->items->keyBy('variant_id');
         // Pictures of every line in one query (sold lines and lines typed since).
@@ -495,7 +527,7 @@ class OrderController extends Controller
             $a = $about[$id] ?? null;
 
             return ['size_qty' => $a?->size_qty !== null ? (float) $a->size_qty : null, 'size_unit' => $a?->size_unit, 'packs' => (object) (json_decode((string) ($a?->packs ?? ''), true) ?: []),
-                'list' => $a && $a->regular_price !== null ? (float) (new \App\Models\VariantPrice((array) $a))->effective() : null];
+                'list' => $a && $a->regular_price !== null ? (float) (new VariantPrice((array) $a))->effective() : null];
         };
         // A custom line shows the item as listed (its name without the custom amount, today's listed price), so the
         // amount and price boxes under it are the one place that says what was sold.
@@ -526,7 +558,7 @@ class OrderController extends Controller
             } elseif ($v = $variants[$id] ?? null) {
                 $row = [
                     'variant_id' => $id, 'label' => $v->product.' · '.$v->variant, 'image' => $images[$id] ?? null, 'sub' => $v->sku,
-                    'price' => $v->regular_price === null ? 0.0 : (float) (new \App\Models\VariantPrice((array) $v))->effective(),
+                    'price' => $v->regular_price === null ? 0.0 : (float) (new VariantPrice((array) $v))->effective(),
                     'unit' => $v->unit, 'weight_g' => (int) $v->weight_g, 'qty' => 1.0, 'line_discount' => 0.0,
                 ] + $custom($id);
             } else {
@@ -544,7 +576,7 @@ class OrderController extends Controller
     public function amend(Order $order, Request $request, OrderEditor $editor): RedirectResponse|Response
     {
         $this->authorizeWork($order, $request->user());
-        if ($other = app(\App\Services\Orders\OrderPresence::class)->editorOtherThan($order->id, $request->user()->id)) {
+        if ($other = app(OrderPresence::class)->editorOtherThan($order->id, $request->user()->id)) {
             throw ValidationException::withMessages(['order' => __(':n is editing this order. Wait until they finish.', ['n' => $other['name']])]);
         }
         $data = $request->validate([
@@ -557,10 +589,10 @@ class OrderController extends Controller
             // A custom size on a line: another amount than the listed one, with its price typed (OrderService::customItem).
             'items.*.custom' => ['nullable', 'boolean'],
             'items.*.custom_qty' => ['nullable', 'numeric', 'gt:0', 'max:100000'],
-            'items.*.custom_unit' => ['nullable', Rule::in(array_keys(\App\Support\Units::CUSTOM))],
+            'items.*.custom_unit' => ['nullable', Rule::in(array_keys(Units::CUSTOM))],
             'items.*.custom_price' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
             'items.*.pack_qty' => ['nullable', 'numeric', 'gt:0', 'max:1000000'],
-            'items.*.pack_of' => ['nullable', Rule::in(\App\Support\Units::PACK_OF)],
+            'items.*.pack_of' => ['nullable', Rule::in(Units::PACK_OF)],
             'order_discount' => ['nullable', 'numeric', 'min:0'],
             'ship_name' => ['required', 'string', 'max:150'],
             'ship_phone' => ['required', 'string', 'max:20'],
@@ -618,14 +650,14 @@ class OrderController extends Controller
         abort_unless(Order::visibleTo($request->user())->whereKey($order->id)->exists(), 403);
         if ($order->courier_mismatch_at) {
             $order->forceFill(['courier_mismatch_at' => null])->save(); // the checked amount stays, so the same news does not block again
-            app(\App\Services\Orders\OrderService::class)->note($order, 'courier', __('Courier COD difference checked by :n.', ['n' => $request->user()->name]), $request->user());
+            app(OrderService::class)->note($order, 'courier', __('Courier COD difference checked by :n.', ['n' => $request->user()->name]), $request->user());
         }
 
         return back()->with('success', __('Checked. The parcel can be handed over.'));
     }
 
     /** Two open orders of one customer in one parcel: this order's items go into the other, this one is cancelled. */
-    public function merge(Order $order, Request $request, \App\Services\Orders\OrderMerger $merger): RedirectResponse
+    public function merge(Order $order, Request $request, OrderMerger $merger): RedirectResponse
     {
         $this->authorizeWork($order, $request->user());
         $data = $request->validate(['into' => ['required', 'integer']]);
@@ -638,7 +670,7 @@ class OrderController extends Controller
     private function authorizeWork(Order $order, User $user): void
     {
         // One order at a time: an order waiting its turn in someone's hand is worked after the one before it.
-        if ($order->moderator_id === $user->id && ($first = app(\App\Services\Orders\DeskService::class)->lockedBehind($order))) {
+        if ($order->moderator_id === $user->id && ($first = app(DeskService::class)->lockedBehind($order))) {
             abort(409, __('One order at a time: finish :no first.', ['no' => $first]));
         }
         abort_unless(Order::visibleTo($user)->whereKey($order->id)->exists(), 403);
@@ -659,13 +691,13 @@ class OrderController extends Controller
      * webhook or the 10-minute sweep. The last 24 hours, through the same
      * intake, so nothing comes in twice and nothing here is touched without news.
      */
-    public function syncWebsite(Request $request, \App\Services\Orders\WooOrderSweep $sweep): RedirectResponse
+    public function syncWebsite(Request $request, WooOrderSweep $sweep): RedirectResponse
     {
-        if (! \Illuminate\Support\Facades\Cache::add('woo:sync:manual', 1, 30)) {
+        if (! Cache::add('woo:sync:manual', 1, 30)) {
             return back()->with('error', __('Synced a moment ago. Try again in half a minute.'));
         }
         $r = $sweep->sync(24);
-        app(\App\Services\ActivityLogger::class)->log('orders.website_sync', null, null, ['new' => $r['new'], 'updated' => $r['updated'], 'checked' => $r['checked']]);
+        app(ActivityLogger::class)->log('orders.website_sync', null, null, ['new' => $r['new'], 'updated' => $r['updated'], 'checked' => $r['checked']]);
 
         return match (true) {
             $r['error'] !== null => back()->with('error', $r['error']),

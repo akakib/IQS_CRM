@@ -8,7 +8,9 @@ use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\Courier\CourierUpdateProcessor;
 use App\Services\Courier\Data\BookingRequest;
+use App\Services\Courier\Data\CourierUpdate;
 use App\Services\Courier\FakeCourierDriver;
 use App\Services\Orders\DeskService;
 use App\Services\Orders\OrderEditor;
@@ -789,6 +791,58 @@ class DeskTest extends TestCase
         // All orders finds an order by its CN (even a deleted older parcel), and only that order.
         $this->actingAs($manager)->get('/orders')->assertSee($b->order_no);
         $this->get('/orders?q='.$cn)->assertSee($a->order_no)->assertDontSee($b->order_no);
+    }
+
+    public function test_a_customer_cancel_after_handover_asks_the_managers_to_get_the_parcel_back(): void
+    {
+        $machine = app(OrderStateMachine::class);
+        $o = $this->web();
+        $machine->transition($o, 'record_verified', null, 'rule');
+        $this->desk()->assign($o->id, $this->mahim->id, 'claimed');
+        $this->actingAs($this->mahim);
+        $this->act($o, 'confirm');
+        $cn = DB::table('shipments')->where('order_id', $o->id)->value('consignment_id');
+        $manager = User::factory()->create(['name' => 'Boss']);
+        $role = $this->role(['orders.view' => 'all', 'orders.edit', 'orders.approve'], [], 'Manager');
+        $role->forceFill(['system_key' => 'manager'])->save();
+        $manager->roles()->attach($role->id);
+        app(PermissionService::class)->bump();
+
+        // Not with the courier yet: no button, and the service refuses.
+        $this->get("/orders/{$o->id}")->assertDontSee('Customer cancelled: ask courier to return');
+        $this->post("/orders/{$o->id}/return-ask", ['why' => 'Customer changed mind'])->assertSessionHasErrors('why');
+
+        foreach (['packed', 'ready_for_pickup', 'handed_over'] as $to) {
+            $machine->transition($o->fresh(), $to, null, 'system');
+        }
+        $this->get("/orders/{$o->id}")->assertSee('Customer cancelled: ask courier to return');
+        $this->post("/orders/{$o->id}/return-ask", ['why' => 'no'])->assertSessionHasErrors('why'); // too short
+        $this->post("/orders/{$o->id}/return-ask", ['why' => 'Customer changed mind'])->assertSessionHas('success');
+        $o->refresh();
+        $this->assertNotNull($o->return_asked_at);
+        $this->assertSame($this->mahim->id, (int) $o->return_asked_by);
+        $this->assertSame('handed_over', $this->key($o)); // the courier still has it: only Steadfast can cancel
+        $title = "Tell Steadfast to return {$o->order_no} (CN {$cn})";
+        $this->assertDatabaseHas('app_notifications', ['title' => $title, 'user_id' => $manager->id]);
+        $this->assertDatabaseMissing('app_notifications', ['title' => $title, 'user_id' => $this->mahim->id]);
+        $this->post("/orders/{$o->id}/return-ask", ['why' => 'Customer changed mind'])->assertSessionHasErrors('why'); // asked once
+
+        // The moderator sees the banner but cannot press Told courier; the manager can, once.
+        $this->get("/orders/{$o->id}")->assertSee('Return asked: the customer cancelled')->assertDontSee('Told courier</button>', false);
+        $this->post("/orders/{$o->id}/courier-told")->assertForbidden();
+        $this->actingAs($manager)->get("/orders/{$o->id}")->assertSee('Told courier');
+        $this->post("/orders/{$o->id}/courier-told")->assertSessionHas('success');
+        $this->assertSame($manager->id, (int) $o->fresh()->courier_told_by);
+        $this->post("/orders/{$o->id}/courier-told")->assertSessionHasErrors('order');
+        $this->get("/orders/{$o->id}")->assertSee('Steadfast told by Boss');
+
+        // Delivered anyway: the managers hear at once.
+        $machine->transition($o->fresh(), 'in_transit', null, 'system');
+        $id = DB::table('courier_events')->insertGetId(['courier' => 'fake', 'consignment_id' => $cn, 'notification_type' => 'resync', 'payload' => '{}', 'created_at' => now()]);
+        app(CourierUpdateProcessor::class)->apply(new CourierUpdate('delivery_status', $cn, $o->order_no, 'delivered'), $id);
+        $this->assertSame('delivered', $this->key($o));
+        $this->assertDatabaseHas('app_notifications', ['title' => "Return was asked but {$o->order_no} was delivered", 'user_id' => $manager->id]);
+        $this->get("/orders/{$o->id}")->assertDontSee('Return asked: the customer cancelled');
     }
 
     public function test_payments_page_checks_advances_and_a_cod_change_after_booking_goes_to_the_courier(): void

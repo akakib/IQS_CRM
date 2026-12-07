@@ -365,3 +365,5 @@ Built by the **Top5Way** team.
 | Lead developer | Hijbullah |
 | Developer | Enan |
 | Junior developers | Mitun, Tonmoy |
+
+- 2026-12-07: Packers get a popup (Bangla, beep, 30s pulse) on /packaging when an order they hold is cancelled or taken back (notification order_unpack_needed). Customer cancelled after handover: x-return-ask on the order page (orders.return-ask, orders.courier-told; orders.return_asked_* and courier_told_* columns; notification courier_return_needed to managers; a delivery after the ask alerts them too).

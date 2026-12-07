@@ -223,6 +223,8 @@ Route::middleware('auth')->group(function () {
     Route::post('/orders/{order}/presence', [OrderController::class, 'presence'])->middleware('can:orders.view')->name('orders.presence');
     Route::post('/orders/{order}/cod-updated', [OrderController::class, 'codUpdated'])->middleware('can:orders.edit')->name('orders.cod-updated');
     Route::post('/orders/{order}/courier-cancelled', [OrderController::class, 'courierCancelled'])->middleware('can:orders.edit')->name('orders.courier-cancelled');
+    Route::post('/orders/{order}/return-ask', [OrderController::class, 'returnAsk'])->middleware('can:orders.edit')->name('orders.return-ask');
+    Route::post('/orders/{order}/courier-told', [OrderController::class, 'courierTold'])->middleware('can:orders.approve')->name('orders.courier-told');
     Route::post('/orders/{order}/take-back', [OrderController::class, 'takeBack'])->middleware('can:orders.edit')->name('orders.take-back');
     Route::get('/orders/{order}/edit', [OrderController::class, 'edit'])->middleware('can:orders.edit')->name('orders.edit');
     Route::post('/orders/{order}/amend', [OrderController::class, 'amend'])->middleware('can:orders.edit')->name('orders.amend');

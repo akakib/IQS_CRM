@@ -6,9 +6,13 @@ use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Services\Courier\Data\CourierUpdate;
 use App\Services\NotificationService;
+use App\Services\Orders\DeliveryIssueService;
+use App\Services\Orders\DeskService;
 use App\Services\Orders\OrderService;
 use App\Services\Orders\OrderStateMachine;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Applies one courier update (webhook or re-sync) to its order:
@@ -136,7 +140,7 @@ class CourierUpdateProcessor
             $this->openIssue($order, $shipment, self::ISSUE_TYPE[$status] ?? 'other', match (true) {
                 $handover !== null => __('Handed to :r on :d, but Steadfast says unknown. Ask Steadfast support and the rider where the parcel is.', [
                     'r' => $handover->rider_name ? __('rider :n', ['n' => trim($handover->rider_name.' '.($handover->rider_phone ?? ''))]) : __('the rider'),
-                    'd' => \Illuminate\Support\Carbon::parse($handover->created_at)->format('d M, g:i A')]),
+                    'd' => Carbon::parse($handover->created_at)->format('d M, g:i A')]),
                 $status === 'unknown' => __('The parcel was not found at Steadfast. Check whether it was a test order or a wrong entry.'),
                 default => __('Courier status: :s', ['s' => str_replace('_', ' ', $status)]),
             }, $handover !== null);
@@ -157,7 +161,7 @@ class CourierUpdateProcessor
             $this->notifications->send('delivery_issue', __(':no: courier says :s', ['no' => $order->order_no, 's' => str_replace('_', ' ', $target)]),
                 __('The order is :o. Check the parcel (and the money) with the courier.', ['o' => $current['name']]), [
                     'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'priority' => 'urgent',
-                    'user_ids' => app(\App\Services\Orders\DeskService::class)->managerIds(),
+                    'user_ids' => app(DeskService::class)->managerIds(),
                 ]);
             $this->mark($eventId, null);
 
@@ -178,11 +182,19 @@ class CourierUpdateProcessor
 
         try {
             $this->applyStatus($order, $current, $target, $u, $shipment);
-        } catch (\Illuminate\Validation\ValidationException $e) {
+        } catch (ValidationException $e) {
             $this->openIssue($order, $shipment, 'other', __('Courier status :s could not be applied while the order is :o.', ['s' => str_replace('_', ' ', $status), 'o' => $current['name']]));
             $this->mark($eventId, $e->getMessage());
 
             return 'issue_opened';
+        }
+        // A return was asked (the customer cancelled after handover) but the rider delivered it anyway: the managers hear at once.
+        if ($order->return_asked_at && in_array($target, ['delivered', 'partial_delivered'], true)) {
+            $this->notifications->send('courier_return_needed', __('Return was asked but :no was delivered', ['no' => $order->order_no]),
+                __('The customer had cancelled and a return was asked, yet Steadfast says :s. Check with the customer and Steadfast.', ['s' => str_replace('_', ' ', $target)]), [
+                    'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'priority' => 'urgent',
+                    'user_ids' => app(DeskService::class)->managerIds(), 'only' => true,
+                ]);
         }
         $this->mark($eventId, null);
 
@@ -257,7 +269,7 @@ class CourierUpdateProcessor
         if ($open) {
             return;
         }
-        $owner = app(\App\Services\Orders\DeliveryIssueService::class)->whoHandles($order); // at work now, or the managers
+        $owner = app(DeliveryIssueService::class)->whoHandles($order); // at work now, or the managers
         $id = DB::table('delivery_issues')->insertGetId([
             'order_id' => $order->id, 'shipment_id' => $shipment->id, 'issue_type' => $type, 'note' => $note,
             'opened_by' => null, 'assigned_to' => $owner,
@@ -268,8 +280,8 @@ class CourierUpdateProcessor
         $this->notifications->send('delivery_issue', __(':no: :n', ['no' => $order->order_no, 'n' => $note]), $order->ship_name, [
             'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'order_moderator_id' => $owner,
             'group_key' => 'delivery_issue:'.$order->id,
-        ] + ($urgentToManagers ? ['priority' => 'urgent', 'user_ids' => array_values(array_unique(array_filter(array_merge(app(\App\Services\Orders\DeskService::class)->managerIds(), [$owner]))))] : [])
-          + ($owner ? [] : ['user_ids' => app(\App\Services\Orders\DeskService::class)->managerIds()]));
+        ] + ($urgentToManagers ? ['priority' => 'urgent', 'user_ids' => array_values(array_unique(array_filter(array_merge(app(DeskService::class)->managerIds(), [$owner]))))] : [])
+          + ($owner ? [] : ['user_ids' => app(DeskService::class)->managerIds()]));
     }
 
     /** Before delivery the courier's COD must be ours; a different one means the parcel was changed outside IQS. */
@@ -287,7 +299,7 @@ class CourierUpdateProcessor
         $this->notifications->send('delivery_issue', __(':no: courier COD differs', ['no' => $order->order_no]),
             __('Steadfast ৳:c, order ৳:o. Check what the customer wants and fix the order.', ['c' => number_format($u->codAmount), 'o' => number_format((float) $order->cod_amount)]), [
                 'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'priority' => 'urgent',
-                'user_ids' => array_values(array_unique(array_filter([$order->moderator_id, ...app(\App\Services\Orders\DeskService::class)->managerIds()]))),
+                'user_ids' => array_values(array_unique(array_filter([$order->moderator_id, ...app(DeskService::class)->managerIds()]))),
             ]);
     }
 

@@ -217,7 +217,7 @@ class PackagingController extends Controller
                 'filter' => $filter, 'search' => $search, 'queue' => $queue, 'packed' => $packed, 'counts' => $counts, 'heldInShop' => $held,
                 'nextBatch' => $user->can('packaging.create') ? app(BatchService::class)->nextUp($user) : null,
                 'toUnpack' => DB::table('orders as o')->leftJoin('users as p', 'p.id', '=', 'o.unpack_packer_id')->whereNotNull('o.unpack_needed_at')
-                    ->orderBy('o.unpack_needed_at')->limit(50)->get(['o.id', 'o.order_no', 'o.unpack_needed_at', 'o.unpack_packer_id', 'p.name as packer']),
+                    ->orderBy('o.unpack_needed_at')->limit(50)->get(['o.id', 'o.order_no', 'o.unpack_needed_at', 'o.unpack_packer_id', 'o.taken_back_at', 'p.name as packer']),
                 // What changed last, for orders whose label is out of date (one query for the orders on the page; the card shows it only then).
                 'changed' => $ids->isEmpty() ? collect() : DB::table('order_notes')->whereIn('order_id', $ids)->where('note_type', 'amendment')
                     ->orderBy('id')->pluck('body', 'order_id'),
@@ -320,7 +320,20 @@ class PackagingController extends Controller
     {
         $counts = app(PackingQueue::class)->counts($request->user());
 
-        return response()->json(['sig' => implode('-', [$counts['all'], $counts['red'], $counts['waiting'], $counts['mine'], DB::table('orders')->whereNotNull('unpack_needed_at')->count()])]);
+        return response()->json(['sig' => implode('-', [$counts['all'], $counts['red'], $counts['waiting'], $counts['mine'], DB::table('orders')->whereNotNull('unpack_needed_at')->count()]),
+            'unpack' => self::boxesToOpenFor($request->user()->id)]);
+    }
+
+    /**
+     * The boxes this packer must open now (theirs, or nobody's): the packer page pops them up at once (owner 2026-12-07).
+     *
+     * @return list<array{id: int, no: string, taken_back: bool, url: string}>
+     */
+    public static function boxesToOpenFor(int $userId): array
+    {
+        return DB::table('orders')->whereNotNull('unpack_needed_at')->where(fn ($q) => $q->whereNull('unpack_packer_id')->orWhere('unpack_packer_id', $userId))
+            ->orderBy('unpack_needed_at')->limit(20)->get(['id', 'order_no', 'taken_back_at'])
+            ->map(fn ($o) => ['id' => (int) $o->id, 'no' => $o->order_no, 'taken_back' => (bool) $o->taken_back_at, 'url' => route('packaging.unpacked', $o->id)])->all();
     }
 
     /** Today's on-duty packers (replaces the list). */

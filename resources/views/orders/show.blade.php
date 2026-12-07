@@ -33,6 +33,7 @@
     <x-cod-update :order="$order" />
     <x-courier-cancel :order="$order" />
     <x-take-back :order="$order" class="mb-3" />
+    <x-return-ask :order="$order" class="mb-3" />
     <x-after-sale :order="$order" class="mb-3" />
     <x-advance-wait :order="$order" />
     <x-stock-issue :order="$order" />

@@ -310,5 +310,43 @@
             </div>
         </form>
     </div>
+
+    {{-- A box to open (owner 2026-12-07): an order with this packer (or with nobody) was cancelled or taken back. It pops
+         up at once, here and within 30 seconds of the cancel (packaging.pulse), with a short sound once the page was
+         tapped (the browser's rule). In Bangla, as the packer's Done popup. Later hides it until the page opens again;
+         the red Undo pack tab keeps it. --}}
+    <div x-data="{
+            list: @js(\App\Http\Controllers\PackagingController::boxesToOpenFor(auth()->id())), later: [], box: null,
+            init() { this.pick(); setInterval(() => this.poll(), 30000) },
+            async poll() {
+                if (document.hidden) return;
+                try { const d = await (await fetch(@js(route('packaging.pulse')), { headers: { Accept: 'application/json' } })).json(); this.list = d.unpack || [] } catch (e) { return }
+                this.pick();
+            },
+            pick() {
+                const next = this.list.find(b => !this.later.includes(b.id)) || null;
+                if (next && next.id !== this.box?.id) this.beep();
+                this.box = next;
+            },
+            beep() {
+                try {
+                    const c = new (window.AudioContext || window.webkitAudioContext)(), o = c.createOscillator(), g = c.createGain();
+                    o.frequency.value = 880; g.gain.setValueAtTime(0.3, c.currentTime); g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + 0.7);
+                    o.connect(g); g.connect(c.destination); o.start(); o.stop(c.currentTime + 0.7);
+                } catch (e) {}
+            },
+        }" x-show="box" x-cloak class="fixed inset-0 z-[90] flex items-end justify-center sm:items-center sm:px-4">
+        <div class="absolute inset-0 bg-black/50"></div>
+        <div class="relative w-full max-w-md rounded-t-2xl border-t-4 border-red-600 bg-white p-5 shadow-xl sm:rounded-2xl sm:border-4">
+            <p class="text-2xl font-bold text-red-700"><span x-text="box?.no"></span> <span x-text="box?.taken_back ? 'ফেরত নেওয়া হয়েছে' : 'ক্যান্সেল হয়েছে'"></span></p>
+            <p class="mt-2 text-lg text-gray-800">বক্স খুলে মাল তাকে ফেরত রাখুন। এই পার্সেল পাঠাবেন না।</p>
+            <p x-show="list.length > 1" class="mt-1 text-sm text-gray-500" x-text="'আরও ' + (list.length - 1) + 'টা বক্স খুলতে হবে'"></p>
+            <form method="POST" :action="box?.url" class="mt-5 grid grid-cols-2 gap-2">
+                @csrf
+                <button type="button" @click="later.push(box.id); pick()" class="h-12 rounded-xl border border-gray-300 text-base text-gray-700">পরে করব</button>
+                <button class="lockable h-12 rounded-xl bg-red-600 text-base font-semibold text-white hover:bg-red-700">মাল ফেরত রেখেছি</button>
+            </form>
+        </div>
+    </div>
 </div>
 </x-layouts.app>

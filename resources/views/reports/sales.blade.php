@@ -33,7 +33,7 @@
         bars: {{ \Illuminate\Support\Js::from($bars) }},
         items: {{ \Illuminate\Support\Js::from($items) }},
         get max() { return Math.max(1, ...this.bars.map(b => b[this.metric])) },
-        get top() { const k = this.itemMetric; return [...this.items].sort((a, b) => b[k] - a[k]).slice(0, 10) },
+        get top() { const k = this.itemMetric; return [...this.items].sort((a, b) => b[k] - a[k]).slice(0, 15) },
         barText(b) { const v = b[this.metric]; return ! v ? '' : this.metric === 'money' ? (v >= 1000 ? (v / 1000).toFixed(@js($by === 'hour' ? 0 : 1)) + 'k' : Math.round(v)) : v },
         async show(params, title) {
             this.params = params; this.q = ''; this.page = 1; this.pages = 1;

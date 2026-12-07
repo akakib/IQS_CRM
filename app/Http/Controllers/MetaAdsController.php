@@ -34,10 +34,19 @@ class MetaAdsController extends Controller
     {
         $data = $request->validate(['token' => ['required', 'string', 'min:30', 'max:1000', 'regex:/^\S+$/']],
             ['token.regex' => __('The token is one long word: take out spaces or line breaks.'), 'token.min' => __('This is too short for a Meta token. Copy the whole token.')]);
-        MetaToken::put(trim($data['token']), $request->user()->id);
+        $token = trim($data['token']);
+        $rows = $this->reach($token);
+        $tried = collect($rows)->filter(fn ($r) => $r['id']);
+        $back = to_route('settings.meta-ads')->with('metaCheck', ['at' => now()->format('d M, h:i A'), 'rows' => $rows]);
+        // A token Meta refuses for every account is not kept (the one before stays): a "saved" that pulls nothing
+        // would fail quietly every 3 hours.
+        if ($tried->isNotEmpty() && $tried->where('ok', true)->isEmpty()) {
+            return $back->with('error', __('Token not saved: Meta did not accept it for any ad account (:e). Copy the whole token again.', ['e' => $tried->first()['text']]));
+        }
+        MetaToken::put($token, $request->user()->id);
         $logger->log('meta_ads.token_saved', null, null, ['by' => $request->user()->name]);
 
-        return $this->check()->with('success', __('Token saved.'));
+        return $back->with('success', __('Token saved.'));
     }
 
     /** Reads every active Meta ad account that has its id with the token. One small call per account. */
@@ -47,23 +56,30 @@ class MetaAdsController extends Controller
         if (! $token) {
             return to_route('settings.meta-ads')->with('error', __('No token yet. Paste it first.'));
         }
+
+        return to_route('settings.meta-ads')->with('metaCheck', ['at' => now()->format('d M, h:i A'), 'rows' => $this->reach($token)]);
+    }
+
+    /** @return array<int, array{ok: bool, id: bool, text: string}> by ad account */
+    private function reach(string $token): array
+    {
         $driver = new MetaAdsDriver($token);
         $results = [];
         foreach (DB::table('ad_accounts')->where('platform', 'meta')->where('is_active', true)->orderBy('name')->get() as $a) {
             if (! $a->external_id) {
-                $results[$a->id] = ['ok' => false, 'text' => __('No account ID. Add it on Marketing (Edit beside the account).')];
+                $results[$a->id] = ['ok' => false, 'id' => false, 'text' => __('No account ID. Add it on Marketing (Edit beside the account).')];
 
                 continue;
             }
             try {
                 $m = $driver->account($a);
-                $results[$a->id] = ['ok' => true, 'text' => trim($m['name'].' · '.$m['currency'].' · '.__(self::STATUS[$m['status']] ?? 'Status '.$m['status']))];
+                $results[$a->id] = ['ok' => true, 'id' => true, 'text' => trim($m['name'].' · '.$m['currency'].' · '.__(self::STATUS[$m['status']] ?? 'Status '.$m['status']))];
             } catch (Throwable $e) {
-                $results[$a->id] = ['ok' => false, 'text' => $e->getMessage()];
+                $results[$a->id] = ['ok' => false, 'id' => true, 'text' => $e->getMessage()];
             }
         }
 
-        return to_route('settings.meta-ads')->with('metaCheck', ['at' => now()->format('d M, h:i A'), 'rows' => $results]);
+        return $results;
     }
 
     public function forget(Request $request, ActivityLogger $logger): RedirectResponse

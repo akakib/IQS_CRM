@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\User;
 use App\Services\Marketing\MetaToken;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -23,6 +24,12 @@ class MetaAdsTokenTest extends TestCase
         $one = DB::table('ad_accounts')->insertGetId(['platform' => 'meta', 'name' => 'T5 TEST One', 'external_id' => 'act_111', 'timezone' => 'Asia/Dhaka', 'is_active' => true]);
         $two = DB::table('ad_accounts')->insertGetId(['platform' => 'meta', 'name' => 'T5 TEST Two', 'external_id' => '222', 'timezone' => 'Asia/Dhaka', 'is_active' => true]);
         $none = DB::table('ad_accounts')->insertGetId(['platform' => 'meta', 'name' => 'T5 TEST No id', 'timezone' => 'Asia/Dhaka', 'is_active' => true]);
+        // A token Meta refuses for every account is not kept, and the reason is said.
+        Http::fake(['graph.facebook.com/*' => Http::response(['error' => ['message' => 'Malformed access token']], 400)]);
+        $this->actingAs($owner)->post('/settings/meta-ads', ['token' => 'EAAT5TESTwrong0123456789abcdefghijklmnop'])
+            ->assertSessionHas('error', 'Token not saved: Meta did not accept it for any ad account (Malformed access token). Copy the whole token again.');
+        $this->assertNull(MetaToken::get());
+        Http::swap(new Factory);
         Http::fake([
             'graph.facebook.com/*/act_111/insights*' => Http::response(['data' => [['date_start' => today()->toDateString(), 'spend' => '12.50', 'impressions' => '1000', 'clicks' => '20']]]),
             'graph.facebook.com/*/act_111*' => Http::response(['name' => 'IQS-One', 'currency' => 'USD', 'account_status' => 1]),

@@ -17,12 +17,7 @@
     $retPct = $all['orders'] ? (int) round($all['ret'] / $all['orders'] * 100) : 0;
     // One row per product, its sizes added together (owner 2026-12-08); the name alone, as the sizes are in it.
     $byProduct = app(SalesReport::class)->byProduct($products);
-    // Under the name: the amount in grams or ml only (owner 2026-12-08: a pack count across sizes, with custom amounts
-    // as part packs, reads wrong; grams are always right), with the pieces that have no size beside it. An item with
-    // no size at all says its qty.
-    $itemLine = fn (array $p) => $p['grams'] + $p['ml'] > 0
-        ? SalesReport::small($p['grams'], $p['ml']).($p['pcs'] > 0 ? ' · '.__(':n pcs with no size', ['n' => $num($p['pcs'])]) : '')
-        : ($p['qty'] > 0 ? __('Qty :n', ['n' => $num($p['qty'])]) : '-');
+    $itemLine = fn (array $p) => SalesReport::amountLine($p); // grams (kg) or ml (L) under the name
     $items = $byProduct->map(fn ($p) => ['id' => $p['product_id'], 'name' => $p['name'], 'image' => $p['image'],
         'money' => $p['money'], 'amount' => $p['grams'] + $p['ml'],
         'moneyText' => $money($p['money']), 'amountText' => $itemLine($p),

@@ -58,11 +58,9 @@ class HomeMoney
      */
     private function products(string $from, string $to): array
     {
-        $selling = DB::table('order_items as i')->joinSub($this->sales->stage('confirmed', $from, $to), 's', 's.order_id', '=', 'i.order_id')
-            ->join('product_variants as v', 'v.id', '=', 'i.variant_id')->join('products as p', 'p.id', '=', 'v.product_id')
-            ->groupBy('i.variant_id', 'p.name', 'v.name', 'p.image_url')
-            ->selectRaw('p.name, v.name as variant, p.image_url, COUNT(DISTINCT i.order_id) as orders, SUM(i.line_total) as money')
-            ->orderByDesc('money')->get();
+        // One row per product, all its sizes together, with how much went out (owner 2026-12-08: this list is to read
+        // the stock, so the grams, not the orders). The same rows as Sales report > Top items.
+        $selling = $this->sales->byProduct($this->sales->products('confirmed', $from, $to));
 
         $out = DB::table('product_variants as v')->join('products as p', 'p.id', '=', 'v.product_id')
             ->where('v.availability_status', 'out_of_stock')->where('p.status', 'active');

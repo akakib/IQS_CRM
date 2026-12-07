@@ -238,6 +238,20 @@ class SalesReport
     }
 
     /**
+     * The line under a product (from byProduct): its grams or ml (owner 2026-12-08: a pack count across sizes, with
+     * custom amounts as part packs, reads wrong; grams are always right), with the pieces that have no size beside
+     * it. A product with no size at all says its qty. Sales report Items and the Dashboard both show it.
+     */
+    public static function amountLine(array $p): string
+    {
+        $n = fn (float $x) => rtrim(rtrim(number_format($x, 3), '0'), '.');
+
+        return $p['grams'] + $p['ml'] > 0
+            ? self::small($p['grams'], $p['ml']).($p['pcs'] > 0 ? ' · '.__(':n pcs with no size', ['n' => $n($p['pcs'])]) : '')
+            : ($p['qty'] > 0 ? __('Qty :n', ['n' => $n($p['qty'])]) : '-');
+    }
+
+    /**
      * "13,000 g (13 kg)", "1,080 g (1.08 kg)", "600 ml (0.6 L)": the small unit first, the kilos or litres beside it in
      * brackets (owner 2026-12-08). Both exact, never rounded.
      */

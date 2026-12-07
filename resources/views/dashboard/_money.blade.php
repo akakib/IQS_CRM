@@ -179,17 +179,17 @@
         <div x-show="tab === 'selling'">
             @if ($money['sellingCount'])
                 <p class="mb-1 text-xs text-gray-500">{{ $money['sellingCount'] > count($money['selling'])
-                    ? __('Top :t of :n items sold, by money', ['t' => count($money['selling']), 'n' => number_format($money['sellingCount'])])
-                    : trans_choice(':n item sold|:n items sold', $money['sellingCount'], ['n' => number_format($money['sellingCount'])]) }}</p>
+                    ? __('Top :t of :n products sold, by money', ['t' => count($money['selling']), 'n' => number_format($money['sellingCount'])])
+                    : trans_choice(':n product sold|:n products sold', $money['sellingCount'], ['n' => number_format($money['sellingCount'])]) }}</p>
             @endif
             @forelse ($money['selling'] as $p)
                 <div class="flex items-center gap-3 border-b border-gray-100 py-2 last:border-0">
-                    {!! $thumb($p->image_url) !!}
+                    {!! $thumb($p['image']) !!}
                     <span class="min-w-0 flex-1">
-                        <span class="block truncate text-sm font-medium text-gray-900">{{ $p->name }}{{ $p->variant !== 'Default' ? ' · '.$p->variant : '' }}</span>
-                        <span class="block text-xs text-gray-500">{{ trans_choice(':n order|:n orders', $p->orders, ['n' => number_format($p->orders)]) }}</span>
+                        <span class="block truncate text-sm font-medium text-gray-900">{{ $p['name'] }}</span>
+                        <span class="block text-xs text-gray-500">{{ \App\Services\Reports\SalesReport::amountLine($p) }}</span>
                     </span>
-                    <span class="shrink-0 text-sm font-semibold tabular-nums text-gray-800">{{ $tk($p->money) }}</span>
+                    <span class="shrink-0 text-sm font-semibold tabular-nums text-gray-800">{{ $tk($p['money']) }}</span>
                 </div>
             @empty
                 <p class="py-4 text-sm text-gray-500">{{ __('Nothing confirmed in these dates.') }}</p>

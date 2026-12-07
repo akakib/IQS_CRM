@@ -237,12 +237,16 @@ class SalesReport
         })->sortByDesc('money')->values();
     }
 
-    /** "13,000 g", "1,080 g", "600 ml", "83.25 g": always the small unit, never rounded into kilos. */
+    /**
+     * "13,000 g (13 kg)", "1,080 g (1.08 kg)", "600 ml (0.6 L)": the small unit first, the kilos or litres beside it in
+     * brackets (owner 2026-12-08). Both exact, never rounded.
+     */
     public static function small(float $grams, float $ml = 0): string
     {
-        $n = fn (float $x) => rtrim(rtrim(number_format($x, 2), '0'), '.');
+        $n = fn (float $x, int $dp) => rtrim(rtrim(number_format($x, $dp), '0'), '.');
+        $one = fn (float $x, string $small, string $big) => $n($x, 2).' '.$small.' ('.$n($x / 1000, 5).' '.$big.')';
 
-        return collect([$grams > 0 ? $n($grams).' g' : null, $ml > 0 ? $n($ml).' ml' : null])->filter()->join(' · ');
+        return collect([$grams > 0 ? $one($grams, 'g', 'kg') : null, $ml > 0 ? $one($ml, 'ml', 'L') : null])->filter()->join(' · ');
     }
 
     /** By hour (one day picked), by day or by month: orders, money, grams and ml at this step. Newest first. */

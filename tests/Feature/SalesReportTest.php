@@ -412,11 +412,12 @@ class SalesReportTest extends TestCase
         // Nothing lost or counted twice: the rows add up to the item lines, to the paisa and the gram.
         $this->assertSame(round((float) DB::table('order_items')->sum('line_total'), 2), round($rows->sum('money'), 2));
         $this->assertSame((float) $products->sum('grams'), $rows->sum('grams'));
-        $this->assertSame(['3,290 g', '1,500 ml', '40.5 g', ''], [SalesReport::small(3290), SalesReport::small(0, 1500), SalesReport::small(40.5), SalesReport::small(0)]);
+        $this->assertSame(['3,290 g (3.29 kg)', '1,500 ml (1.5 L)', '40.5 g (0.0405 kg)', '7,740,568.8 g (7,740.5688 kg) · 250 ml (0.25 L)', ''],
+            [SalesReport::small(3290), SalesReport::small(0, 1500), SalesReport::small(40.5), SalesReport::small(7740568.8, 250), SalesReport::small(0)]);
 
         // The page: the name once, without a size; the amount in grams under it.
         $page = $this->actingAs($owner)->get(route('sales-report.index', ['tab' => 'items']))->assertOk();
-        $page->assertSee('3,290 g · 2 pcs with no size')->assertSee('1,500 ml')->assertSee('1,000 g')->assertSee('Some sizes out')->assertDontSee('Dry Fig · 250g')->assertSee('All items (3)')
+        $page->assertSee('3,290 g (3.29 kg) · 2 pcs with no size')->assertSee('1,500 ml (1.5 L)')->assertSee('1,000 g (1 kg)')->assertSee('Some sizes out')->assertDontSee('Dry Fig · 250g')->assertSee('All items (3)')
             ->assertDontSee('Qty 8.4')->assertDontSee('Qty 3 ·'); // grams only: a pack count across sizes (0.4 of a pack) is not shown
         // Tapping a product lists the orders that had any of its sizes.
         $this->get(route('sales-report.orders', ['from' => today()->toDateString(), 'to' => today()->toDateString(), 'stage' => 'confirmed', 'product' => $fig['product_id']]), ['X-Requested-With' => 'XMLHttpRequest'])->assertOk();

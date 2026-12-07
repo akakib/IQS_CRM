@@ -66,6 +66,8 @@ const SCROLL_KEY = 'iqs_scroll_back';
 function rememberScroll() {
     try {
         sessionStorage.setItem(SCROLL_KEY, JSON.stringify({ path: location.pathname + location.search, y: window.scrollY, at: Date.now() }));
+        // The open in-page tab (#vendors): the page that comes back after a save has no #, so the tabs read this.
+        if (location.hash) sessionStorage.setItem('iqs_tab_back', JSON.stringify({ path: location.pathname + location.search, hash: location.hash.slice(1), at: Date.now() }));
     } catch (e) {}
 }
 

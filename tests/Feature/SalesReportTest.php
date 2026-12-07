@@ -353,4 +353,72 @@ class SalesReportTest extends TestCase
         // Someone without the reports cannot open it.
         $this->actingAs(User::factory()->create())->get(route('sales-report.daily-sheet'))->assertForbidden();
     }
+
+    public function test_items_show_each_product_once_with_all_its_sizes_added_in_grams(): void
+    {
+        (new CatalogSeeder)->run();
+        (new CustomerSeeder)->run();
+        (new OrderConfigSeeder)->run();
+        OrderStatus::forget();
+        $this->travelTo(now()->setTime(12, 0));
+        $owner = $this->owner();
+        $sm = app(OrderStateMachine::class);
+        $variant = function (Product $p, string $name, ?float $size, ?string $sizeUnit, string $unit = 'pcs', string $stock = 'in_stock') {
+            $v = ProductVariant::create(['product_id' => $p->id, 'sku' => 'V-'.$p->id.'-'.str_replace(' ', '', $name), 'name' => $name, 'unit' => $unit, 'pack_qty' => 1,
+                'availability_status' => $stock, 'search_text' => $name]);
+            DB::table('product_variants')->where('id', $v->id)->update(['size_qty' => $size, 'size_unit' => $sizeUnit]); // set on the product page, not mass-filled
+
+            return $v;
+        };
+        Product::factory()->withVariant(100, ['sku' => 'SEED'])->create(['name' => 'Seed']);
+        $seed = ProductVariant::firstWhere('sku', 'SEED');
+        $fig = Product::factory()->create(['name' => 'Dry Fig']);
+        $f250 = $variant($fig, '250g', 250, 'g');
+        $f500 = $variant($fig, '500g', 500, 'g');
+        $f100 = $variant($fig, '100g', 100, 'g');
+        $fKg = $variant($fig, 'Loose', null, null, 'kg');
+        $fBox = $variant($fig, 'Gift box', null, null); // no size set
+        $oil = Product::factory()->create(['name' => 'Olive Oil']);
+        $o500 = $variant($oil, '500ml', 500, 'ml');
+        $twin = Product::factory()->create(['name' => 'Dry Fig']); // another product with the same name stays apart
+        $t1 = $variant($twin, '1kg', 1000, 'g');
+
+        // Each line: variant, qty, unit, money. 100g x0.4 is a custom 40 g; Loose is sold by the kilo (1.25 kg).
+        $lines = [[$f250, 3, 'pcs', 750], [$f250, 1, 'pcs', 250], [$f500, 2, 'pcs', 900], [$f100, 0.4, 'pcs', 30.5], [$fKg, 1.25, 'kg', 1125.25],
+            [$fBox, 2, 'pcs', 1300], [$o500, 3, 'pcs', 1650], [$t1, 1, 'pcs', 1700]];
+        foreach (array_chunk($lines, 3) as $n => $chunk) {
+            $o = app(OrderService::class)->create(['channel' => 'messenger', 'phone' => '0171300000'.$n, 'name' => 'C'.$n, 'address_line' => 'R',
+                'items' => [['variant_id' => $seed->id, 'qty' => 1]]], null);
+            DB::table('order_items')->where('order_id', $o->id)->delete();
+            foreach ($chunk as [$v, $qty, $unit, $money]) {
+                DB::table('order_items')->insert(['order_id' => $o->id, 'variant_id' => $v->id, 'name_snapshot' => $v->name, 'sku_snapshot' => $v->sku, 'qty' => $qty, 'unit' => $unit,
+                    'unit_price' => $money / $qty, 'line_total' => $money]);
+            }
+            $sm->transition($o->fresh(), 'record_verified', null, 'rule');
+            $sm->transition($o->fresh(), 'confirmed', $owner);
+        }
+
+        // Out of stock now (after the sale): one size of the fig, the only size of the oil.
+        DB::table('product_variants')->whereIn('id', [$f500->id, $o500->id])->update(['availability_status' => 'out_of_stock']);
+        $sales = app(SalesReport::class);
+        $products = $sales->products('confirmed', today()->toDateString(), today()->toDateString());
+        $rows = $sales->byProduct($products);
+        $this->assertCount(3, $rows); // Dry Fig, Olive Oil, the other Dry Fig
+        $fig = $rows->firstWhere('product_id', $fig->id);
+        // 4 x 250 + 2 x 500 + 0.4 x 100 + 1250 (by the kilo) = 3290 g; packs 3+1+2+0.4+2 (the kilo is not a pack); 2 boxes have no size.
+        $this->assertSame([4355.75, 8.4, 3290.0, 0.0, 2.0, 5, 'some'], [$fig['money'], $fig['qty'], $fig['grams'], $fig['ml'], $fig['pcs'], $fig['sizes'], $fig['out']]);
+        $this->assertSame([1650.0, 3.0, 0.0, 1500.0, 0.0, 'all'], array_values(array_intersect_key($rows->firstWhere('name', 'Olive Oil'), array_flip(['money', 'qty', 'grams', 'ml', 'pcs', 'out']))));
+        $this->assertSame([1700.0, 1000.0, null], [$rows->firstWhere('product_id', $twin->id)['money'], $rows->firstWhere('product_id', $twin->id)['grams'], $rows->firstWhere('product_id', $twin->id)['out']]);
+        // Nothing lost or counted twice: the rows add up to the item lines, to the paisa and the gram.
+        $this->assertSame(round((float) DB::table('order_items')->sum('line_total'), 2), round($rows->sum('money'), 2));
+        $this->assertSame((float) $products->sum('grams'), $rows->sum('grams'));
+        $this->assertSame(['3,290 g', '1,500 ml', '40.5 g', ''], [SalesReport::small(3290), SalesReport::small(0, 1500), SalesReport::small(40.5), SalesReport::small(0)]);
+
+        // The page: the name once, without a size; the amount in grams under it.
+        $page = $this->actingAs($owner)->get(route('sales-report.index', ['tab' => 'items']))->assertOk();
+        $page->assertSee('Qty 8.4 · 3,290 g · 2 pcs with no size')->assertSee('Qty 3 · 1,500 ml')->assertSee('Some sizes out')->assertDontSee('Dry Fig · 250g')->assertSee('All items (3)');
+        $this->assertSame(2, substr_count(strip_tags($page->getContent()), 'Qty 1 · 1,000 g') + substr_count(strip_tags($page->getContent()), 'Qty 8.4 · 3,290 g')); // each Dry Fig once in All items
+        // Tapping a product lists the orders that had any of its sizes.
+        $this->get(route('sales-report.orders', ['from' => today()->toDateString(), 'to' => today()->toDateString(), 'stage' => 'confirmed', 'product' => $fig['product_id']]), ['X-Requested-With' => 'XMLHttpRequest'])->assertOk();
+    }
 }

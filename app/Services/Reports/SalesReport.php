@@ -212,6 +212,39 @@ class SalesReport
         ])->sortByDesc('money')->values();
     }
 
+    /**
+     * The sold items (from products()) one row per product, all its sizes together (owner 2026-12-08: Dry Fig once,
+     * not once per size). Grams and ml are added up apart, in the small unit; qty is the packs (an item sold by weight
+     * has no packs, its amount is in the grams); pcs is what has no size, so a weight is never short without saying so.
+     * Most money first. No query: it reshapes what products() returned.
+     */
+    public function byProduct(Collection $products): Collection
+    {
+        return $products->groupBy('product_id')->map(function (Collection $v) {
+            $unsized = $v->filter(fn ($r) => (float) $r->grams + (float) $r->ml == 0);
+            $stock = $v->pluck('stock')->unique();
+
+            return [
+                'product_id' => (int) $v->first()->product_id, 'name' => $v->first()->product, 'image' => $v->first()->image_url,
+                'money' => round((float) $v->sum('money'), 2),
+                'qty' => (float) $v->reject(fn ($r) => Units::measured($r->unit))->sum('qty'),
+                'grams' => (float) $v->sum('grams'), 'ml' => (float) $v->sum('ml'),
+                'pcs' => (float) $unsized->reject(fn ($r) => Units::measured($r->unit))->sum('qty'),
+                'sizes' => $v->count(),
+                // Out of stock now: every size sold here, or only some of them.
+                'out' => $stock->every(fn ($s) => $s === 'out_of_stock') ? 'all' : ($stock->contains('out_of_stock') ? 'some' : null),
+            ];
+        })->sortByDesc('money')->values();
+    }
+
+    /** "13,000 g", "1,080 g", "600 ml", "83.25 g": always the small unit, never rounded into kilos. */
+    public static function small(float $grams, float $ml = 0): string
+    {
+        $n = fn (float $x) => rtrim(rtrim(number_format($x, 2), '0'), '.');
+
+        return collect([$grams > 0 ? $n($grams).' g' : null, $ml > 0 ? $n($ml).' ml' : null])->filter()->join(' · ');
+    }
+
     /** By hour (one day picked), by day or by month: orders, money, grams and ml at this step. Newest first. */
     public function periods(string $stage, string $from, string $to, string $by): Collection
     {

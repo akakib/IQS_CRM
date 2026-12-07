@@ -15,10 +15,18 @@
     $short = ['web' => 'WEB', 'messenger' => 'FB', 'whatsapp' => 'WA', 'comments' => 'FC', 'instagram' => 'IG', 'tiktok' => 'TT', 'telegram' => 'TG', 'phone' => 'PH', 'b2b' => 'B2B', 'other' => 'OT'];
     $all = ['orders' => (int) $channels->sum('orders'), 'money' => (float) $channels->sum('money'), 'ret' => (int) $channels->sum('ret'), 'retMoney' => (float) $channels->sum('ret_money')];
     $retPct = $all['orders'] ? (int) round($all['ret'] / $all['orders'] * 100) : 0;
-    $items = $products->map(fn ($p) => ['id' => $p->id, 'name' => $p->product.($p->variant !== 'Default' ? ' · '.$p->variant : ''), 'image' => $p->image_url,
-        'money' => (float) $p->money, 'qty' => (float) $p->qty, 'amount' => (float) $p->grams + (float) $p->ml,
-        'moneyText' => $money($p->money), 'qtyText' => $num($p->qty), 'amountText' => Units::amount((float) $p->grams, (float) $p->ml),
-        'out' => $p->stock === 'out_of_stock'])->values();
+    // One row per product, its sizes added together (owner 2026-12-08); the name alone, as the sizes are in it.
+    $byProduct = app(SalesReport::class)->byProduct($products);
+    // Under the name: Qty 55 · 13,000 g, and pieces with no size when a weight is only part of it.
+    $itemLine = fn (array $p) => collect([
+        $p['qty'] > 0 ? __('Qty :n', ['n' => $num($p['qty'])]) : null,
+        SalesReport::small($p['grams'], $p['ml']) ?: null,
+        $p['pcs'] > 0 && $p['grams'] + $p['ml'] > 0 ? __(':n pcs with no size', ['n' => $num($p['pcs'])]) : null,
+    ])->filter()->join(' · ') ?: '-';
+    $items = $byProduct->map(fn ($p) => ['id' => $p['product_id'], 'name' => $p['name'], 'image' => $p['image'],
+        'money' => $p['money'], 'qty' => $p['qty'], 'amount' => $p['grams'] + $p['ml'],
+        'moneyText' => $money($p['money']), 'qtyText' => $p['qty'] > 0 ? $num($p['qty']) : '-', 'amountText' => SalesReport::small($p['grams'], $p['ml']) ?: '-',
+        'out' => $p['out']])->values();
     $cats = app(SalesReport::class)->categories($products);
     $catTotal = max(1, $cats->sum('money'));
     // 12.5 kg · 2 L · 5 pcs: weight and volume apart, pieces for what has no size.
@@ -271,7 +279,7 @@
             <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <h2 class="text-base font-semibold text-gray-900">{{ __('Top items') }}</h2>
                 <div class="grid grid-cols-3 gap-1 rounded-xl bg-gray-100 p-1">
-                    @foreach (['money' => '৳', 'amount' => __('kg'), 'qty' => __('Qty')] as $k => $l)
+                    @foreach (['money' => '৳', 'amount' => __('g'), 'qty' => __('Qty')] as $k => $l)
                         <button type="button" @click="itemMetric = @js($k)" :class="itemMetric === @js($k) ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500'" class="min-h-8 rounded-lg px-3 text-xs font-semibold">{{ $l }}</button>
                     @endforeach
                 </div>
@@ -280,8 +288,8 @@
                 <p class="py-4 text-center text-sm text-gray-500">{{ __('Nothing :s in these dates.', ['s' => $stageWord]) }}</p>
             @else
                 <template x-for="it in top" :key="it.id">
-                    <button type="button" @click="show({ item: it.id }, it.name)" class="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 rounded-xl px-1.5 py-2 text-left hover:bg-gray-50">
-                        <span class="flex min-w-0 items-center gap-2 text-sm font-medium text-gray-900"><x-product-thumb x-src="it.image" size="sm" /><span class="min-w-0 truncate"><span x-text="it.name"></span><span x-show="it.out" class="ml-1.5 rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-bold text-red-700">{{ __('Out of stock') }}</span></span></span>
+                    <button type="button" @click="show({ product: it.id }, it.name)" class="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 rounded-xl px-1.5 py-2 text-left hover:bg-gray-50">
+                        <span class="flex min-w-0 items-center gap-2 text-sm font-medium text-gray-900"><x-product-thumb x-src="it.image" size="sm" /><span class="min-w-0 truncate"><span x-text="it.name"></span><span x-show="it.out" class="ml-1.5 rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-bold text-red-700" x-text="it.out === 'all' ? @js(__('Out of stock')) : @js(__('Some sizes out'))"></span></span></span>
                         <span class="text-sm font-semibold tabular-nums text-gray-900"><span x-text="itemMetric === 'money' ? it.moneyText : itemMetric === 'amount' ? it.amountText : it.qtyText"></span> <span class="text-primary">›</span></span>
                         <span class="col-span-2 h-2 overflow-hidden rounded-full bg-gray-100"><span class="block h-full rounded-full bg-primary" :style="`width: ${top[0][itemMetric] ? it[itemMetric] / top[0][itemMetric] * 100 : 0}%`"></span></span>
                     </button>
@@ -346,14 +354,14 @@
 
     <template x-ref="allItems">
         <ul class="divide-y divide-gray-100">
-            @foreach ($products as $p)
+            @foreach ($byProduct as $p)
                 <li class="flex items-start justify-between gap-3 py-2.5 text-sm">
-                    <x-product-thumb :src="$p->image_url" size="sm" />
+                    <x-product-thumb :src="$p['image']" size="sm" />
                     <span class="min-w-0 flex-1">
-                        <span class="block text-gray-900">{{ $p->product }}{{ $p->variant !== 'Default' ? ' · '.$p->variant : '' }}</span>
-                        <span class="block text-xs text-gray-500">{{ __('Qty :n', ['n' => $num($p->qty)]) }} · {{ Units::amount((float) $p->grams, (float) $p->ml) }}</span>
+                        <span class="block text-gray-900">{{ $p['name'] }}</span>
+                        <span class="block text-xs text-gray-500">{{ $itemLine($p) }}</span>
                     </span>
-                    <span class="shrink-0 font-semibold tabular-nums text-gray-900">{{ $money($p->money) }}</span>
+                    <span class="shrink-0 font-semibold tabular-nums text-gray-900">{{ $money($p['money']) }}</span>
                 </li>
             @endforeach
         </ul>

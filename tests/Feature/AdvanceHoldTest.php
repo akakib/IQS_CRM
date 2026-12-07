@@ -151,10 +151,19 @@ class AdvanceHoldTest extends TestCase
 
         // 5. The desk shows it in the Hold tab with the advance box; Resume is not offered.
         $this->get("/desk?tab=call&order={$held->id}")->assertOk()->assertSee('Advance needed')->assertSee('Customer paid: add payment')->assertDontSee('Resume, call next');
-        // In Call (where calls are), not in On hold; the pulse tells about it like a new order.
+        // Not called yet: in Call (where calls are), not in On hold; the pulse tells about it like a new order.
+        $sixth->refresh();
+        DB::table('orders')->where('id', $sixth->id)->update(['moderator_id' => $this->mod->id, 'status_id' => OrderStatus::idFor('hold'), 'hold_reason_id' => app(DeskService::class)->advanceReasonId(), 'advance_required' => 130]);
+        $this->get('/desk?tab=call')->assertSee($sixth->order_no);
+        $this->get('/desk?tab=hold')->assertDontSee($sixth->order_no);
+        $this->assertContains($sixth->id, collect($this->getJson('/desk/pulse')->json('mine'))->pluck('id')->all());
+        // Will pay by a date (owner 2026-12-07): On hold until that day, not left in Call; on the day back in Call.
+        $this->get('/desk?tab=call')->assertDontSee($held->order_no);
+        $this->get('/desk?tab=hold')->assertSee($held->order_no);
+        $this->travel(1)->days();
+        $this->actingAs($this->mod->fresh());
         $this->get('/desk?tab=call')->assertSee($held->order_no);
         $this->get('/desk?tab=hold')->assertDontSee($held->order_no);
-        $this->assertContains($held->id, collect($this->getJson('/desk/pulse')->json('mine'))->pluck('id')->all());
     }
 
     public function test_stock_out_is_an_orange_flag_not_a_hold_and_needs_an_admin_to_be_confirmed(): void

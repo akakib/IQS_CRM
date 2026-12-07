@@ -55,16 +55,19 @@ class DeskController extends Controller
         $packaging = [$s('ready_for_packaging'), $s('packed'), $s('ready_for_pickup')];
 
         $advanceReason = (int) $this->desk->advanceReasonId();
+        // An advance hold the customer said they will pay by a date (owner 2026-12-07): On hold until that day, then
+        // back in Call to ring them. It was left in Call, looking like work not done.
+        $tomorrow = today()->addDay()->toDateString();
         // tab => [SQL condition, bindings]. Written once, used for the counts and for the list.
         $where = [
             'verify' => ['status_id = ?', [$s('new')]],
             // Asking for the advance is a call too: an advance hold (not yet allowed without) sits in Call, not On hold.
             // (Asked an admin to go without the advance: nothing to call now, it waits in On hold until the answer.)
-            'call' => ['(status_id = ? OR (status_id = ? AND (next_call_at IS NULL OR next_call_at <= ?)) OR (status_id = ? AND hold_reason_id = ? AND advance_waived_at IS NULL AND advance_waiver_requested_at IS NULL AND (next_call_at IS NULL OR next_call_at <= ?) AND NOT EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0)))',
-                [$s('record_verified'), $s('no_answer'), $now, $s('hold'), $advanceReason, $now]],
+            'call' => ['(status_id = ? OR (status_id = ? AND (next_call_at IS NULL OR next_call_at <= ?)) OR (status_id = ? AND hold_reason_id = ? AND advance_waived_at IS NULL AND advance_waiver_requested_at IS NULL AND (hold_expected_date IS NULL OR hold_expected_date < ?) AND (next_call_at IS NULL OR next_call_at <= ?) AND NOT EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0)))',
+                [$s('record_verified'), $s('no_answer'), $now, $s('hold'), $advanceReason, $tomorrow, $now]],
             // Also an advance hold whose customer did not pick up: back in Call at its return time.
-            'again' => ['((status_id = ? AND next_call_at > ?) OR (status_id = ? AND hold_reason_id = ? AND advance_waived_at IS NULL AND advance_waiver_requested_at IS NULL AND next_call_at > ? AND NOT EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0)))', [$s('no_answer'), $now, $s('hold'), $advanceReason, $now]],
-            'hold' => ['(status_id = ? AND (NOT (COALESCE(hold_reason_id, 0) = ? AND advance_waived_at IS NULL) OR advance_waiver_requested_at IS NOT NULL OR EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0)))', [$s('hold'), $advanceReason]],
+            'again' => ['((status_id = ? AND next_call_at > ?) OR (status_id = ? AND hold_reason_id = ? AND advance_waived_at IS NULL AND advance_waiver_requested_at IS NULL AND (hold_expected_date IS NULL OR hold_expected_date < ?) AND next_call_at > ? AND NOT EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0)))', [$s('no_answer'), $now, $s('hold'), $advanceReason, $tomorrow, $now]],
+            'hold' => ['(status_id = ? AND (NOT (COALESCE(hold_reason_id, 0) = ? AND advance_waived_at IS NULL) OR advance_waiver_requested_at IS NOT NULL OR hold_expected_date >= ? OR EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0)))', [$s('hold'), $advanceReason, $tomorrow]],
             'send' => ["(status_id = ? AND booking_state IN ('none', 'failed'))", [$s('confirmed')]], // Booking failed (shown only when there is one)
             'packaging' => ["((status_id = ? AND booking_state = 'queued') OR status_id IN (?, ?, ?))", [$s('confirmed'), ...$packaging]],
         ];

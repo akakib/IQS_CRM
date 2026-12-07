@@ -349,9 +349,9 @@ class AdCostService
     }
 
     /**
-     * Each day's ad cost shared equally over the orders packed that day (owner 2026-12-07: "the day's spend over the
-     * day's packed orders", the same count as the dashboard's Packed tile: SalesReport stage packed, so cancelled or
-     * on hold now are left out). Days with nothing packed keep their cost visible here but add nothing to any order.
+     * Each day's ad cost shared equally over the orders confirmed that day, midnight to midnight (owner 2026-12-07):
+     * the same count as the dashboard's Confirmed tile (SalesReport stage confirmed: no exchange parcels, and not
+     * cancelled or on hold now). Days with nothing confirmed keep their cost visible here but add nothing to any order.
      */
     public function refreshCostDays(?string $from = null): void
     {
@@ -364,7 +364,7 @@ class AdCostService
             return;
         }
         $days = $costs->keys()->map(fn ($d) => substr((string) $d, 0, 10));
-        $orders = DB::query()->fromSub(app(SalesReport::class)->stage('packed', $days->min(), $days->max()), 'p')
+        $orders = DB::query()->fromSub(app(SalesReport::class)->stage('confirmed', $days->min(), $days->max()), 'p')
             ->selectRaw('DATE(at) as d, COUNT(*) as n')->groupByRaw('DATE(at)')->pluck('n', 'd');
 
         foreach ($costs as $day => $cost) {

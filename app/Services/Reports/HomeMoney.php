@@ -43,7 +43,7 @@ class HomeMoney
             // Not the old orders brought in on 1 Dec (PRE-CRM): that money was paid long before, not on that day.
             'paidOut' => (float) DB::table('courier_payouts')->whereBetween('paid_on', [$from, $to])->where(fn ($q) => $q->whereNull('reference')->orWhere('reference', '!=', 'PRE-CRM'))
                 ->sum(DB::raw('total_collected - total_charge')),
-            // Ad dollars spent in the dates, over the orders packed in them = Cost per order, in dollars (owner 2026-12-07:
+            // Ad dollars spent in the dates, over the orders confirmed in them = Cost per order, in dollars (owner 2026-12-07:
             // dollars are bought at a different rate each time, so taka per order moves with the rate, not the ads).
             'adUsd' => (float) DB::table('ad_spend_daily')->whereBetween('spend_date', [$from, $to])->sum('spend_usd'),
             'advance' => (float) DB::table('order_payments')->where('payment_type', 'advance')->where('status', 'verified')->whereBetween('verified_at', $range)->sum('amount'),

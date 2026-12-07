@@ -18,8 +18,8 @@ use Illuminate\Support\Facades\DB;
  *             charge, else the courier's own (webhook), else the order's delivery charge
  *   cod_fee   courier COD fee % on the cash collected
  *   packaging per shipped order (setting)
- *   ad_cost   the order's share of the ad cost of the day it was packed (ad_cost_days: the day's FIFO taka over the
- *             orders packed that day, owner 2026-12-07)
+ *   ad_cost   the order's share of the ad cost of the day it was confirmed (ad_cost_days: the day's FIFO taka over the
+ *             orders confirmed that day, owner 2026-12-07); an exchange parcel gets none
  *   returns   the courier's charge for a return (kept on the order) + items that came back
  *             damaged or did not come back (not in the parcel), at cost. Good ones are on the shelf.
  *   refunds   money given back or kept as the customer's credit comes off revenue
@@ -64,7 +64,7 @@ class OrderProfit
         return DB::table('orders as o')
             ->joinSub($finals, 'f', 'f.order_id', '=', 'o.id')
             ->leftJoin('shipments as s', 's.id', '=', 'o.active_shipment_id')
-            ->leftJoin('ad_cost_days as ad', fn ($j) => $j->on(DB::raw('DATE(o.packed_at)'), '=', 'ad.day'))
+            ->leftJoin('ad_cost_days as ad', fn ($j) => $j->on(DB::raw('DATE(o.confirmed_at)'), '=', 'ad.day'))
             ->whereIn('o.status_id', $settled)
             ->when($channel, fn ($q) => $q->where('o.channel', $channel))
             ->selectRaw("o.id, o.order_no, o.channel, o.ad_source, COALESCE(o.confirmed_by, o.moderator_id) as moderator_id, f.final_at,
@@ -78,7 +78,7 @@ class OrderProfit
                 COALESCE(s.payout_charge, s.delivery_charge, o.delivery_charge) as delivery,
                 CASE WHEN $isDelivered THEN $collected * $pct ELSE 0 END as cod_fee,
                 $packaging as packaging,
-                CASE WHEN o.packed_at IS NULL THEN 0 ELSE COALESCE(ad.per_order, 0) END as ad_cost");
+                CASE WHEN o.confirmed_at IS NULL OR o.exchange_of_id IS NOT NULL THEN 0 ELSE COALESCE(ad.per_order, 0) END as ad_cost");
     }
 
     /** @return array{revenue: float, cogs: float, delivery: float, cod_fee: float, packaging: float, returns: float, ad_cost: float, profit_before_ads: float, profit: float, orders: int, delivered: int} */

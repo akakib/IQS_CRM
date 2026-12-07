@@ -220,18 +220,15 @@ class HotlineTest extends TestCase
         config(['app.dashboard_profit' => false]);
         $this->assertSame(1, array_sum($this->get('/dashboard')->viewData('money')['hours'])); // the order made in setUp, today
 
-        // Cost per order is in dollars: the dollars spent over the orders packed (the rate changes per purchase).
+        // Cost per order is in dollars: the dollars spent over the orders confirmed (the rate changes per purchase).
         $acc = DB::table('ad_accounts')->insertGetId(['platform' => 'meta', 'name' => 'T5 TEST', 'timezone' => 'Asia/Dhaka', 'is_active' => true]);
         DB::table('ad_spend_daily')->insert(['ad_account_id' => $acc, 'spend_date' => today()->toDateString(), 'spend_usd' => 50, 'bdt_cost' => 6350, 'source' => 'manual', 'created_at' => now(), 'updated_at' => now()]);
         DB::table('ad_cost_days')->insert(['day' => today()->toDateString(), 'bdt_cost' => 6350, 'orders' => 1, 'per_order' => 6350, 'updated_at' => now()]);
         $res = $this->get('/dashboard');
         $this->assertSame(50.0, $res->viewData('money')['adUsd']);
-        $res->assertSee('No order packed');
-        DB::table('orders')->where('id', $this->order->id)->update(['packed_at' => now()]);
-        $this->assertSame(1, (int) $this->get('/dashboard')->viewData('money')['packed']->n);
-        $this->get('/dashboard')->assertSee('$50.00')->assertSee('Ad dollars per packed order');
-        // The P&L shares the same day's cost over the same packed orders, so the two never disagree.
-        DB::table('orders')->where('id', '!=', $this->order->id)->update(['packed_at' => null]);
+        $this->assertSame(1, (int) $res->viewData('money')['confirmed']->n); // the order made in setUp, confirmed today
+        $res->assertSee('$50.00')->assertSee('Ad dollars per confirmed order');
+        // The P&L shares the same day's cost over the same confirmed orders, so the two never disagree.
         app(AdCostService::class)->refreshCostDays();
         $this->assertEquals([1, 6350.0], [(int) DB::table('ad_cost_days')->value('orders'), (float) DB::table('ad_cost_days')->value('per_order')]);
 

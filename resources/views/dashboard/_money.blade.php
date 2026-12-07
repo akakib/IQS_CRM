@@ -177,6 +177,11 @@
         </div>
         @php($thumb = fn ($url) => $url ? '<img data-zoom style="cursor: zoom-in" src="'.e($url).'" onerror="this.style.visibility=\'hidden\'" alt="" loading="lazy" class="size-10 shrink-0 rounded-lg border border-gray-100 object-cover">' : '<span class="size-10 shrink-0 rounded-lg bg-gray-100"></span>')
         <div x-show="tab === 'selling'">
+            @if ($money['sellingCount'])
+                <p class="mb-1 text-xs text-gray-500">{{ $money['sellingCount'] > count($money['selling'])
+                    ? __('Top :t of :n items sold, by money', ['t' => count($money['selling']), 'n' => number_format($money['sellingCount'])])
+                    : trans_choice(':n item sold|:n items sold', $money['sellingCount'], ['n' => number_format($money['sellingCount'])]) }}</p>
+            @endif
             @forelse ($money['selling'] as $p)
                 <div class="flex items-center gap-3 border-b border-gray-100 py-2 last:border-0">
                     {!! $thumb($p->image_url) !!}
@@ -189,6 +194,9 @@
             @empty
                 <p class="py-4 text-sm text-gray-500">{{ __('Nothing confirmed in these dates.') }}</p>
             @endforelse
+            @if ($money['sellingCount'] > count($money['selling']))
+                <a href="{{ route('sales-report.index', ['from' => $money['from'], 'to' => $money['to'], 'stage' => 'confirmed', 'tab' => 'items']) }}" class="mt-2 inline-block text-sm text-primary hover:underline">{{ __('See all :n in Top items', ['n' => number_format($money['sellingCount'])]) }}</a>
+            @endif
         </div>
         <div x-show="tab === 'out'" x-cloak>
             @forelse ($money['out'] as $p)

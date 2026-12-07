@@ -59,13 +59,16 @@ class HomeMoney
             ->join('product_variants as v', 'v.id', '=', 'i.variant_id')->join('products as p', 'p.id', '=', 'v.product_id')
             ->groupBy('i.variant_id', 'p.name', 'v.name', 'p.image_url')
             ->selectRaw('p.name, v.name as variant, p.image_url, COUNT(DISTINCT i.order_id) as orders, SUM(i.line_total) as money')
-            ->orderByDesc('money')->limit(10)->get();
+            ->orderByDesc('money')->get();
 
         $out = DB::table('product_variants as v')->join('products as p', 'p.id', '=', 'v.product_id')
             ->where('v.availability_status', 'out_of_stock')->where('p.status', 'active');
 
         return [
-            'selling' => $selling,
+            // The ten biggest by money; how many items sold in all is said beside them (owner 2026-12-07: ten alone
+            // read as "only ten items sold").
+            'selling' => $selling->take(10),
+            'sellingCount' => $selling->count(),
             'outCount' => (clone $out)->count(),
             'out' => $out->orderByDesc('v.oos_marked_at')->orderByDesc('v.id')->limit(10)->get(['p.name', 'v.name as variant', 'p.image_url', 'v.oos_marked_at']),
         ];

@@ -219,6 +219,16 @@ class HotlineTest extends TestCase
         config(['app.dashboard_profit' => false]);
         $this->assertSame(1, array_sum($this->get('/dashboard')->viewData('money')['hours'])); // the order made in setUp, today
 
+        // Cost per order is in dollars: the dollars spent over the orders confirmed (the rate changes per purchase).
+        $acc = DB::table('ad_accounts')->insertGetId(['platform' => 'meta', 'name' => 'T5 TEST', 'timezone' => 'Asia/Dhaka', 'is_active' => true]);
+        DB::table('ad_spend_daily')->insert(['ad_account_id' => $acc, 'spend_date' => today()->toDateString(), 'spend_usd' => 50, 'bdt_cost' => 6350, 'source' => 'manual', 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('ad_cost_days')->insert(['day' => today()->toDateString(), 'bdt_cost' => 6350, 'orders' => 1, 'per_order' => 6350, 'updated_at' => now()]);
+        $res = $this->get('/dashboard');
+        $this->assertSame(50.0, $res->viewData('money')['adUsd']);
+        $n = $res->viewData('money')['confirmed']->n;
+        $this->assertSame(1, $n); // the order made in setUp is confirmed today
+        $n ? $res->assertSee('$'.number_format(50 / $n, 2)) : $res->assertSee('No confirmed orders');
+
         // Dates picked stay until Clear.
         $this->get('/dashboard?from=2026-01-01&to=2026-01-31')->assertOk();
         $money = $this->get('/dashboard')->viewData('money');

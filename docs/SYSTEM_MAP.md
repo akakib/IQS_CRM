@@ -331,6 +331,12 @@ works without cron; the cron (`desk:tick`) checks everyone too.
 **Customer merge** moves phones, addresses, fraud checks, orders, imported history and store credit
 (`customer_credits` rows + `credit_balance`). **COD payout statements** are refused when the same file
 (`courier_payouts.file_hash`) or the same reference was uploaded before.
+**Steadfast payments are pulled, not only uploaded** (2026-12-07): `courier:pull-payouts` (hourly at :17, production
+only, the real SteadfastDriver) reads Steadfast `payments` (10 a page, oldest first; last page in cache
+`steadfast-payments-page`) and records each `paid` one newer than the newest `SFC-` payout through
+`PayoutImporter::record` (reference = SFC id, file name "Steadfast (automatic)", totals = the payment's amount and
+amount less total, so the statement shows what reached the bank). Processing ones wait. The dashboard's
+"Paid by Steadfast" leaves out `PRE-CRM` (the old orders brought in on 1 Dec).
 
 **Courier messages are never lost:** a Steadfast message is saved first, then applied after the response
 (`CourierUpdateProcessor::applyEvent`, errors kept on the event). `desk:tick` retries open ones older than

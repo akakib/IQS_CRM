@@ -120,6 +120,28 @@ class SteadfastDriver implements CourierDriver
         return SteadfastPayload::parse($payload);
     }
 
+    /** One page (10, oldest first) of the payments Steadfast made to us. Read only. */
+    public function payments(int $page): array
+    {
+        $r = $this->client()->get('payments', ['page' => $page]);
+        if (! $r->successful()) {
+            throw new RuntimeException('Steadfast payments: HTTP '.$r->status());
+        }
+
+        return (array) ($r->json('payments') ?? []);
+    }
+
+    /** One payment with its parcels (consignment id, invoice, cod_amount, status). Read only. */
+    public function payment(string $paymentId): array
+    {
+        $r = $this->client()->get('payments/'.rawurlencode($paymentId));
+        if (! $r->successful() || ! is_array($r->json('payment'))) {
+            throw new RuntimeException("Steadfast payment {$paymentId}: HTTP ".$r->status());
+        }
+
+        return $r->json('payment');
+    }
+
     private function client()
     {
         if (blank($this->config['api_key'] ?? null) || blank($this->config['secret_key'] ?? null)) {

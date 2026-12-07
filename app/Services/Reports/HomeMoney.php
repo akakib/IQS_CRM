@@ -40,7 +40,9 @@ class HomeMoney
             'pl' => $this->profit->totals($from, $to),
             'missingCost' => config('app.dashboard_profit') ? $this->profit->missingCost($from, $to) : 0, // only the Profit card reads it
             'atCourier' => $atCourier,
-            'paidOut' => (float) DB::table('courier_payouts')->whereBetween('paid_on', [$from, $to])->sum(DB::raw('total_collected - total_charge')),
+            // Not the old orders brought in on 1 Dec (PRE-CRM): that money was paid long before, not on that day.
+            'paidOut' => (float) DB::table('courier_payouts')->whereBetween('paid_on', [$from, $to])->where(fn ($q) => $q->whereNull('reference')->orWhere('reference', '!=', 'PRE-CRM'))
+                ->sum(DB::raw('total_collected - total_charge')),
             'advance' => (float) DB::table('order_payments')->where('payment_type', 'advance')->where('status', 'verified')->whereBetween('verified_at', $range)->sum('amount'),
             ...$this->arrivals($from, $to, $range),
             ...$this->products($from, $to),

@@ -45,11 +45,24 @@ class PayoutImporter
             throw ValidationException::withMessages(['file' => __('This statement file was uploaded already.')]);
         }
 
-        return DB::transaction(function () use ($rows, $fileName, $paidOn, $reference, $by, $hash) {
+        return $this->record($rows, $fileName, $paidOn, $reference, $by->id, $hash);
+    }
+
+    /**
+     * Puts one payment on its parcels. Also used by the Steadfast payment pull (no file, no user); that one passes
+     * the payment's own totals, so the statement shows what reached the bank.
+     *
+     * @param  list<array{cn: ?string, tracking: ?string, invoice: ?string, key: string, collected: float, charge: ?float}>  $rows
+     * @param  array{collected: float, charge: float}|null  $totals
+     * @return array{payout_id: int, matched: int, mismatched: int, unknown: int, unknown_ids: list<string>}
+     */
+    public function record(array $rows, string $fileName, string $paidOn, ?string $reference, ?int $byId, ?string $hash, ?array $totals = null): array
+    {
+        return DB::transaction(function () use ($rows, $fileName, $paidOn, $reference, $byId, $hash, $totals) {
             $payoutId = DB::table('courier_payouts')->insertGetId(['paid_on' => $paidOn, 'reference' => $reference, 'file_name' => mb_substr($fileName, 0, 190), 'file_hash' => $hash,
-                'uploaded_by' => $by->id, 'created_at' => now(), 'updated_at' => now()]);
+                'uploaded_by' => $byId, 'created_at' => now(), 'updated_at' => now()]);
             $out = ['matched' => 0, 'mismatched' => 0, 'unknown' => 0, 'unknown_ids' => []];
-            $totals = ['collected' => 0.0, 'charge' => 0.0];
+            $sum = ['collected' => 0.0, 'charge' => 0.0];
             foreach ($rows as $r) {
                 $shipment = $this->find($r);
                 if (! $shipment) {
@@ -60,11 +73,12 @@ class PayoutImporter
                 }
                 DB::table('shipments')->where('id', $shipment->id)->update(['payout_id' => $payoutId, 'payout_collected' => $r['collected'], 'payout_charge' => $r['charge'], 'updated_at' => now()]);
                 abs((float) $r['collected'] - (float) $shipment->collected_amount) < 1 ? $out['matched']++ : $out['mismatched']++;
-                $totals['collected'] += $r['collected'];
-                $totals['charge'] += (float) $r['charge'];
+                $sum['collected'] += $r['collected'];
+                $sum['charge'] += (float) $r['charge'];
             }
+            $sum = $totals ?? $sum;
             DB::table('courier_payouts')->where('id', $payoutId)->update(['matched' => $out['matched'], 'mismatched' => $out['mismatched'], 'unknown' => $out['unknown'],
-                'total_collected' => $totals['collected'], 'total_charge' => $totals['charge']]);
+                'total_collected' => $sum['collected'], 'total_charge' => $sum['charge']]);
 
             return ['payout_id' => $payoutId] + $out;
         });

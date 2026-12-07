@@ -416,8 +416,8 @@ class SalesReportTest extends TestCase
 
         // The page: the name once, without a size; the amount in grams under it.
         $page = $this->actingAs($owner)->get(route('sales-report.index', ['tab' => 'items']))->assertOk();
-        $page->assertSee('Qty 8.4 · 3,290 g · 2 pcs with no size')->assertSee('Qty 3 · 1,500 ml')->assertSee('Some sizes out')->assertDontSee('Dry Fig · 250g')->assertSee('All items (3)');
-        $this->assertSame(2, substr_count(strip_tags($page->getContent()), 'Qty 1 · 1,000 g') + substr_count(strip_tags($page->getContent()), 'Qty 8.4 · 3,290 g')); // each Dry Fig once in All items
+        $page->assertSee('3,290 g · 2 pcs with no size')->assertSee('1,500 ml')->assertSee('1,000 g')->assertSee('Some sizes out')->assertDontSee('Dry Fig · 250g')->assertSee('All items (3)')
+            ->assertDontSee('Qty 8.4')->assertDontSee('Qty 3 ·'); // grams only: a pack count across sizes (0.4 of a pack) is not shown
         // Tapping a product lists the orders that had any of its sizes.
         $this->get(route('sales-report.orders', ['from' => today()->toDateString(), 'to' => today()->toDateString(), 'stage' => 'confirmed', 'product' => $fig['product_id']]), ['X-Requested-With' => 'XMLHttpRequest'])->assertOk();
     }

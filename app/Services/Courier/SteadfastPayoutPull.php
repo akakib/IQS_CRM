@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * Records the payments Steadfast made to us, read from Steadfast itself (owner 2026-12-07), so nobody has to upload
- * a statement and "Steadfast owes us" drops as soon as the money is sent. Read only at Steadfast. A payment already
+ * a statement and "We will get from Steadfast" drops as soon as the money is sent. Read only at Steadfast. A payment already
  * recorded (same SFC id, by hand or here) is skipped; one still processing waits for a later run.
  */
 class SteadfastPayoutPull

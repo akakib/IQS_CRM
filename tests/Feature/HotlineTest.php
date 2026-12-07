@@ -214,7 +214,7 @@ class HotlineTest extends TestCase
         $owner = $this->owner();
         $this->actingAs($owner)->get('/dashboard')->assertOk()
             // The Profit card is off until costs, stock and accounting are in (config app.dashboard_profit).
-            ->assertSeeInOrder(['Needs action now', 'How the business is doing', 'Products and stock', 'Steadfast owes us'])->assertSee('Orders by hour')->assertDontSee('Profit after ads');
+            ->assertSeeInOrder(['Needs action now', 'How the business is doing', 'Products and stock', 'We will get from Steadfast'])->assertSee('Orders by hour')->assertDontSee('Profit after ads');
         config(['app.dashboard_profit' => true]);
         $this->get('/dashboard')->assertOk()->assertSeeInOrder(['How the business is doing', 'Profit after ads', 'Products and stock']);
         config(['app.dashboard_profit' => false]);

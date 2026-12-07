@@ -1,5 +1,5 @@
 {{-- Dashboard home for the Owner and Manager: greeting and date chips, then one card per question.
-     Live cards (Needs action now, Steadfast owes us) ignore the dates; the rest follow the picked dates until Clear. --}}
+     Live cards (Needs action now, We will get from Steadfast) ignore the dates; the rest follow the picked dates until Clear. --}}
 @php
     $tk = fn ($v) => ($v < 0 ? '-' : '').'৳'.number_format(abs($v));
     $orders = fn ($n) => trans_choice(':n order|:n orders', $n, ['n' => number_format($n)]);
@@ -218,10 +218,10 @@
 
     {{-- Money: what Steadfast owes now, and what came in during the dates. --}}
     <section class="rounded-2xl border border-gray-200 bg-white p-4">
-        <h2 class="mb-3 text-base font-semibold text-gray-900">{{ __('Money owed and received') }}</h2>
+        <h2 class="mb-3 text-base font-semibold text-gray-900">{{ __('Money we get') }}</h2>
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <x-stat-tile soft :label="__('Steadfast owes us')" :value="$tk($money['atCourier']->money)" :hint="__('Right now: delivered, not paid out yet (:n parcels)', ['n' => number_format($money['atCourier']->n)])" :href="route('cod.index')" />
-            <x-stat-tile soft :label="__('Paid by Steadfast')" :value="$tk($money['paidOut'])" :hint="__('Payout statements in these dates')" :href="route('cod.index', ['tab' => 'statements'])" />
+            <x-stat-tile soft :label="__('We will get from Steadfast')" :value="$tk($money['atCourier']->money)" :hint="__('Right now: delivered, Steadfast has not paid us yet (:n parcels)', ['n' => number_format($money['atCourier']->n)])" :href="route('cod.index')" />
+            <x-stat-tile soft :label="__('Steadfast paid us')" :value="$tk($money['paidOut'])" :hint="__('Payout statements in these dates')" :href="route('cod.index', ['tab' => 'statements'])" />
             <x-stat-tile soft :label="__('Advance received')" :value="$tk($money['advance'])" :hint="__('bKash advance checked in these dates')" />
         </div>
     </section>

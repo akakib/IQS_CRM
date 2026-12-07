@@ -28,6 +28,7 @@ use App\Http\Controllers\HotlineController;
 use App\Http\Controllers\IntegrationController;
 use App\Http\Controllers\LocationController;
 use App\Http\Controllers\MarketingController;
+use App\Http\Controllers\MetaAdsController;
 use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\NotificationRuleController;
 use App\Http\Controllers\OrderActivityController;
@@ -503,6 +504,10 @@ Route::middleware('auth')->group(function () {
         Route::post('/settings/google-drive/test', [GoogleDriveController::class, 'test'])->name('settings.google-drive.test');
         Route::post('/settings/google-drive/move', [GoogleDriveController::class, 'move'])->name('settings.google-drive.move');
         Route::post('/settings/google-drive/disconnect', [GoogleDriveController::class, 'disconnect'])->name('settings.google-drive.disconnect');
+        Route::get('/settings/meta-ads', [MetaAdsController::class, 'index'])->name('settings.meta-ads');
+        Route::post('/settings/meta-ads', [MetaAdsController::class, 'save'])->name('settings.meta-ads.save');
+        Route::post('/settings/meta-ads/check', [MetaAdsController::class, 'check'])->name('settings.meta-ads.check');
+        Route::delete('/settings/meta-ads', [MetaAdsController::class, 'forget'])->name('settings.meta-ads.forget');
         Route::get('/settings/couriers', [CourierAccountController::class, 'index'])->name('settings.couriers');
         Route::post('/settings/couriers', [CourierAccountController::class, 'store'])->name('settings.couriers.store');
         Route::put('/settings/couriers/{account}', [CourierAccountController::class, 'update'])->whereNumber('account')->name('settings.couriers.update');

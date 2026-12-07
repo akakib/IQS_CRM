@@ -6,6 +6,7 @@ use App\Services\Marketing\AdCostService;
 use App\Services\Marketing\Drivers\AdsDriver;
 use App\Services\Marketing\Drivers\FakeAdsDriver;
 use App\Services\Marketing\Drivers\MetaAdsDriver;
+use App\Services\Marketing\MetaToken;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Throwable;
@@ -55,7 +56,7 @@ class PullAdSpend extends Command
      */
     private function driver(object $account): ?AdsDriver
     {
-        $token = config('services.meta.ads_token');
+        $token = MetaToken::get();
         if ($account->platform === 'meta' && $token && $account->external_id) {
             return new MetaAdsDriver($token);
         }

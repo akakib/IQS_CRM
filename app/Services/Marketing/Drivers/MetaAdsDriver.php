@@ -10,9 +10,30 @@ class MetaAdsDriver implements AdsDriver
 {
     public function __construct(private string $token, private string $version = 'v21.0') {}
 
+    /** The account as Meta knows it (name, currency, status): the check after a token is saved. */
+    public function account(object $account): array
+    {
+        $res = Http::timeout(20)->get("https://graph.facebook.com/{$this->version}/{$this->id($account)}", [
+            'access_token' => $this->token,
+            'fields' => 'name,currency,account_status',
+        ]);
+        if (! $res->successful()) {
+            throw new RuntimeException((string) $res->json('error.message', 'Meta answered '.$res->status()));
+        }
+
+        return ['name' => (string) $res->json('name'), 'currency' => (string) $res->json('currency'), 'status' => (int) $res->json('account_status')];
+    }
+
+    private function id(object $account): string
+    {
+        $id = trim((string) $account->external_id);
+
+        return str_starts_with($id, 'act_') ? $id : 'act_'.$id;
+    }
+
     public function daily(object $account, string $from, string $to): array
     {
-        $id = str_starts_with((string) $account->external_id, 'act_') ? $account->external_id : 'act_'.$account->external_id;
+        $id = $this->id($account);
         $res = Http::timeout(30)->get("https://graph.facebook.com/{$this->version}/{$id}/insights", [
             'access_token' => $this->token,
             'time_increment' => 1,

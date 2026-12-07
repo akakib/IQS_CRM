@@ -92,7 +92,8 @@
             {{-- No spend typed, imported or pulled for the dates: said so, never a zero that reads as "nothing was spent". --}}
             @php($hasSpend = (float) $pl['ad_cost'] > 0)
             <x-stat-tile soft :label="__('Ad spend')" :value="$hasSpend ? $tk($pl['ad_cost']) : '-'" :hint="$hasSpend ? null : __('Not entered for these dates')" :href="route('analysis.index', ['from' => $money['from'], 'to' => $money['to']])" />
-            <x-stat-tile soft :label="__('Cost per order')" :value="$confirmedN && $money['adUsd'] > 0 ? '$'.number_format($money['adUsd'] / $confirmedN, 2) : '-'" :hint="! $hasSpend ? __('No ad spend entered') : ($confirmedN ? __('Ad spend per confirmed order') : __('No confirmed orders'))" />
+            @php($packedN = (int) $money['packed']->n)
+            <x-stat-tile soft :label="__('Cost per order')" :value="$packedN && $money['adUsd'] > 0 ? '$'.number_format($money['adUsd'] / $packedN, 2) : '-'" :hint="! $hasSpend ? __('No ad spend entered') : ($packedN ? __('Ad dollars per packed order') : __('No order packed'))" />
         </div>
 
         @php($oneDay = count($money['days']) < 2)

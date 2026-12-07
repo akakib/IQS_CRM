@@ -9,6 +9,7 @@ use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\User;
 use App\Services\Courier\BookingService;
+use App\Services\Marketing\AdCostService;
 use App\Services\Orders\DeliveryIssueService;
 use App\Services\Orders\OrderService;
 use App\Services\Orders\OrderStateMachine;
@@ -219,15 +220,20 @@ class HotlineTest extends TestCase
         config(['app.dashboard_profit' => false]);
         $this->assertSame(1, array_sum($this->get('/dashboard')->viewData('money')['hours'])); // the order made in setUp, today
 
-        // Cost per order is in dollars: the dollars spent over the orders confirmed (the rate changes per purchase).
+        // Cost per order is in dollars: the dollars spent over the orders packed (the rate changes per purchase).
         $acc = DB::table('ad_accounts')->insertGetId(['platform' => 'meta', 'name' => 'T5 TEST', 'timezone' => 'Asia/Dhaka', 'is_active' => true]);
         DB::table('ad_spend_daily')->insert(['ad_account_id' => $acc, 'spend_date' => today()->toDateString(), 'spend_usd' => 50, 'bdt_cost' => 6350, 'source' => 'manual', 'created_at' => now(), 'updated_at' => now()]);
         DB::table('ad_cost_days')->insert(['day' => today()->toDateString(), 'bdt_cost' => 6350, 'orders' => 1, 'per_order' => 6350, 'updated_at' => now()]);
         $res = $this->get('/dashboard');
         $this->assertSame(50.0, $res->viewData('money')['adUsd']);
-        $n = $res->viewData('money')['confirmed']->n;
-        $this->assertSame(1, $n); // the order made in setUp is confirmed today
-        $n ? $res->assertSee('$'.number_format(50 / $n, 2)) : $res->assertSee('No confirmed orders');
+        $res->assertSee('No order packed');
+        DB::table('orders')->where('id', $this->order->id)->update(['packed_at' => now()]);
+        $this->assertSame(1, (int) $this->get('/dashboard')->viewData('money')['packed']->n);
+        $this->get('/dashboard')->assertSee('$50.00')->assertSee('Ad dollars per packed order');
+        // The P&L shares the same day's cost over the same packed orders, so the two never disagree.
+        DB::table('orders')->where('id', '!=', $this->order->id)->update(['packed_at' => null]);
+        app(AdCostService::class)->refreshCostDays();
+        $this->assertEquals([1, 6350.0], [(int) DB::table('ad_cost_days')->value('orders'), (float) DB::table('ad_cost_days')->value('per_order')]);
 
         // Dates picked stay until Clear.
         $this->get('/dashboard?from=2026-01-01&to=2026-01-31')->assertOk();

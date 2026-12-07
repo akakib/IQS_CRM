@@ -5,6 +5,7 @@ namespace App\Services\Marketing;
 use App\Http\Controllers\UsdLotController;
 use App\Models\User;
 use App\Services\ActivityLogger;
+use App\Services\Reports\SalesReport;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -348,9 +349,9 @@ class AdCostService
     }
 
     /**
-     * Each day's ad cost shared equally over the orders placed that day
-     * (B2B excluded: ads do not bring them). Days without orders keep
-     * their cost visible here but add nothing to any order.
+     * Each day's ad cost shared equally over the orders packed that day (owner 2026-12-07: "the day's spend over the
+     * day's packed orders", the same count as the dashboard's Packed tile: SalesReport stage packed, so cancelled or
+     * on hold now are left out). Days with nothing packed keep their cost visible here but add nothing to any order.
      */
     public function refreshCostDays(?string $from = null): void
     {
@@ -363,9 +364,8 @@ class AdCostService
             return;
         }
         $days = $costs->keys()->map(fn ($d) => substr((string) $d, 0, 10));
-        $orders = DB::table('orders')->where('channel', '!=', 'b2b')->whereNull('exchange_of_id') // no ad brought an exchange parcel
-            ->whereBetween('created_at', [$days->min().' 00:00:00', $days->max().' 23:59:59'])
-            ->selectRaw('DATE(created_at) as d, COUNT(*) as n')->groupByRaw('DATE(created_at)')->pluck('n', 'd');
+        $orders = DB::query()->fromSub(app(SalesReport::class)->stage('packed', $days->min(), $days->max()), 'p')
+            ->selectRaw('DATE(at) as d, COUNT(*) as n')->groupByRaw('DATE(at)')->pluck('n', 'd');
 
         foreach ($costs as $day => $cost) {
             $day = substr((string) $day, 0, 10);

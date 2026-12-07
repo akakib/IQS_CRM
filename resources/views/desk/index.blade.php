@@ -429,6 +429,7 @@
                 <x-courier-mismatch :order="$order" />
                 <x-cod-update :order="$order" />
                 <x-courier-cancel :order="$order" />
+                <x-return-ask :order="$order" mode="banner" />
                 <x-advance-wait :order="$order" />
                 {{-- Opened from Order activity: where the parcel is, in the courier's words, and its tracking link. --}}
                 @if ($embed)<x-parcel-track :order="$order" class="mb-3" />@endif
@@ -541,7 +542,7 @@
                                 <p class="text-xl font-semibold tabular-nums text-gray-900 sm:text-2xl">{{ $money($order->grand_total) }}</p>
                                 <p class="text-xs font-bold text-gray-500">{{ __('COD :c · delivery :d', ['c' => $money($order->cod_amount), 'd' => $money($order->delivery_charge)]) }}</p>
                                 {{-- Booked by mistake, wider screens: beside Give to someone when that bar shows, else here, under the amount. Phone: in the courier box below. --}}
-                                @unless ($reassign)<x-take-back :order="$order" class="mt-2 flex justify-end text-left" />@endunless
+                                @unless ($reassign)<x-take-back :order="$order" class="mt-2 flex justify-end text-left" /><x-return-ask :order="$order" mode="button" class="mt-2 flex justify-end text-left" />@endunless
                                 <x-after-sale :order="$order" class="mt-2 text-right" />
                             </div>
                         </div>
@@ -665,6 +666,7 @@
                                     </p>
                                 @endif
                                 <x-take-back :order="$order" class="mt-3 border-t border-gray-100 pt-3 sm:hidden" />
+                                <x-return-ask :order="$order" mode="button" class="mt-3 border-t border-gray-100 pt-3 sm:hidden" />
                             </div>
                         @endif
 

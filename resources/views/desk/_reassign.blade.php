@@ -19,6 +19,7 @@
         <div class="flex items-center gap-2">
             {{-- Wider screens only: on a phone it sits in the courier box, beside the booking it undoes. --}}
             <x-take-back :order="$order" class="max-sm:hidden" />
+            <x-return-ask :order="$order" mode="button" class="max-sm:hidden" />
             <button type="button" @click="editing = !editing" class="h-8 rounded-lg border border-gray-300 px-3 text-sm font-medium text-gray-700 hover:bg-gray-50 max-sm:h-auto max-sm:border-0 max-sm:px-0 max-sm:underline max-sm:decoration-gray-300 max-sm:underline-offset-4"
                 x-text="editing ? @js(__('Cancel')) : @js($reassign['holder'] ? __('Give to someone else') : __('Give to someone'))"></button>
         </div>

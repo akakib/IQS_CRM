@@ -1,8 +1,8 @@
 {{-- The customer cancelled after the courier took the parcel (owner 2026-12-07): it cannot be cancelled here, so it
      is asked back. Before the ask: a button with a reason. After: a red banner until the parcel comes back or is
      delivered, with Told courier for managers.
-     <x-return-ask :order="$order" /> --}}
-@props(['order'])
+     <x-return-ask :order="$order" /> (mode="banner" or mode="button" for one half, as Order Management places them) --}}
+@props(['order', 'mode' => 'both'])
 
 @php
     $desk = app(\App\Services\Orders\DeskService::class);
@@ -10,7 +10,7 @@
     $open = $order->return_asked_at && in_array($statusKey, ['handed_over', 'in_transit'], true);
 @endphp
 
-@if ($open)
+@if ($open && $mode !== 'button')
     @php
         $names = \Illuminate\Support\Facades\DB::table('users')->whereIn('id', array_filter([$order->return_asked_by, $order->courier_told_by]))->pluck('name', 'id');
         $cn = \Illuminate\Support\Facades\DB::table('shipments')->where('order_id', $order->id)->orderByDesc('id')->value('consignment_id');
@@ -35,7 +35,7 @@
             @endcan
         @endif
     </div>
-@elseif (auth()->user()?->can('orders.edit') && $desk->canAskReturn($order))
+@elseif (! $open && $mode !== 'banner' && auth()->user()?->can('orders.edit') && $desk->canAskReturn($order))
     <div x-data="{ open: {{ $errors->has('why') && old('_return_ask') ? 'true' : 'false' }} }" {{ $attributes }}>
         <button type="button" @click="open = true" class="lockable h-8 rounded-lg border border-red-300 bg-white px-3 text-xs font-medium text-red-700 hover:bg-red-50">{{ __('Customer cancelled: ask courier to return') }}</button>
         <div x-show="open" x-cloak class="fixed inset-0 z-[90] flex items-end justify-center sm:items-center sm:px-4">

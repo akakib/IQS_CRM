@@ -16,7 +16,7 @@
     {{-- Category: picked once, it stays on the next visit until All categories or Clear (owner 2026-12-07). --}}
     <form method="GET" action="{{ route('products.stock') }}" class="mb-3 space-y-2" x-data @select-change="$nextTick(() => $root.submit())">
         <input type="hidden" name="show" value="{{ $show }}">
-        <x-simple-select name="category" :options="['' => __('All categories')] + $categories" :value="(string) ($category ?? '')" :searchable="count($categories) > 8" full-width />
+        <x-simple-select name="category" :options="['' => __('All categories')] + $categories" :value="(string) ($category ?? '')" :searchable="count($categories) > 8" full-width class="w-full" />
         <div class="flex gap-2">
             <input type="search" name="q" value="{{ $list->search }}" placeholder="{{ __('Search name or SKU') }}" class="h-11 min-w-0 flex-1 rounded-xl border border-gray-300 px-3 text-base">
             @if ($list->search !== '' || $category)<a href="{{ route('products.stock', ['show' => $show, 'category' => '']) }}" class="flex h-11 items-center rounded-xl border border-gray-300 px-3 text-sm text-gray-700">{{ __('Clear') }}</a>@endif

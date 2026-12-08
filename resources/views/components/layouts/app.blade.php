@@ -218,7 +218,7 @@
         var token = document.querySelector('meta[name="csrf-token"]');
         var measure = function (kind) {
             var vv = window.visualViewport, nav = document.querySelector('.app-bottom-nav'), head = document.querySelector('.app-header');
-            var n = nav ? nav.getBoundingClientRect() : null, a = document.activeElement;
+            var n = nav && nav.offsetHeight ? nav.getBoundingClientRect() : null, a = document.activeElement; // no bar on a wide screen
             return { kind: kind, path: location.pathname.slice(0, 120), focus: a ? a.tagName : '', after: why,
                 inner: window.innerHeight, max: maxH, screen: screen.height, vvh: vv ? Math.round(vv.height) : null,
                 vvtop: vv ? Math.round(vv.offsetTop) : null, scale: vv ? vv.scale : null, y: Math.round(window.scrollY),

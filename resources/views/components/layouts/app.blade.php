@@ -185,25 +185,30 @@
     </div>
 </div>
 <x-break-control part="screen" />
-{{-- iPhone, opened from the Home screen: after the keyboard closes the phone can keep measuring the page short, and
-     the bottom bar then floats in the middle. Once the typing ends, the page is laid out again so it is measured afresh. --}}
+{{-- iPhone, opened from the Home screen: the phone can keep measuring the page short, and the bottom bar (and the
+     buttons pinned above it) then float in the middle. Seen after the keyboard closes and, on long pages (Dashboard,
+     Order management, owner 2026-12-09), after scrolling. Once the typing or the scrolling stops, a page measured short
+     is laid out again so it is measured afresh. Nothing is done while the page measures right. --}}
 <script>
     if (window.navigator.standalone === true) { (function () {
         var maxH = window.innerHeight, timer, fails = 0;
         var broken = function () { var vv = window.visualViewport; return maxH - window.innerHeight > 4 || (vv && vv.offsetTop > 1); };
         window.addEventListener('resize', function () { if (window.innerHeight > maxH) { maxH = window.innerHeight; } });
         window.addEventListener('orientationchange', function () { maxH = 0; });
-        document.addEventListener('focusout', function () {
-            clearTimeout(timer);
-            timer = setTimeout(function () {
-                var a = document.activeElement, shell = document.getElementById('app-shell');
-                if (! shell || fails > 2 || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) || ! broken()) { return; }
-                var y = window.scrollY;
-                shell.style.display = 'none'; void shell.offsetHeight; shell.style.display = '';
-                window.scrollTo(0, y);
-                setTimeout(function () { fails = broken() ? fails + 1 : 0; }, 300);
-            }, 150);
-        });
+        var repair = function () {
+            var a = document.activeElement, shell = document.getElementById('app-shell');
+            if (! shell || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) { return; }
+            if (! broken()) { fails = 0; return; }
+            if (fails > 2) { return; }
+            var y = window.scrollY;
+            var nav = document.querySelector('.app-bottom-nav'); shell.style.display = 'none'; if (nav) { nav.style.display = 'none'; } void shell.offsetHeight; shell.style.display = ''; if (nav) { nav.style.display = ''; }
+            window.scrollTo(0, y);
+            setTimeout(function () { fails = broken() ? fails + 1 : 0; }, 300);
+        };
+        var later = function (ms) { clearTimeout(timer); timer = setTimeout(repair, ms); };
+        document.addEventListener('focusout', function () { later(150); });
+        window.addEventListener('scroll', function () { later(250); }, { passive: true });
+        if (window.visualViewport) { window.visualViewport.addEventListener('resize', function () { later(250); }); }
     })(); }
 </script>
 <x-pull-refresh />

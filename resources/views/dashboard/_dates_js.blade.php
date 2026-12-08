@@ -22,7 +22,11 @@
         function put(html) {
             var next = new DOMParser().parseFromString(html, 'text/html').getElementById('dash-money');
             if (! next) { return false; }
-            box().replaceWith(document.adoptNode(next)); // Alpine starts the new parts by itself
+            // The page never gets shorter in place: on the iPhone Home screen app a page that shrinks without a load leaves
+            // the bottom bar floating mid-screen (owner 2026-12-09). A shorter pick keeps the old height; the next load resets it.
+            var old = box();
+            next.style.minHeight = old.offsetHeight + 'px';
+            old.replaceWith(document.adoptNode(next)); // Alpine starts the new parts by itself
             return true;
         }
 

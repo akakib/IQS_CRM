@@ -11,7 +11,7 @@
 
     $t = today();
 
-    // Steadfast will pay: Owner only, the balance Steadfast itself gives (read every 30 minutes), with when it was read.
+    // Money we get (Owner only): Steadfast will pay is the balance Steadfast itself gives (read every 30 minutes), with when it was read.
     $ownerView = auth()->user()->isOwner();
     $sf = $money['sfBalance'];
     $sfAt = $sf ? \Illuminate\Support\Carbon::parse($sf['at'])->timezone(config('app.timezone')) : null;
@@ -222,16 +222,16 @@
         </div>
     </section>
 
-    {{-- Money: what Steadfast will pay now (Owner only, owner 2026-12-08: the balance Steadfast itself gives), and what came in during the dates. --}}
-    <section class="rounded-2xl border border-gray-200 bg-white p-4">
-        <h2 class="mb-3 text-base font-semibold text-gray-900">{{ __('Money we get') }}</h2>
-        <div @class(['grid grid-cols-1 gap-3', 'sm:grid-cols-3' => $ownerView, 'sm:grid-cols-2' => ! $ownerView])>
-            @if ($ownerView)
-                <x-stat-tile soft :label="__('Steadfast will pay')" :value="$sf ? $tk($sf['amount']) : '-'"
-                    :hint="$sfHint" :href="route('cod.index')" />
-            @endif
-            <x-stat-tile soft :label="__('Steadfast paid us')" :value="$tk($money['paidOut'])" :hint="__('Payout statements in these dates')" :href="route('cod.index', ['tab' => 'statements'])" />
-            <x-stat-tile soft :label="__('Advance received')" :value="$tk($money['advance'])" :hint="__('bKash advance checked in these dates')" />
-        </div>
-    </section>
+    {{-- Money: what Steadfast will pay now (the balance Steadfast itself gives) and what came in during the dates.
+         The whole card is for the Owner only (owner 2026-12-08). --}}
+    @if ($ownerView)
+        <section class="rounded-2xl border border-gray-200 bg-white p-4">
+            <h2 class="mb-3 text-base font-semibold text-gray-900">{{ __('Money we get') }}</h2>
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <x-stat-tile soft :label="__('Steadfast will pay')" :value="$sf ? $tk($sf['amount']) : '-'" :hint="$sfHint" :href="route('cod.index')" />
+                <x-stat-tile soft :label="__('Steadfast paid us')" :value="$tk($money['paidOut'])" :hint="__('Payout statements in these dates')" :href="route('cod.index', ['tab' => 'statements'])" />
+                <x-stat-tile soft :label="__('Advance received')" :value="$tk($money['advance'])" :hint="__('bKash advance checked in these dates')" />
+            </div>
+        </section>
+    @endif
 </div>

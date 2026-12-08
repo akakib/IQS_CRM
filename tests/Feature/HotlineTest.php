@@ -222,11 +222,11 @@ class HotlineTest extends TestCase
         $this->get('/dashboard')->assertSee('Not read from Steadfast yet');
         Cache::forever(PullCourierPayouts::BALANCE_KEY, ['amount' => 95099.0, 'at' => now()->toIso8601String()]);
         $this->get('/dashboard')->assertSeeInOrder(['Steadfast will pay', '৳95,099', "Steadfast's own balance, checked"]);
-        // Only the Owner sees it: a manager (money on the home) does not.
+        // The whole Money we get card is the Owner's only: a manager (other money on the home) does not see it.
         $manager = User::factory()->create();
         $manager->roles()->attach($this->role(['analysis.view'], [], 'Manager')->id);
-        $this->actingAs($manager)->get('/dashboard')->assertOk()->assertSee('Money we get')->assertSee('Steadfast paid us')
-            ->assertDontSee('Steadfast will pay')->assertDontSee('৳95,099');
+        $this->actingAs($manager)->get('/dashboard')->assertOk()->assertSee('Products and stock')->assertDontSee('Money we get')
+            ->assertDontSee('Steadfast will pay')->assertDontSee('৳95,099')->assertDontSee('Steadfast paid us')->assertDontSee('Advance received');
         $this->actingAs($owner);
         // The balance read itself: Steadfast's get_balance, read only.
         Http::fake(['*/get_balance' => Http::response(['status' => 200, 'current_balance' => 1234.5])]);

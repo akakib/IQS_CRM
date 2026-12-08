@@ -249,6 +249,11 @@ class HotlineTest extends TestCase
         $this->assertSame(50.0, $res->viewData('money')['adUsd']);
         $this->assertSame(1, (int) $res->viewData('money')['confirmed']->n); // the order made in setUp, confirmed today
         $res->assertSee('$50.00')->assertSee('Ad dollars per confirmed order');
+        // Under Confirmed: the count per channel, and a channel with none is not shown.
+        DB::table('orders')->where('id', $this->order->id)->update(['channel' => 'messenger']);
+        $res = $this->get('/dashboard');
+        $this->assertSame(['messenger' => 1], $res->viewData('money')['confirmedBy']);
+        $res->assertSee('title="Messenger"', false)->assertDontSee('title="Website"', false)->assertDontSee('title="Phone call"', false);
         // The P&L shares the same day's cost over the same confirmed orders, so the two never disagree.
         app(AdCostService::class)->refreshCostDays();
         $this->assertEquals([1, 6350.0], [(int) DB::table('ad_cost_days')->value('orders'), (float) DB::table('ad_cost_days')->value('per_order')]);

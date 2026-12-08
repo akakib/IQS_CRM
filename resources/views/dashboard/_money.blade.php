@@ -64,7 +64,17 @@
                 <svg class="h-4 w-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 14 14 6M7 6h7v7"/></svg></a>
         </div>
         <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <x-stat-tile soft :label="__('Confirmed')" :value="number_format($confirmedN)" :hint="$tk($money['confirmed']->money)" :href="$sr('confirmed')" />
+            <x-stat-tile soft :label="__('Confirmed')" :value="number_format($confirmedN)" :hint="$tk($money['confirmed']->money)" :href="$sr('confirmed')">
+                {{-- Per channel, small; a channel with none is left out (owner 2026-12-08). --}}
+                @php($byChannel = array_filter(['web' => 'web', 'messenger' => 'messenger', 'whatsapp' => 'whatsapp', 'phone' => 'call'], fn ($mark, $ch) => ($money['confirmedBy'][$ch] ?? 0) > 0, ARRAY_FILTER_USE_BOTH))
+                @if ($byChannel)
+                    <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-gray-600">
+                        @foreach ($byChannel as $ch => $mark)
+                            <span class="inline-flex items-center gap-1" title="{{ __(\App\Models\Order::CHANNELS[$ch]) }}"><x-channel-icon :type="$mark" size="xs" />{{ number_format($money['confirmedBy'][$ch]) }}</span>
+                        @endforeach
+                    </div>
+                @endif
+            </x-stat-tile>
             <x-stat-tile soft :label="__('Packed')" :value="number_format($money['packed']->n)" :hint="$tk($money['packed']->money)" :href="$sr('packed')" />
             <x-stat-tile soft :label="__('Handed over')" :value="number_format($money['handed']->n)" :hint="$tk($money['handed']->money)" />
             <x-stat-tile soft :label="__('Cancelled')" :value="number_format($money['cancelled']->n)" :hint="$tk($money['cancelled']->money)" :trend="$money['cancelled']->n ? 'down' : null" />

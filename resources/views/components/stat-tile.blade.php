@@ -8,4 +8,5 @@
     @if ($hint)
         <p @class(['mt-1 text-xs', 'text-green-800' => $trend === 'up', 'text-red-600' => $trend === 'down', 'text-gray-500' => ! $trend])>{{ $hint }}</p>
     @endif
+    {{ $slot }}
 </{{ $tag }}>

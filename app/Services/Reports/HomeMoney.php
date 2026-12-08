@@ -36,6 +36,9 @@ class HomeMoney
 
         return [
             'confirmed' => $step('confirmed'),
+            // Under Confirmed: how many came from each channel (owner 2026-12-08).
+            'confirmedBy' => DB::table('orders as o')->joinSub($this->sales->stage('confirmed', $from, $to), 's', 's.order_id', '=', 'o.id')
+                ->groupBy('o.channel')->selectRaw('o.channel, COUNT(*) as n')->pluck('n', 'channel')->map(fn ($n) => (int) $n)->all(),
             'delivered' => $step('delivered'),
             'packed' => $step('packed'),
             'handed' => $step('handed_over'),

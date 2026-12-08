@@ -59,7 +59,7 @@
                     pickReason(r) { this.reason = r; this.wePay = r === 'problem' },
                     // More items the customer buys with the exchange (owner 2026-12-08): picked here while talking to them.
                     extra: @js(collect(old('extra', []))->map(fn ($e) => ['variant_id' => (int) ($e['variant_id'] ?? 0), 'label' => (string) ($e['label'] ?? ''), 'image' => ($e['image'] ?? null) ?: null, 'price' => (float) ($e['price'] ?? 0), 'unit' => (string) ($e['unit'] ?? ''), 'weight_g' => (int) ($e['weight_g'] ?? 0), 'qty' => (float) ($e['qty'] ?? 1)])->values()->all()),
-                    q: '', results: [], active: 0, timer: null, searched: false, newDelivery: {{ (float) $order->delivery_charge }}, chargeTimer: null,
+                    q: '', results: [], active: 0, timer: null, searched: false, newDelivery: {{ \App\Services\Orders\DeliveryCharges::flat() ? (float) settings('delivery.flat_charge') : (float) $order->delivery_charge }}, chargeTimer: null,
                     lineWeight: @js($lineWeight),
                     weight() {
                         const per = { g: 1, kg: 1000, ml: 1, l: 1000 };
@@ -71,7 +71,7 @@
                         const w = Math.round(this.weight()), t = this.value + this.extraTotal;
                         clearTimeout(this.chargeTimer);
                         this.chargeTimer = setTimeout(async () => {
-                            try { this.newDelivery = (await (await fetch(@js(route('orders.delivery-charge')) + '?zone_id={{ (int) $order->zone_id }}&weight_g=' + w + '&total=' + t, { headers: { Accept: 'application/json' } })).json()).charge; } catch (e) {}
+                            try { const c = Number((await (await fetch(@js(route('orders.delivery-charge')) + '?zone_id={{ (int) $order->zone_id }}&weight_g=' + w + '&total=' + t, { headers: { Accept: 'application/json' } })).json()).charge); if (Number.isFinite(c)) this.newDelivery = c; } catch (e) {}
                         }, 300);
                     },
                     search() {

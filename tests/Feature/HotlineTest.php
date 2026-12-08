@@ -217,16 +217,16 @@ class HotlineTest extends TestCase
         $owner = $this->owner();
         $this->actingAs($owner)->get('/dashboard')->assertOk()
             // The Profit card is off until costs, stock and accounting are in (config app.dashboard_profit).
-            ->assertSeeInOrder(['Needs action now', 'How the business is doing', 'Products and stock', 'Steadfast will pay'])->assertSee('Orders by hour')->assertDontSee('Profit after ads');
-        // Steadfast will pay = Steadfast's own balance (read every 30 minutes), said plainly when not read yet.
+            ->assertSeeInOrder(['Needs action now', 'How the business is doing', 'Products and stock', 'Steadfast balance'])->assertSee('Orders by hour')->assertDontSee('Profit after ads');
+        // Steadfast balance = Steadfast's own balance (read every 30 minutes), said plainly when not read yet.
         $this->get('/dashboard')->assertSee('Not read from Steadfast yet');
         Cache::forever(PullCourierPayouts::BALANCE_KEY, ['amount' => 95099.0, 'at' => now()->toIso8601String()]);
-        $this->get('/dashboard')->assertSeeInOrder(['Steadfast will pay', '৳95,099', "Steadfast's own balance, checked"]);
+        $this->get('/dashboard')->assertSeeInOrder(['Steadfast balance', '৳95,099', 'Checked ']);
         // The whole Money we get card is the Owner's only: a manager (other money on the home) does not see it.
         $manager = User::factory()->create();
         $manager->roles()->attach($this->role(['analysis.view'], [], 'Manager')->id);
         $this->actingAs($manager)->get('/dashboard')->assertOk()->assertSee('Products and stock')->assertDontSee('Money we get')
-            ->assertDontSee('Steadfast will pay')->assertDontSee('৳95,099')->assertDontSee('Steadfast paid us')->assertDontSee('Advance received');
+            ->assertDontSee('Steadfast balance')->assertDontSee('৳95,099')->assertDontSee('Steadfast paid us')->assertDontSee('Advance received');
         $this->actingAs($owner);
         // The balance read itself: Steadfast's get_balance, read only.
         Http::fake(['*/get_balance' => Http::response(['status' => 200, 'current_balance' => 1234.5])]);

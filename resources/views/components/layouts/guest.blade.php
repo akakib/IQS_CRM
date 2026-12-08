@@ -20,5 +20,6 @@
     </div>
 </div>
 <x-pull-refresh />
+<x-page-loading />
 </body>
 </html>

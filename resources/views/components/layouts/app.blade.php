@@ -207,6 +207,7 @@
     })(); }
 </script>
 <x-pull-refresh />
+<x-page-loading />
 <x-image-zoom />
 </body>
 </html>

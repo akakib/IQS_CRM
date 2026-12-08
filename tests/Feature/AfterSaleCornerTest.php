@@ -250,6 +250,41 @@ class AfterSaleCornerTest extends TestCase
         $this->assertEquals([0.0, 1170.0], [(float) $x->fresh()->refund_due, $this->left($o)]);
     }
 
+    public function test_an_exchange_can_take_more_items_and_the_customer_pays_only_the_extra(): void
+    {
+        // Owner 2026-12-08 (IQ11741): pieces with a problem come back, and the customer buys one more of A while on
+        // the phone. "Which pieces?" stops at what was bought; the extra is picked in the same popup, no Call tab.
+        $o = $this->delivered();
+        $x = $this->exchange($o, ['A', 'B'], ['we_pay_delivery' => 0, 'extra' => [['variant_id' => $this->v['A']->id, 'qty' => 1]]]);
+        // Confirmed by itself, straight on to booking and packaging.
+        $this->assertSame(1, DB::table('order_events')->where('order_id', $x->id)->where('to_status_id', OrderStatus::idFor('confirmed'))->count());
+        $this->assertEquals([3, 900.0], [(int) DB::table('order_items')->where('order_id', $x->id)->sum('qty'), (float) DB::table('after_sales')->where('exchange_order_id', $x->id)->value('amount')]);
+        // The rider collects the extra A (500) and the delivery; the two exchanged pieces stay paid by the exchange.
+        $this->assertEquals([1400 + (float) $x->delivery_charge, 500 + (float) $x->delivery_charge], [(float) $x->grand_total, (float) $x->cod_amount]);
+        $this->assertGreaterThan(0, (float) $x->delivery_charge);
+        $this->assertStringContainsString('plus, paid by the customer: Item A × 1', $this->svc->itemsText((int) DB::table('after_sales')->where('exchange_order_id', $x->id)->value('id')));
+
+        // Free delivery: the rider collects only the extra.
+        $o = $this->delivered();
+        $x = $this->exchange($o, ['C'], ['extra' => [['variant_id' => $this->v['E']->id, 'qty' => 2]]]);
+        $this->assertEquals([0, 1900, 1600], [(float) $x->delivery_charge, (float) $x->grand_total, (float) $x->cod_amount]);
+
+        // An extra item out of stock is refused in words, and nothing is asked.
+        $o = $this->delivered();
+        $this->v['D']->forceFill(['availability_status' => 'out_of_stock'])->save();
+        $this->assertStringContainsString('is out of stock', (string) $this->ask($o, ['kind' => 'exchange', 'items' => $this->lines($o, ['A']), 'extra' => [['variant_id' => $this->v['D']->id, 'qty' => 1]]]));
+        $this->assertSame(0, DB::table('after_sales')->where('order_id', $o->id)->count());
+        $this->v['D']->forceFill(['availability_status' => 'in_stock'])->save();
+
+        // A moderator asks: the extra waits with the ask and goes on the new order when a manager approves.
+        $o = $this->delivered();
+        $this->actingAs($this->agent)->post(route('after-sales.ask', $o), ['kind' => 'exchange', 'reason' => 'problem', 'item_back' => 'back', 'note' => 'T5 TEST', 'we_pay_delivery' => 1,
+            'items' => $this->lines($o, ['A']), 'extra' => [['variant_id' => $this->v['B']->id, 'qty' => 1]]])->assertSessionHasNoErrors();
+        $id = (int) DB::table('after_sales')->where('order_id', $o->id)->value('id');
+        $x = $this->svc->decide($id, true, $this->manager);
+        $this->assertEquals([900, 400], [(float) $x->grand_total, (float) $x->cod_amount]);
+    }
+
     public function test_a_discounted_order_counts_each_piece_at_what_was_paid_for_it(): void
     {
         // 200 off the whole order: 1,400 of items sold for 1,200, plus 70 delivery.

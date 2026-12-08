@@ -240,6 +240,7 @@ class AfterSaleService
             }
             $value = $fixed ?? round($value, 2);
 
+            $extra = $data['kind'] === 'exchange' ? $this->extraItems($data['extra'] ?? []) : [];
             if ($data['kind'] === 'exchange') {
                 if (! $items) {
                     throw ValidationException::withMessages(['items' => __('Choose the pieces to exchange.')]);
@@ -278,6 +279,7 @@ class AfterSaleService
                 // An order from before T5 CRM has no real products on it: its exchange always waits to be given them.
                 'change_items' => $data['kind'] === 'exchange' && (! empty($data['change_items']) || self::hasStandInItem($order->id)),
                 'refund_delivery' => $data['kind'] === 'refund' && ! empty($data['refund_delivery']),
+                'extra_items' => $extra ? json_encode($extra) : null,
                 'amount' => $amount, 'note' => $data['note'] ?? null, 'status' => 'pending', 'requested_by' => $by->id,
                 'created_at' => now(), 'updated_at' => now(),
             ]);
@@ -392,19 +394,24 @@ class AfterSaleService
         $asker = User::find($case->requested_by) ?? $by;
         // From before T5 CRM: the one stand-in line goes on as 1 piece at the price asked for, until the real products replace it.
         $oldParcel = $lines->count() === 1 && self::hasStandInItem($order->id);
+        $extra = array_map(fn ($e) => ['variant_id' => (int) $e['variant_id'], 'qty' => (float) $e['qty']], json_decode((string) ($case->extra_items ?? ''), true) ?: []);
         $new = $this->orders->create([
             'channel' => $order->channel, 'chat_channel_id' => $order->chat_channel_id, 'phone' => $order->ship_phone, 'alt_phone' => $order->ship_alt_phone,
             'name' => $order->ship_name, 'address_line' => $order->ship_address, 'district' => $order->ship_district, 'thana' => $order->ship_thana,
             'zone_id' => $order->zone_id, 'keep_prices' => true, 'exchange_of_id' => $order->id, 'ad_source' => $order->ad_source,
-            'items' => $lines->map(fn ($l) => $oldParcel
+            'items' => [...$lines->map(fn ($l) => $oldParcel
                 ? ['variant_id' => $l->variant_id, 'qty' => 1, 'unit_price' => (float) $case->amount]
                 : ['variant_id' => $l->variant_id, 'qty' => (float) $l->qty, 'unit_price' => $paid[$l->order_item_id]['unit'] ?? 0])->all(),
+                // More items bought with it: their price today, paid by the customer (not by the exchange).
+                ...$extra],
             'delivery_charge' => $case->we_pay_delivery ? 0.0 : null,
             'customer_note' => __('Exchange for :no', ['no' => $order->order_no]).($case->item_back === 'back' ? ' · '.__('take back the old piece') : ''),
         ], $asker);
 
-        // The credit is exactly the new order's pieces (a paisa of rounding on a discounted order may differ from what was asked).
-        $credit = round(max(0, (float) $new->grand_total - (float) $new->delivery_charge), 2);
+        // The credit is exactly the new order's exchanged pieces (a paisa of rounding on a discounted order may differ from
+        // what was asked); the extra items after them are the customer's to pay.
+        $extraTotal = $extra ? (float) DB::table('order_items')->where('order_id', $new->id)->orderByDesc('id')->limit(count($extra))->get(['line_total'])->sum('line_total') : 0.0;
+        $credit = round(max(0, (float) $new->grand_total - (float) $new->delivery_charge - $extraTotal), 2);
         DB::table('after_sales')->where('id', $case->id)->update(['amount' => $credit]);
         $case->amount = $credit;
         DB::table('order_payments')->insert([
@@ -433,9 +440,42 @@ class AfterSaleService
         $this->orders->note($order, 'system', __('Exchange approved by :n: new order :x (pieces worth ৳:a paid by the exchange; delivery :d).', [
             'n' => $by->name, 'x' => $new->order_no, 'a' => number_format((float) $case->amount),
             'd' => $case->we_pay_delivery ? __('free for the customer') : __('paid by the customer'),
-        ]), $by);
+        ]).($extra ? ' '.__('More items the customer pays for: ৳:e.', ['e' => number_format($extraTotal)]) : ''), $by);
 
         return $new->refresh();
+    }
+
+    /**
+     * More items bought with an exchange: real products, not out of stock, each once.
+     *
+     * @param  array<int, array{variant_id: mixed, qty: mixed}>  $rows
+     * @return list<array{variant_id: int, qty: float}>
+     */
+    private function extraItems(array $rows): array
+    {
+        $want = [];
+        foreach ($rows as $r) {
+            $qty = round((float) ($r['qty'] ?? 0), 3);
+            if ($qty > 0) {
+                $want[(int) $r['variant_id']] = ($want[(int) $r['variant_id']] ?? 0) + $qty;
+            }
+        }
+        if (! $want) {
+            return [];
+        }
+        $variants = DB::table('product_variants as v')->join('products as p', 'p.id', '=', 'v.product_id')->whereIn('v.id', array_keys($want))
+            ->get(['v.id', 'v.availability_status', 'p.status', 'p.name', 'v.name as variant'])->keyBy('id');
+        foreach (array_keys($want) as $id) {
+            $v = $variants[$id] ?? null;
+            if (! $v || $v->status !== 'active') {
+                throw ValidationException::withMessages(['items' => __('A product added to the exchange no longer exists.')]);
+            }
+            if ($v->availability_status === 'out_of_stock') {
+                throw ValidationException::withMessages(['items' => __(':p is out of stock.', ['p' => $v->name.($v->variant !== 'Default' ? ' · '.$v->variant : '')])]);
+            }
+        }
+
+        return array_map(fn ($id) => ['variant_id' => $id, 'qty' => $want[$id]], array_keys($want));
     }
 
     public function exchangeMethodId(): int
@@ -456,6 +496,12 @@ class AfterSaleService
             ->get(['i.name_snapshot', 'a.qty'])->map(fn ($r) => $r->name_snapshot.' × '.((float) $r->qty + 0))->all();
         if ($case->refund_delivery) {
             $parts[] = __('delivery charge');
+        }
+        if ($extra = json_decode((string) ($case->extra_items ?? ''), true)) {
+            $names = DB::table('product_variants as v')->join('products as p', 'p.id', '=', 'v.product_id')->whereIn('v.id', array_column($extra, 'variant_id'))
+                ->get(['v.id', 'p.name', 'v.name as variant'])->keyBy('id');
+            $parts[] = __('plus, paid by the customer: :i', ['i' => collect($extra)->map(fn ($e) => ($n = $names[$e['variant_id']] ?? null)
+                ? $n->name.($n->variant !== 'Default' ? ' · '.$n->variant : '').' × '.((float) $e['qty'] + 0) : '?')->join(', ')]);
         }
 
         return implode(', ', $parts) ?: '-';

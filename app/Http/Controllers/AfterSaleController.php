@@ -32,6 +32,10 @@ class AfterSaleController extends Controller
             'note' => ['required', 'string', 'min:3', 'max:500'],
             'items' => ['nullable', 'array', 'max:50'],
             'items.*' => ['nullable', 'numeric', 'min:0', 'max:100000'],
+            // An exchange: more items the customer buys with it (owner 2026-12-08).
+            'extra' => ['nullable', 'array', 'max:20'],
+            'extra.*.variant_id' => ['required', 'integer'],
+            'extra.*.qty' => ['required', 'numeric', 'min:0.001', 'max:1000'],
         ], ['note.required' => __('Write what happened (a few words).')]);
         $data['items'] = array_filter($data['items'] ?? [], fn ($q) => (float) $q > 0);
 

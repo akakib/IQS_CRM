@@ -57,7 +57,10 @@
     @endif
 
     @if ($money)
-        @include('dashboard._money')
+        <div id="dash-money">
+            @include('dashboard._money')
+        </div>
+        @include('dashboard._dates_js')
     @else
         <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
             @foreach ($tiles as [$label, $value, $href, $trend])

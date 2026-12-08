@@ -258,6 +258,10 @@ class HotlineTest extends TestCase
         app(AdCostService::class)->refreshCostDays();
         $this->assertEquals([1, 6350.0], [(int) DB::table('ad_cost_days')->value('orders'), (float) DB::table('ad_cost_days')->value('per_order')]);
 
+        // The date chips switch in place: the chips are marked and only #dash-money is swapped (a plain link without JS).
+        $this->get('/dashboard')->assertSee('id="dash-money"', false)->assertSee('data-dash-pick', false)->assertSee('data-dash-form', false)->assertSee('data-dash-cards', false);
+        $this->actingAs($this->agent)->get('/dashboard')->assertDontSee('id="dash-money"', false);
+        $this->actingAs($owner);
         // Dates picked stay until Clear.
         $this->get('/dashboard?from=2026-01-01&to=2026-01-31')->assertOk();
         $money = $this->get('/dashboard')->viewData('money');

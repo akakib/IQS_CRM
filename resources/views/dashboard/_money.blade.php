@@ -41,12 +41,12 @@
 <div class="mb-4" x-data="{ custom: @js($custom) }">
     <div class="flex flex-wrap gap-2">
         @foreach ($chips as $label => [$f, $to])
-            <a href="{{ route('dashboard', ['from' => $f, 'to' => $to]) }}" @class([$chip, 'border-primary bg-primary text-white' => $picked === [$f, $to], 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50' => $picked !== [$f, $to]])>{{ $label }}</a>
+            <a href="{{ route('dashboard', ['from' => $f, 'to' => $to]) }}" data-dash-pick @class([$chip, 'border-primary bg-primary text-white' => $picked === [$f, $to], 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50' => $picked !== [$f, $to]])>{{ $label }}</a>
         @endforeach
-        <button type="button" @click="custom = ! custom" @class([$chip, 'border-primary bg-primary text-white' => $custom, 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50' => ! $custom])>{{ __('Custom') }}</button>
-        <a href="{{ route('dashboard', ['clear' => 1]) }}" class="{{ $chip }} border-dashed border-gray-300 text-gray-600 hover:bg-gray-50">{{ __('Clear') }}</a>
+        <button type="button" data-dash-custom @click="custom = ! custom" @class([$chip, 'border-primary bg-primary text-white' => $custom, 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50' => ! $custom])>{{ __('Custom') }}</button>
+        <a href="{{ route('dashboard', ['clear' => 1]) }}" data-dash-pick data-dash-clear class="{{ $chip }} border-dashed border-gray-300 text-gray-600 hover:bg-gray-50">{{ __('Clear') }}</a>
     </div>
-    <form method="GET" action="{{ route('dashboard') }}" x-show="custom" x-cloak class="mt-3 flex flex-wrap items-center gap-2">
+    <form method="GET" action="{{ route('dashboard') }}" data-dash-form x-show="custom" x-cloak class="mt-3 flex flex-wrap items-center gap-2">
         <x-date-input name="from" :value="$money['from']" :placeholder="__('From')" />
         <x-date-input name="to" :value="$money['to']" :placeholder="__('To')" />
         <x-button size="sm">{{ __('Show') }}</x-button>
@@ -54,7 +54,7 @@
     <p class="mt-2 text-xs text-gray-500">{{ __('Showing :d. Your pick stays until Clear.', ['d' => $showing]) }}</p>
 </div>
 
-<div class="space-y-4">
+<div class="space-y-4 transition-opacity duration-150" data-dash-cards>
     {{-- The day at a glance, first thing (owner 2026-11-30): confirmed, given to the rider, packed, cancelled in the picked dates. --}}
     @php($sr = fn (string $stage) => route('sales-report.index', ['from' => $money['from'], 'to' => $money['to'], 'stage' => $stage]))
     <section class="rounded-2xl border border-gray-200 bg-white p-4">

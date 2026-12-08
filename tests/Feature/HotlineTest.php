@@ -222,6 +222,11 @@ class HotlineTest extends TestCase
         $this->get('/dashboard')->assertSee('Not read from Steadfast yet');
         Cache::forever(PullCourierPayouts::BALANCE_KEY, ['amount' => 95099.0, 'at' => now()->toIso8601String()]);
         $this->get('/dashboard')->assertSeeInOrder(['Steadfast balance', '৳95,099', 'Checked ']);
+        // Beside it, our own count and what a rider still holds (delivered, Steadfast has not approved it yet).
+        $this->get('/dashboard')->assertSeeInOrder(['Steadfast will pay', 'parcels delivered, not paid yet', 'Delivered, rider has not paid in', '0 parcels waiting for Steadfast approval']);
+        DB::table('shipments')->update(['courier_status' => 'delivered_approval_pending', 'collected_amount' => null, 'payout_id' => null]);
+        $rider = $this->get('/dashboard')->viewData('money')['riderHas'];
+        $this->assertSame([1, (float) DB::table('shipments')->value('cod_amount')], [(int) $rider->n, (float) $rider->money]);
         // The whole Money we get card is the Owner's only: a manager (other money on the home) does not see it.
         $manager = User::factory()->create();
         $manager->roles()->attach($this->role(['analysis.view'], [], 'Manager')->id);

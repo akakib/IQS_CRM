@@ -227,8 +227,14 @@
     @if ($ownerView)
         <section class="rounded-2xl border border-gray-200 bg-white p-4">
             <h2 class="mb-3 text-base font-semibold text-gray-900">{{ __('Money we get') }}</h2>
+            {{-- Now: what Steadfast says, what we count, and what a rider still holds, side by side to compare. --}}
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <x-stat-tile soft :label="__('Steadfast balance')" :value="$sf ? $tk($sf['amount']) : '-'" :hint="$sfHint" :href="route('cod.index')" />
+                <x-stat-tile soft :label="__('Steadfast will pay')" :value="$tk($money['atCourier']->money)" :hint="trans_choice(':n parcel delivered, not paid yet|:n parcels delivered, not paid yet', $money['atCourier']->n, ['n' => number_format($money['atCourier']->n)])" :href="route('cod.index')" />
+                <x-stat-tile soft :label="__('Delivered, rider has not paid in')" :value="$tk($money['riderHas']->money)" :hint="trans_choice(':n parcel waiting for Steadfast approval|:n parcels waiting for Steadfast approval', $money['riderHas']->n, ['n' => number_format($money['riderHas']->n)])" />
+            </div>
+            {{-- In the picked dates. --}}
+            <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <x-stat-tile soft :label="__('Steadfast paid us')" :value="$tk($money['paidOut'])" :hint="__('Payout statements in these dates')" :href="route('cod.index', ['tab' => 'statements'])" />
                 <x-stat-tile soft :label="__('Advance received')" :value="$tk($money['advance'])" :hint="__('bKash advance checked in these dates')" />
             </div>

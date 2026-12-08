@@ -2,15 +2,17 @@
 
 namespace App\Services\Reports;
 
+use App\Console\Commands\PullCourierPayouts;
 use App\Models\OrderStatus;
 use Carbon\CarbonPeriod;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /**
  * The money part of the Dashboard home (Owner and Manager): sales, what it cost, profit, cash, and when orders come in.
  * Every number is read from the same place as its report (Sales report, Order P&L, COD payouts), so they agree.
- * Seven grouped queries whatever the range.
+ * Six grouped queries whatever the range.
  */
 class HomeMoney
 {
@@ -24,10 +26,6 @@ class HomeMoney
 
         $cancelled = OrderStatus::idsFor(['cancelled']) ?: [0];
 
-        // Delivered, the courier has the cash, and it is not in a payout statement yet (as Payments > COD counts it).
-        $atCourier = DB::table('shipments')->whereNotNull('final_at')->where('collected_amount', '>', 0)->whereNull('payout_id')
-            ->selectRaw('COUNT(*) as n, COALESCE(SUM(collected_amount - COALESCE(delivery_charge, 0)), 0) as money')->first();
-
         return [
             'confirmed' => $step('confirmed'),
             'delivered' => $step('delivered'),
@@ -39,7 +37,8 @@ class HomeMoney
                 ->selectRaw('COUNT(*) as n, COALESCE(SUM(o.grand_total), 0) as money')->first(),
             'pl' => $this->profit->totals($from, $to),
             'missingCost' => config('app.dashboard_profit') ? $this->profit->missingCost($from, $to) : 0, // only the Profit card reads it
-            'atCourier' => $atCourier,
+            // What Steadfast itself says it will pay (read every 30 minutes; null until first read). Owner only, in the view.
+            'sfBalance' => Cache::get(PullCourierPayouts::BALANCE_KEY),
             // Not the old orders brought in on 1 Dec (PRE-CRM): that money was paid long before, not on that day.
             'paidOut' => (float) DB::table('courier_payouts')->whereBetween('paid_on', [$from, $to])->where(fn ($q) => $q->whereNull('reference')->orWhere('reference', '!=', 'PRE-CRM'))
                 ->sum(DB::raw('total_collected - total_charge')),

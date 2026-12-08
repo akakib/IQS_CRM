@@ -31,8 +31,9 @@ Schedule::command('issues:escalate')->everyFiveMinutes();
 // Webhook fallback for parcels still on the way.
 Schedule::command('courier:resync')->everyThirtyMinutes()->withoutOverlapping(20);
 
-// Payments Steadfast made to us, recorded from Steadfast itself (read only), so "Steadfast owes us" stays true.
-Schedule::command('courier:pull-payouts')->hourlyAt(17)->withoutOverlapping(30);
+// Payments Steadfast made to us, recorded from Steadfast itself (read only), and Steadfast's own balance for the
+// Owner's "Steadfast will pay" card. Every 30 minutes (owner 2026-12-08).
+Schedule::command('courier:pull-payouts')->everyThirtyMinutes()->withoutOverlapping(25);
 
 // Product changes -> website (one-way), with retry/backoff inside.
 Schedule::command('channel-sync:run')->everyMinute()->withoutOverlapping(5);

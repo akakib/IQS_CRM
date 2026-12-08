@@ -1,5 +1,5 @@
 {{-- Dashboard home for the Owner and Manager: greeting and date chips, then one card per question.
-     Live cards (Needs action now, We will get from Steadfast) ignore the dates; the rest follow the picked dates until Clear. --}}
+     Live cards (Needs action now, Steadfast will pay) ignore the dates; the rest follow the picked dates until Clear. --}}
 @php
     $tk = fn ($v) => ($v < 0 ? '-' : '').'৳'.number_format(abs($v));
     $orders = fn ($n) => trans_choice(':n order|:n orders', $n, ['n' => number_format($n)]);
@@ -10,6 +10,12 @@
     $maxDay = max(array_column($money['days'], 'n') ?: [0]);
 
     $t = today();
+
+    // Steadfast will pay: Owner only, the balance Steadfast itself gives (read every 30 minutes), with when it was read.
+    $ownerView = auth()->user()->isOwner();
+    $sf = $money['sfBalance'];
+    $sfAt = $sf ? \Illuminate\Support\Carbon::parse($sf['at'])->timezone(config('app.timezone')) : null;
+    $sfHint = $sfAt ? __("Steadfast's own balance, checked :t", ['t' => $sfAt->isToday() ? $sfAt->format('g:i A') : $sfAt->format('d M, g:i A')]) : __('Not read from Steadfast yet');
     $chips = [
         __('Today') => [$t->toDateString(), $t->toDateString()],
         __('Yesterday') => [$t->copy()->subDay()->toDateString(), $t->copy()->subDay()->toDateString()],
@@ -216,11 +222,14 @@
         </div>
     </section>
 
-    {{-- Money: what Steadfast owes now, and what came in during the dates. --}}
+    {{-- Money: what Steadfast will pay now (Owner only, owner 2026-12-08: the balance Steadfast itself gives), and what came in during the dates. --}}
     <section class="rounded-2xl border border-gray-200 bg-white p-4">
         <h2 class="mb-3 text-base font-semibold text-gray-900">{{ __('Money we get') }}</h2>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <x-stat-tile soft :label="__('We will get from Steadfast')" :value="$tk($money['atCourier']->money)" :hint="__('Right now: delivered, Steadfast has not paid us yet (:n parcels)', ['n' => number_format($money['atCourier']->n)])" :href="route('cod.index')" />
+        <div @class(['grid grid-cols-1 gap-3', 'sm:grid-cols-3' => $ownerView, 'sm:grid-cols-2' => ! $ownerView])>
+            @if ($ownerView)
+                <x-stat-tile soft :label="__('Steadfast will pay')" :value="$sf ? $tk($sf['amount']) : '-'"
+                    :hint="$sfHint" :href="route('cod.index')" />
+            @endif
             <x-stat-tile soft :label="__('Steadfast paid us')" :value="$tk($money['paidOut'])" :hint="__('Payout statements in these dates')" :href="route('cod.index', ['tab' => 'statements'])" />
             <x-stat-tile soft :label="__('Advance received')" :value="$tk($money['advance'])" :hint="__('bKash advance checked in these dates')" />
         </div>

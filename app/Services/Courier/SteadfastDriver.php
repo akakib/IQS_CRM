@@ -131,6 +131,17 @@ class SteadfastDriver implements CourierDriver
         return (array) ($r->json('payments') ?? []);
     }
 
+    /** What Steadfast holds for us now and will pay (its own balance, after its charges). Read only. */
+    public function balance(): float
+    {
+        $r = $this->client()->get('get_balance');
+        if (! $r->successful() || ! is_numeric($r->json('current_balance'))) {
+            throw new RuntimeException('Steadfast balance: HTTP '.$r->status());
+        }
+
+        return (float) $r->json('current_balance');
+    }
+
     /** One payment with its parcels (consignment id, invoice, cod_amount, status). Read only. */
     public function payment(string $paymentId): array
     {

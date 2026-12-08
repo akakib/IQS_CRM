@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Console\Commands\PullCourierPayouts;
 use App\Http\Controllers\ShippingController;
 use App\Models\Order;
 use App\Models\OrderStatus;
@@ -9,6 +10,7 @@ use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\User;
 use App\Services\Courier\BookingService;
+use App\Services\Courier\SteadfastDriver;
 use App\Services\Marketing\AdCostService;
 use App\Services\Orders\DeliveryIssueService;
 use App\Services\Orders\OrderService;
@@ -24,6 +26,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class HotlineTest extends TestCase
@@ -214,7 +217,20 @@ class HotlineTest extends TestCase
         $owner = $this->owner();
         $this->actingAs($owner)->get('/dashboard')->assertOk()
             // The Profit card is off until costs, stock and accounting are in (config app.dashboard_profit).
-            ->assertSeeInOrder(['Needs action now', 'How the business is doing', 'Products and stock', 'We will get from Steadfast'])->assertSee('Orders by hour')->assertDontSee('Profit after ads');
+            ->assertSeeInOrder(['Needs action now', 'How the business is doing', 'Products and stock', 'Steadfast will pay'])->assertSee('Orders by hour')->assertDontSee('Profit after ads');
+        // Steadfast will pay = Steadfast's own balance (read every 30 minutes), said plainly when not read yet.
+        $this->get('/dashboard')->assertSee('Not read from Steadfast yet');
+        Cache::forever(PullCourierPayouts::BALANCE_KEY, ['amount' => 95099.0, 'at' => now()->toIso8601String()]);
+        $this->get('/dashboard')->assertSeeInOrder(['Steadfast will pay', '৳95,099', "Steadfast's own balance, checked"]);
+        // Only the Owner sees it: a manager (money on the home) does not.
+        $manager = User::factory()->create();
+        $manager->roles()->attach($this->role(['analysis.view'], [], 'Manager')->id);
+        $this->actingAs($manager)->get('/dashboard')->assertOk()->assertSee('Money we get')->assertSee('Steadfast paid us')
+            ->assertDontSee('Steadfast will pay')->assertDontSee('৳95,099');
+        $this->actingAs($owner);
+        // The balance read itself: Steadfast's get_balance, read only.
+        Http::fake(['*/get_balance' => Http::response(['status' => 200, 'current_balance' => 1234.5])]);
+        $this->assertSame(1234.5, (new SteadfastDriver(['api_key' => 'k', 'secret_key' => 's']))->balance());
         config(['app.dashboard_profit' => true]);
         $this->get('/dashboard')->assertOk()->assertSeeInOrder(['How the business is doing', 'Profit after ads', 'Products and stock']);
         config(['app.dashboard_profit' => false]);

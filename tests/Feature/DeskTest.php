@@ -1267,6 +1267,18 @@ class DeskTest extends TestCase
 
         $this->actingAs($this->owner());
         $this->get('/desk/control')->assertOk()->assertSee('Mahim')->assertSee('Waiting, nobody took');
+        // Moderators today: who holds orders, and those seen today who work orders (moderators, managers). A Super Admin or
+        // a packer who only opened the app is not listed; a Super Admin holding an order is.
+        $seen = ['last_seen_at' => now()];
+        $boss = $this->owner(['name' => 'T5 TEST Boss'] + $seen);
+        $packer = User::factory()->create(['name' => 'T5 TEST Packer'] + $seen);
+        $packer->roles()->attach($this->role(['packaging.view' => 'all'], [], 'T5 TEST Packing')->id);
+        $lead = User::factory()->create(['name' => 'T5 TEST Lead'] + $seen);
+        $lead->roles()->attach($this->role(['orders.edit' => 'all'], [], 'T5 TEST Lead role')->id);
+        app(PermissionService::class)->bump();
+        $this->get('/desk/control')->assertSee('T5 TEST Lead')->assertDontSee('T5 TEST Boss')->assertDontSee('T5 TEST Packer');
+        Order::whereKey(Order::value('id'))->update(['moderator_id' => $boss->id, 'status_id' => OrderStatus::idFor('record_verified')]);
+        $this->get('/desk/control')->assertSee('T5 TEST Boss');
         $this->get('/kpi?view=cohort')->assertOk()->assertSee('Mahim');
         $this->post('/kpi/targets', ['user_id' => $this->mahim->id, 'delivered_count' => 300, 'delivery_rate' => 85])->assertSessionHas('success');
         $this->get('/kpi?view=cohort')->assertSee('target 300 / month');

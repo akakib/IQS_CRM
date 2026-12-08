@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\OrderStatus;
 use App\Models\User;
 use App\Services\ActivityLogger;
+use App\Services\Orders\DeskService;
 use App\Services\Work\BreakService;
 use App\Services\Work\WorkCalendar;
 use Illuminate\Http\RedirectResponse;
@@ -27,7 +28,7 @@ class TeamController extends Controller
     {
         $s = fn (string $key) => OrderStatus::idFor($key);
         $waitingIds = [$s('new'), $s('record_verified'), $s('no_answer')];
-        $desk = app(\App\Services\Orders\DeskService::class);
+        $desk = app(DeskService::class);
         $now = now();
 
         // Unassigned by age: the same "waiting to be taken" as the Desk, Orders and dashboard.
@@ -47,21 +48,24 @@ class TeamController extends Controller
         // Per moderator.
         $load = DB::table('orders')->whereNotNull('moderator_id')->whereIn('status_id', [...$waitingIds, $s('hold'), $s('confirmed')])
             ->groupBy('moderator_id')->selectRaw(
-                "moderator_id,
+                'moderator_id,
                  SUM(CASE WHEN status_id IN (?, ?) THEN 1 ELSE 0 END) as active,
                  SUM(CASE WHEN status_id = ? THEN 1 ELSE 0 END) as no_response,
                  SUM(CASE WHEN status_id = ? THEN 1 ELSE 0 END) as on_hold,
                  SUM(CASE WHEN status_id = ? THEN 1 ELSE 0 END) as to_send,
-                 MIN(CASE WHEN status_id IN (?, ?) THEN assigned_at END) as oldest",
+                 MIN(CASE WHEN status_id IN (?, ?) THEN assigned_at END) as oldest',
                 [$s('new'), $s('record_verified'), $s('no_answer'), $s('hold'), $s('confirmed'), $s('new'), $s('record_verified')])->get()->keyBy('moderator_id');
         $released = DB::table('order_assignments')->whereIn('ended_reason', ['timeout', 'idle'])->where('ended_at', '>=', $now->copy()->startOfDay())
             ->groupBy('user_id')->selectRaw('user_id, COUNT(*) as n')->pluck('n', 'user_id');
         $breaks = DB::table('staff_breaks')->where('started_at', '>=', $now->copy()->startOfDay())->where('counts_as_break', true)
             ->groupBy('user_id')->selectRaw('user_id, SUM(COALESCE(minutes, 0)) as minutes, COUNT(*) as n')->get()->keyBy('user_id');
 
+        // Whoever holds orders, whatever their role; and, of those seen today, the people who work orders (moderators and
+        // managers). A Super Admin or a packer who only opened the app is not a moderator (owner 2026-12-09).
         $people = User::where('is_active', true)
             ->where(fn ($q) => $q->whereIn('id', $load->keys())->orWhere('last_seen_at', '>=', $now->copy()->startOfDay()))
-            ->orderBy('name')->get(['id', 'name', 'last_seen_at', 'current_break_id']);
+            ->orderBy('name')->get(['id', 'name', 'last_seen_at', 'current_break_id'])
+            ->filter(fn (User $u) => $load->has($u->id) || (! $u->isOwner() && $u->can('orders.edit')))->values();
 
         return view('desk.control', [
             'age' => $age,
@@ -107,7 +111,7 @@ class TeamController extends Controller
 
         $orders = DB::table('orders as o')->leftJoin('users as m', 'm.id', '=', 'o.moderator_id');
         $since = 'COALESCE(o.queue_since, o.created_at)';
-        $waiting = fn ($q) => app(\App\Services\Orders\DeskService::class)->whereWaiting($q, 'o');
+        $waiting = fn ($q) => app(DeskService::class)->whereWaiting($q, 'o');
         match ($box) {
             'waiting' => $waiting($orders),
             'fresh' => $waiting($orders)->whereRaw("{$since} > ?", [$now->copy()->subMinutes(5)]),

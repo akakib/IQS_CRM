@@ -211,6 +211,40 @@
         document.addEventListener('focusout', function () { later(150); clearTimeout(settle); settle = setTimeout(repair, 800); });
         window.addEventListener('scroll', function () { later(250); }, { passive: true });
         if (window.visualViewport) { window.visualViewport.addEventListener('resize', function () { later(250); }); }
+
+        // Measurements (owner 2026-12-09, until the cause is known): what the phone says when the bars go wrong, plus a
+        // plain reading now and then to compare with. Numbers and the page path only; at most 15 a page.
+        var sent = 0, lastAt = 0, wasOff = false, why = '', look;
+        var token = document.querySelector('meta[name="csrf-token"]');
+        var measure = function (kind) {
+            var vv = window.visualViewport, nav = document.querySelector('.app-bottom-nav'), head = document.querySelector('.app-header');
+            var n = nav ? nav.getBoundingClientRect() : null, a = document.activeElement;
+            return { kind: kind, path: location.pathname.slice(0, 120), focus: a ? a.tagName : '', after: why,
+                inner: window.innerHeight, max: maxH, screen: screen.height, vvh: vv ? Math.round(vv.height) : null,
+                vvtop: vv ? Math.round(vv.offsetTop) : null, scale: vv ? vv.scale : null, y: Math.round(window.scrollY),
+                doc: document.documentElement.scrollHeight, navtop: n ? Math.round(n.top) : null, navbot: n ? Math.round(n.bottom) : null,
+                headtop: head ? Math.round(head.getBoundingClientRect().top) : null };
+        };
+        var send = function (kind) {
+            if (sent >= 15 || ! token) { return; }
+            sent++; lastAt = Date.now();
+            fetch('/viewport-log', { method: 'POST', keepalive: true, credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': token.content },
+                body: JSON.stringify(measure(kind)) }).catch(function () {});
+        };
+        var check = function () {
+            var a = document.activeElement;
+            if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) { return; } // the keyboard moves things on purpose
+            var m = measure(''), off = broken() || (m.navbot !== null && Math.abs(m.navbot - window.innerHeight) > 4) || (m.headtop !== null && m.headtop < -2);
+            if (off && Date.now() - lastAt > 3000) { send('off'); }
+            else if (! off && (wasOff || Date.now() - lastAt > 20000)) { send('ok'); }
+            wasOff = off;
+        };
+        var watch = function (what, ms) { return function () { why = what; clearTimeout(look); look = setTimeout(check, ms); }; };
+        window.addEventListener('scroll', watch('scroll', 400), { passive: true });
+        document.addEventListener('focusout', watch('keyboard', 900));
+        if (window.visualViewport) { window.visualViewport.addEventListener('resize', watch('resize', 400)); }
+        setTimeout(function () { why = 'load'; send('start'); }, 1500);
     })(); }
 </script>
 <x-pull-refresh />

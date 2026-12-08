@@ -62,6 +62,7 @@ use App\Http\Controllers\UsdLotController;
 use App\Http\Controllers\UserAccessController;
 use App\Http\Controllers\UserController;
 use App\Http\Controllers\VerificationRuleController;
+use App\Http\Controllers\ViewportLogController;
 use App\Http\Controllers\Webhooks\SteadfastWebhookController;
 use App\Http\Controllers\Webhooks\WooCommerceWebhookController;
 use App\Http\Controllers\WebsiteApiController;
@@ -385,6 +386,7 @@ Route::middleware('auth')->group(function () {
 
     Route::get('/notifications', [NotificationController::class, 'index'])->name('notifications.index');
     Route::get('/notifications/count', [NotificationController::class, 'count'])->name('notifications.count');
+    Route::post('/viewport-log', ViewportLogController::class)->middleware('throttle:40,1')->name('viewport.log');
     Route::get('/notifications/feed', [NotificationController::class, 'feed'])->name('notifications.feed');
     Route::post('/notifications/read-all', [NotificationController::class, 'readAll'])->name('notifications.read-all');
     Route::get('/notifications/{id}/open', [NotificationController::class, 'open'])->whereNumber('id')->name('notifications.open');

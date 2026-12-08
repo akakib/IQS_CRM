@@ -22,10 +22,11 @@
         function put(html) {
             var next = new DOMParser().parseFromString(html, 'text/html').getElementById('dash-money');
             if (! next) { return false; }
-            // The page never gets shorter in place: on the iPhone Home screen app a page that shrinks without a load leaves
-            // the bottom bar floating mid-screen (owner 2026-12-09). A shorter pick keeps the old height; the next load resets it.
+            // What is on screen now is not pulled away (a page that shrinks under the finger can leave the iPhone app's
+            // bottom bar floating), but only that much is kept: never the old full height, or a short pick after a long
+            // one left a long empty page below (owner 2026-12-09).
             var old = box();
-            next.style.minHeight = old.offsetHeight + 'px';
+            next.style.minHeight = Math.max(0, Math.min(old.offsetHeight, Math.ceil(window.innerHeight - old.getBoundingClientRect().top))) + 'px';
             old.replaceWith(document.adoptNode(next)); // Alpine starts the new parts by itself
             return true;
         }

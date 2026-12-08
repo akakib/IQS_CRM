@@ -188,8 +188,7 @@
 {{-- iPhone, opened from the Home screen: the phone can keep measuring the page short, and the bottom bar (and the
      buttons pinned above it) then float in the middle. Seen after the keyboard closes and, on long pages (Dashboard,
      Order management, owner 2026-12-09), after scrolling. Once the typing or the scrolling stops, a page measured short
-     is laid out again so it is measured afresh, and meanwhile the bars are kept on the screen's real edges (below).
-     Nothing is done while the page measures right. --}}
+     is laid out again so it is measured afresh. Nothing is done while the page measures right. --}}
 <script>
     if (window.navigator.standalone === true) { (function () {
         var maxH = window.innerHeight, timer, fails = 0;
@@ -212,31 +211,6 @@
         document.addEventListener('focusout', function () { later(150); clearTimeout(settle); settle = setTimeout(repair, 800); });
         window.addEventListener('scroll', function () { later(250); }, { passive: true });
         if (window.visualViewport) { window.visualViewport.addEventListener('resize', function () { later(250); }); }
-
-        // While the phone still measures the page wrong, the bars are moved onto what is really on screen, on every
-        // scroll: the top bar down to the screen's top, the bottom bar and the buttons above it down to its bottom.
-        // While typing, zoomed in, or measuring right: nothing is moved.
-        var vv = window.visualViewport, queued = false, last = '';
-        if (vv) {
-            var place = function () {
-                queued = false;
-                var a = document.activeElement, down = 0, top = 0;
-                if (! (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) && Math.abs(vv.scale - 1) < 0.01) {
-                    down = Math.round(vv.offsetTop + Math.max(vv.height, maxH) - window.innerHeight);
-                    top = Math.round(vv.offsetTop);
-                }
-                down = down > 2 ? down : 0; top = top > 2 ? top : 0;
-                if (last === down + ',' + top && ! down && ! top) { return; } // a pinned bar that shows later is moved too
-                last = down + ',' + top;
-                document.querySelectorAll('.app-bottom-nav, .above-nav').forEach(function (el) { el.style.transform = down ? 'translateY(' + down + 'px)' : ''; });
-                var head = document.querySelector('.app-header');
-                if (head) { head.style.transform = top ? 'translateY(' + top + 'px)' : ''; }
-            };
-            var soon = function () { if (! queued) { queued = true; requestAnimationFrame(place); } };
-            vv.addEventListener('resize', soon); vv.addEventListener('scroll', soon);
-            window.addEventListener('scroll', soon, { passive: true });
-            document.addEventListener('focusin', soon); document.addEventListener('focusout', function () { setTimeout(soon, 50); });
-        }
     })(); }
 </script>
 <x-pull-refresh />

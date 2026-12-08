@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Role;
+use App\Models\User;
 use App\Services\ActivityLogger;
 use App\Services\PermissionService;
 use App\Support\Permissions\Catalog;
@@ -27,28 +28,28 @@ class RoleController extends Controller
             ->get();
 
         // Who holds each role for good (temporary access is set on the person's Access page).
-        $holders = \Illuminate\Support\Facades\DB::table('user_roles as ur')->join('users as u', 'u.id', '=', 'ur.user_id')->whereNull('ur.expires_at')
+        $holders = DB::table('user_roles as ur')->join('users as u', 'u.id', '=', 'ur.user_id')->whereNull('ur.expires_at')
             ->orderBy('u.name')->get(['ur.role_id', 'u.id', 'u.name'])->groupBy('role_id');
-        $staff = request()->user()->can('access.manage') ? \App\Models\User::where('is_active', true)->orderBy('name')->get(['id', 'name']) : collect();
+        $staff = request()->user()->can('access.manage') ? User::where('is_active', true)->orderBy('name')->get(['id', 'name']) : collect();
 
         return view('roles.index', ['roles' => $roles, 'holders' => $holders, 'staff' => $staff]);
     }
 
     /** Set who holds this role (for good). The owner role is never changed from here. */
-    public function people(\Illuminate\Http\Request $request, Role $role): \Illuminate\Http\RedirectResponse
+    public function people(Request $request, Role $role): RedirectResponse
     {
         abort_if($role->isOwner(), 403);
         $data = $request->validate(['users' => ['nullable', 'array'], 'users.*' => ['integer']]);
-        $want = \App\Models\User::where('is_active', true)->whereIn('id', $data['users'] ?? [])->pluck('id')->all();
-        $now = \Illuminate\Support\Facades\DB::table('user_roles')->where('role_id', $role->id)->whereNull('expires_at')->pluck('user_id')->all();
-        \Illuminate\Support\Facades\DB::transaction(function () use ($role, $want, $now, $request) {
-            \Illuminate\Support\Facades\DB::table('user_roles')->where('role_id', $role->id)->whereNull('expires_at')->whereIn('user_id', array_diff($now, $want))->delete();
+        $want = User::where('is_active', true)->whereIn('id', $data['users'] ?? [])->pluck('id')->all();
+        $now = DB::table('user_roles')->where('role_id', $role->id)->whereNull('expires_at')->pluck('user_id')->all();
+        DB::transaction(function () use ($role, $want, $now, $request) {
+            DB::table('user_roles')->where('role_id', $role->id)->whereNull('expires_at')->whereIn('user_id', array_diff($now, $want))->delete();
             foreach (array_diff($want, $now) as $id) {
-                \Illuminate\Support\Facades\DB::table('user_roles')->insert(['user_id' => $id, 'role_id' => $role->id, 'assigned_by' => $request->user()->id, 'created_at' => now(), 'updated_at' => now()]);
+                DB::table('user_roles')->insert(['user_id' => $id, 'role_id' => $role->id, 'assigned_by' => $request->user()->id, 'created_at' => now(), 'updated_at' => now()]);
             }
         });
-        app(\App\Services\PermissionService::class)->bump();
-        app(\App\Services\ActivityLogger::class)->log('role.people_set', null, ['users' => $now], ['role' => $role->name, 'users' => $want]);
+        app(PermissionService::class)->bump();
+        app(ActivityLogger::class)->log('role.people_set', null, ['users' => $now], ['role' => $role->name, 'users' => $want]);
 
         return back()->with('success', __('People saved for :r.', ['r' => $role->name]));
     }
@@ -110,7 +111,7 @@ class RoleController extends Controller
     public function destroy(Role $role): RedirectResponse
     {
         if ($role->isOwner()) {
-            return back()->with('error', __('The Owner role cannot be deleted.'));
+            return back()->with('error', __('The Super Admin role cannot be deleted.'));
         }
 
         if (DB::table('user_roles')->where('role_id', $role->id)->exists()) {

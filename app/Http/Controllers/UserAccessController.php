@@ -31,10 +31,10 @@ class UserAccessController extends Controller
         if ($actor->isOwner()) {
             return;
         }
-        abort_if($user->is($actor), 403, __('Your own roles are changed by the Owner.'));
-        abort_if($user->isOwner() || $user->roles()->whereIn('system_key', self::OWNER_ONLY_ROLES)->exists(), 403, __('Only the Owner changes an Owner\'s or a manager\'s roles.'));
+        abort_if($user->is($actor), 403, __('Your own roles are changed by the Super Admin.'));
+        abort_if($user->isOwner() || $user->roles()->whereIn('system_key', self::OWNER_ONLY_ROLES)->exists(), 403, __('Only the Super Admin changes a Super Admin\'s or a manager\'s roles.'));
         if ($role && in_array($role->system_key, self::OWNER_ONLY_ROLES, true)) {
-            abort(403, __('Only the Owner gives or takes the :r role.', ['r' => $role->name]));
+            abort(403, __('Only the Super Admin gives or takes the :r role.', ['r' => $role->name]));
         }
     }
 
@@ -113,7 +113,7 @@ class UserAccessController extends Controller
 
         // Never leave the system without an Owner.
         if ($row->system_key === Role::OWNER && $this->activeOwnerCount() <= 1) {
-            return back()->with('error', __('This is the last Owner. Give someone else the Owner role first.'));
+            return back()->with('error', __('This is the last Super Admin. Give someone else the Super Admin role first.'));
         }
 
         DB::table('user_roles')->where('id', $row->id)->delete();

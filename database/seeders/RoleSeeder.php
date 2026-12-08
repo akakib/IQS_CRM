@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\DB;
 class RoleSeeder extends Seeder
 {
     private const ROLES = [
-        'owner' => ['Owner', 'Full access to everything, including new modules.', [], []],
+        'owner' => ['Super Admin', 'Full access to everything, including new modules.', [], []],
         'manager' => ['Manager', 'Operations lead.', [
             'staff.view', 'staff.create', 'staff.edit', 'staff.roles', 'locations.view', 'locations.create', 'locations.edit', 'roles.view',
             'products.view', 'products.create', 'products.edit', 'products.availability', 'products.stock_out', 'customers.view', 'customers.create', 'customers.edit',

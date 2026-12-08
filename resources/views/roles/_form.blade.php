@@ -8,7 +8,7 @@
 
     @if ($role->isOwner())
         <div class="max-w-2xl rounded-xl border border-green-200 bg-primary-soft p-4 text-sm text-primary">
-            {{ __('Owner always has every permission, including modules added later, and sees every field.') }}
+            {{ __('Super Admin always has every permission, including modules added later, and sees every field.') }}
         </div>
     @else
         {{-- Permission matrix: one row per module, ticked = allowed. --}}

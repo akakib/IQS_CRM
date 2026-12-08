@@ -129,7 +129,7 @@
         </div>
     </div>
     @else
-        <p class="mt-2 border-t border-gray-100 pt-4 text-xs text-gray-500">{{ __('Only the Owner changes the login email or password of someone else.') }}</p>
+        <p class="mt-2 border-t border-gray-100 pt-4 text-xs text-gray-500">{{ __('Only the Super Admin changes the login email or password of someone else.') }}</p>
     @endif
 
     <div class="flex items-center gap-2">

@@ -128,7 +128,7 @@
     <section class="mt-6 rounded-xl border border-gray-200 bg-white p-5">
         <h2 class="text-sm font-semibold text-gray-800">{{ __('What :name can do right now', ['name' => $user->name]) }}</h2>
         @if ($map->isOwner)
-            <p class="mt-2 text-sm text-primary">{{ __('Owner: everything, every field.') }}</p>
+            <p class="mt-2 text-sm text-primary">{{ __('Super Admin: everything, every field.') }}</p>
         @else
             <div class="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 @foreach ($modules as $module => $m)

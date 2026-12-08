@@ -3,8 +3,10 @@
 namespace Tests\Feature;
 
 use App\Models\Location;
+use App\Models\Role;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Tests\TestCase;
@@ -59,7 +61,7 @@ class UserManagementTest extends TestCase
     public function test_a_role_shows_on_the_list_and_cannot_be_given_twice(): void
     {
         $staff = User::factory()->create(['name' => 'T5 TEST Rafi']);
-        $role = \App\Models\Role::create(['name' => 'T5 TEST Desk', 'system_key' => 't5_test_desk']);
+        $role = Role::create(['name' => 'T5 TEST Desk', 'system_key' => 't5_test_desk']);
         $this->post("/users/{$staff->id}/access/roles", ['role_id' => $role->id])->assertSessionHasNoErrors();
         $this->post("/users/{$staff->id}/access/roles", ['role_id' => $role->id])->assertSessionHasErrors('role_id');
         $this->assertSame(1, DB::table('user_roles')->where('user_id', $staff->id)->count());
@@ -75,7 +77,7 @@ class UserManagementTest extends TestCase
         ])->assertRedirect(); // to their Access page (owner) or their edit page: a role is the next step
 
         $this->assertDatabaseHas('users', ['email' => 'mahim@example.com', 'is_active' => true, 'employment_type' => 'onsite']);
-        $made = \App\Models\User::firstWhere('email', 'mahim@example.com');
+        $made = User::firstWhere('email', 'mahim@example.com');
         $this->post('/users', [
             'name' => 'Rafi', 'email' => 'rafi@example.com', 'phone' => '01712345679',
             'employment_type' => 'onsite', 'password' => 'rafi-pass1', 'password_confirmation' => 'rafi-pass1',
@@ -113,12 +115,12 @@ class UserManagementTest extends TestCase
         $staff = User::factory()->create();
         $put = fn (array $extra) => $this->put("/users/{$staff->id}", ['name' => $staff->name, 'email' => $staff->email] + $extra);
 
-        $put(['photo' => \Illuminate\Http\UploadedFile::fake()->image('me.jpg', 200, 200)])->assertSessionHasNoErrors();
+        $put(['photo' => UploadedFile::fake()->image('me.jpg', 200, 200)])->assertSessionHasNoErrors();
         $first = $staff->fresh()->photo_path;
         $this->assertStringStartsWith('uploads/avatars/', $first);
         $this->assertFileExists(public_path($first));
 
-        $put(['photo' => \Illuminate\Http\UploadedFile::fake()->image('new.png', 200, 200)])->assertSessionHasNoErrors();
+        $put(['photo' => UploadedFile::fake()->image('new.png', 200, 200)])->assertSessionHasNoErrors();
         $second = $staff->fresh()->photo_path;
         $this->assertNotSame($first, $second);
         $this->assertFileDoesNotExist(public_path($first)); // the old file is gone
@@ -127,7 +129,7 @@ class UserManagementTest extends TestCase
         $this->assertNull($staff->fresh()->photo_path);
         $this->assertFileDoesNotExist(public_path($second));
 
-        $put(['photo' => \Illuminate\Http\UploadedFile::fake()->create('cv.pdf', 10, 'application/pdf')])->assertSessionHasErrors('photo');
+        $put(['photo' => UploadedFile::fake()->create('cv.pdf', 10, 'application/pdf')])->assertSessionHasErrors('photo');
     }
 
     public function test_staff_can_be_deactivated_and_then_cannot_log_in(): void
@@ -167,7 +169,7 @@ class UserManagementTest extends TestCase
         $staff->refresh();
         $this->assertSame(['Rima K', 'rima@example.com'], [$staff->name, $staff->email]);
         $this->assertTrue(Hash::check('rima-pass', $staff->password));
-        $this->get("/users/{$staff->id}/edit")->assertOk()->assertDontSee('Reset password')->assertSee('Only the Owner changes the login');
+        $this->get("/users/{$staff->id}/edit")->assertOk()->assertDontSee('Reset password')->assertSee('Only the Super Admin changes the login');
 
         // The Owner can.
         $this->actingAs($this->admin)->put("/users/{$staff->id}", $fields($staff, ['password' => 'new-pass-123', 'password_confirmation' => 'new-pass-123']))->assertRedirect();

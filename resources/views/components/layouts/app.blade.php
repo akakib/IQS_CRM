@@ -206,7 +206,9 @@
             setTimeout(function () { fails = broken() ? fails + 1 : 0; }, 300);
         };
         var later = function (ms) { clearTimeout(timer); timer = setTimeout(repair, ms); };
-        document.addEventListener('focusout', function () { later(150); });
+        // The keyboard takes a moment to close: looked at again once it surely has.
+        var settle;
+        document.addEventListener('focusout', function () { later(150); clearTimeout(settle); settle = setTimeout(repair, 800); });
         window.addEventListener('scroll', function () { later(250); }, { passive: true });
         if (window.visualViewport) { window.visualViewport.addEventListener('resize', function () { later(250); }); }
     })(); }

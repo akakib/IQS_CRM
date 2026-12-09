@@ -4,9 +4,12 @@
      <x-search-select name="variant_id" :url="route('products.search')" :value="$id" :label="$name" /> --}}
 @props(['name', 'url', 'value' => null, 'label' => null, 'placeholder' => __('Type to search…')])
 
+{{-- Closed with the search box still focused, an iPhone keeps the room of the keyboard: the page is measured short
+     and the bottom bar floats mid-screen (owner 2026-12-10). init() makes the box let go of the focus whenever the panel closes. --}}
 <div {{ $attributes->merge(['class' => 'relative']) }}
     x-data="{
         open: false, q: '', items: [], active: 0, loading: false, timer: null,
+        init() { this.$watch('open', v => { if (! v && this.$refs.q && document.activeElement === this.$refs.q) this.$refs.q.blur() }) },
         value: @js($value), label: @js($label),
         search() {
             clearTimeout(this.timer);

@@ -11,9 +11,12 @@
     $optionList = collect($options)->map(fn ($label, $key) => ['value' => (string) $key, 'label' => $label, 'icon' => $icons[$key] ?? null])->values();
 @endphp
 
+{{-- Closed with the search box still focused, an iPhone keeps the room of the keyboard: the page is measured short
+     and the bottom bar floats mid-screen (owner 2026-12-10). init() makes the box let go of the focus whenever the panel closes. --}}
 <div {{ $attributes->merge(['class' => 'relative inline-block']) }}
     x-data="{
         open: false, q: '',
+        init() { this.$watch('open', v => { if (! v && this.$refs.q && document.activeElement === this.$refs.q) this.$refs.q.blur() }) },
         options: {{ Illuminate\Support\Js::from($optionList) }},
         allowed(o) { return {!! $only ?: 'true' !!} },
         get shown() { const q = this.q.trim().toLowerCase(); return this.options.filter(o => this.allowed(o) && (! q || o.label.toLowerCase().includes(q))) },

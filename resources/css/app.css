@@ -271,3 +271,19 @@ html.dark .action-bar .bg-white { background: #fff; }
 html.dark .action-bar .text-gray-900 { color: #111827; }
 .action-bar .text-gray-300 { color: #cbd5e1; }
 .action-bar .text-gray-400 { color: #94a3b8; }
+
+/* iPhone/iPad only (owner 2026-12-10): Safari gives a date box its own width, so w-full did not hold and the box stuck
+   out of the card on the right. Drawn plainly it keeps the width it is given; an empty one keeps its height, and the
+   picked date sits left like other fields. (Time boxes sit inline in rows and are small: left as they are.) */
+@supports (-webkit-touch-callout: none) {
+    input[type="date"], input[type="datetime-local"] {
+        -webkit-appearance: none;
+        appearance: none;
+        min-width: 0;
+        max-width: 100%;
+    }
+    input[type="date"]::-webkit-date-and-time-value, input[type="datetime-local"]::-webkit-date-and-time-value {
+        min-height: 1.5em;
+        text-align: left;
+    }
+}

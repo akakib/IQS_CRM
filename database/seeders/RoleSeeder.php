@@ -27,6 +27,11 @@ class RoleSeeder extends Seeder
         'dollar_keeper' => ['Dollar Keeper', 'USD purchases and ad spend.', [], ['customer_contact', 'salary']],
         'packaging' => ['Packaging', 'Picks and packs orders at the shop.', ['products.view', 'packaging.view', 'packaging.create'], ['customer_contact', 'cost_price', 'profit', 'salary']],
         'store_keeper' => ['Store Keeper', 'Receives and moves stock.', ['locations.view', 'products.view'], ['customer_contact', 'profit', 'salary']],
+        // Owner 2026-12-09: sees the money to match the accounts; may fix payments (advance check, COD, refunds) but
+        // adds no ad dollars and changes no order.
+        'accountant' => ['Accountant', 'Checks the money: sales, payments, COD, refunds, ad dollars, stock. Can fix payments, cannot add ad dollars.', [
+            'analysis.view', 'marketing.view', 'payments.verify', 'orders.view', 'orders.export', 'products.view',
+        ], ['customer_contact']],
         'hr' => ['HR', 'Staff records, attendance and payroll.', ['staff.view', 'staff.create', 'staff.edit'], ['customer_contact', 'cost_price', 'profit']],
     ];
 

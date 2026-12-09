@@ -222,7 +222,7 @@
                         <label class="block">
                             <span class="text-xs text-gray-500">{{ __('Status') }}</span>
                             <div @select-change="fields.status = $event.detail">
-                                <x-simple-select id="import-row-status" :options="$editStatuses" value="delivered" full-width class="mt-0.5" />
+                                <x-simple-select id="import-row-status" :options="$editStatuses" value="delivered" full-width class="mt-0.5 w-full" />
                             </div>
                         </label>
                     </div>

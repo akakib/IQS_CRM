@@ -13,7 +13,7 @@
                 @csrf
                 <div>
                     <label class="block text-xs font-medium text-gray-700">{{ __('Customers from this file') }}</label>
-                    <x-simple-select name="import_id" :options="$imports" :value="old('import_id', array_key_first($imports))" full-width searchable class="mt-1" />
+                    <x-simple-select name="import_id" :options="$imports" :value="old('import_id', array_key_first($imports))" full-width searchable class="mt-1 w-full" />
                     @error('import_id')<p class="mt-1 text-sm text-red-600">{{ $message }}</p>@enderror
                 </div>
                 <div class="grid gap-4 sm:grid-cols-3">

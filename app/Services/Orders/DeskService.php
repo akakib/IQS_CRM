@@ -219,12 +219,11 @@ class DeskService
 
         // Up to their batch size, oldest first. Of two people pressing at once, each gets different orders.
         $first = null;
+        // An order waiting for its advance is a new order too (owner 2026-12-09): in the same line, the oldest first,
+        // up to the parked cap; a No response order that lost its person after all of them.
         for ($got = 0, $try = 0; $got < $limit && $try < $limit + 5; $try++) {
-            $id = $this->newFirst($this->waitingQuery())->value('id');
-            if (! $id) {
-                // Nothing to verify or call: an order waiting for its advance (the call to ask for it), up to the parked cap.
-                $id = $this->advanceHeldCount($user->id) < self::ADVANCE_CAP ? $this->waitingAdvanceQuery()->orderBy('id')->value('id') : null;
-            }
+            $id = $this->newFirst($this->whereWaiting(DB::table('orders'))
+                ->when($this->advanceHeldCount($user->id) >= self::ADVANCE_CAP, fn ($q) => $q->where('status_id', '!=', OrderStatus::idFor('hold'))))->value('id');
             if (! $id) {
                 break;
             }
@@ -234,7 +233,7 @@ class DeskService
             }
         }
         if (! $first) {
-            throw ValidationException::withMessages(['order' => $try > 0 && $this->waitingQuery()->exists() ? __('Busy: try again.') : __('No order is waiting.')]);
+            throw ValidationException::withMessages(['order' => $try > 0 && $this->whereWaiting(DB::table('orders'))->exists() ? __('Busy: try again.') : __('No order is waiting.')]);
         }
 
         return Order::findOrFail($first);
@@ -550,9 +549,12 @@ class DeskService
     {
         // As soon as they come in (Settings), or once nobody took them for the auto-assign minutes.
         $onArrival = (bool) settings('desk.assign_on_arrival');
-        $due = $this->newFirst($this->waitingQuery()->where('channel', 'web')
+        // An order waiting for its advance goes out like a new order (owner 2026-12-09): in the same line, the oldest
+        // first, no extra wait. It sat last and only went to an empty hand, so new orders waited unassigned for hours.
+        $hold = OrderStatus::idFor('hold');
+        $due = $this->newFirst($this->whereWaiting(DB::table('orders'))->where(fn ($w) => $w->where('channel', 'web')->orWhere('status_id', $hold))
             ->where('queue_since', '<=', now()->subMinutes($onArrival ? 0 : (int) settings('desk.auto_assign_minutes'))))
-            ->limit(50)->get(['id', 'order_no', 'queue_since']);
+            ->limit(50)->get(['id', 'order_no', 'queue_since', 'status_id']);
 
         // A batch at a time: only people with empty hands, each up to their own batch size,
         // the one free the longest first (fair: nobody gets every order, nobody waits for none).
@@ -572,52 +574,36 @@ class DeskService
         $toChat = (bool) settings('desk.assign_to_chat');
         $fallback = now()->subMinutes((int) settings('desk.chat_fallback_minutes'));
 
+        // Orders parked waiting for the customer's money: nobody is given more than the cap.
+        $parked = [];
+        foreach (array_keys($load) as $userId) {
+            $parked[$userId] = $this->advanceHeldCount($userId);
+        }
+
         $assigned = 0;
         foreach ($due as $o) {
-            $userId = collect(array_keys($load))->first(fn ($id) => $toChat || ! in_array($id, $chatting, true) || Carbon::parse($o->queue_since)->lte($fallback));
+            $advance = (int) $o->status_id === $hold;
+            $userId = collect(array_keys($load))->first(fn ($id) => ($toChat || ! in_array($id, $chatting, true) || Carbon::parse($o->queue_since)->lte($fallback))
+                && (! $advance || $parked[$id] < self::ADVANCE_CAP));
             if ($userId === null) {
                 continue;
             }
             if ($this->assign($o->id, $userId, 'auto')) {
                 $assigned++;
-                $this->notifications->send('order_assigned', __('Order :no was given to you', ['no' => $o->order_no]), null, [
-                    'link' => route('desk.index', ['order' => $o->id]), 'subject' => ['order', $o->id], 'user_ids' => [$userId], 'only' => true,
+                $this->notifications->send('order_assigned', $advance ? __('Order :no was given to you (ask for the advance)', ['no' => $o->order_no]) : __('Order :no was given to you', ['no' => $o->order_no]), null, [
+                    'link' => route('desk.index', $advance ? ['tab' => 'call', 'order' => $o->id] : ['order' => $o->id]), 'subject' => ['order', $o->id], 'user_ids' => [$userId], 'only' => true,
                 ]);
+                $parked[$userId] += $advance ? 1 : 0;
                 if (++$load[$userId] >= $limitOf[$userId]) {
                     unset($load[$userId]);
                 }
             }
         }
 
-        // Advance holds nobody took for the advance minutes (Settings; 10 since owner 2026-12-06, it was an hour): after the
-        // new orders above, only to someone whose hand is still free (one order at a time) and with room under the parked cap.
-        $advanceSince = now()->subMinutes((int) settings('desk.advance_assign_minutes'));
-        $advance = $this->waitingAdvanceQuery()->where('queue_since', '<=', $advanceSince)->orderBy('id')->limit(50)->pluck('order_no', 'id');
-        $room = [];
-        foreach ($this->activeModerators() as $userId) {
-            if (isset($load[$userId]) && $load[$userId] === 0 && ($n = $this->advanceHeldCount($userId)) < self::ADVANCE_CAP) {
-                $room[$userId] = $n;
-            }
-        }
-        foreach ($advance as $orderId => $orderNo) {
-            if ($room === []) {
-                break;
-            }
-            asort($room);
-            $userId = array_key_first($room);
-            if ($this->assign($orderId, $userId, 'auto')) {
-                unset($room[$userId]); // their hand is full now (the call has not happened yet)
-                $this->notifications->send('order_assigned', __('Order :no was given to you (ask for the advance)', ['no' => $orderNo]), null, [
-                    'link' => route('desk.index', ['tab' => 'call', 'order' => $orderId]), 'subject' => ['order', $orderId], 'user_ids' => [$userId], 'only' => true,
-                ]);
-
-            }
-        }
-
         // Managers are told when orders wait and nobody is free, at most once every 30 minutes (this runs every minute).
         // Counted from the auto-assign minutes, so an order given out on arrival a minute later does not alarm anyone.
-        $left = $this->waitingQuery()->where('channel', 'web')->where('queue_since', '<=', now()->subMinutes((int) settings('desk.auto_assign_minutes')))->count()
-            + $this->waitingAdvanceQuery()->where('queue_since', '<=', now()->subMinutes(max(60, (int) settings('desk.advance_assign_minutes'))))->count();
+        $left = $this->whereWaiting(DB::table('orders'))->where(fn ($w) => $w->where('channel', 'web')->orWhere('status_id', $hold))
+            ->where('queue_since', '<=', now()->subMinutes((int) settings('desk.auto_assign_minutes')))->count();
         // One notice that keeps its place and shows the latest count (grouped), gone once nothing waits.
         $type = DB::table('notification_types')->where('system_key', 'orders_unassigned')->value('id');
         if ($left === 0 && $type) {

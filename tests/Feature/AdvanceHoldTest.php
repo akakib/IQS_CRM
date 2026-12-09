@@ -105,8 +105,8 @@ class AdvanceHoldTest extends TestCase
 
     public function test_take_next_gives_call_orders_first_then_advance_holds_outside_the_limit(): void
     {
-        $held = $this->web(9);
         $call = $this->web(3);
+        $held = $this->web(9); // came after: since 2026-12-09 an advance order is in the same line, the oldest first
         $this->assertSame('hold', $this->key($held));
         $this->assertSame('record_verified', $this->key($call));
 
@@ -114,7 +114,7 @@ class AdvanceHoldTest extends TestCase
         // The desk says both are waiting, and the pulse counts both (so the voice tells about them).
         $this->get('/desk')->assertSee('New order waiting')->assertSee('1 waiting for advance');
         $this->assertSame(2, $this->getJson('/desk/pulse')->json('waiting'));
-        // 1. Call order first.
+        // 1. The older one first: the call order.
         $this->next()->assertSessionHasNoErrors();
         $this->assertSame($this->mod->id, $call->fresh()->moderator_id);
         $this->assertNull($held->fresh()->moderator_id);
@@ -155,15 +155,17 @@ class AdvanceHoldTest extends TestCase
         $sixth->refresh();
         DB::table('orders')->where('id', $sixth->id)->update(['moderator_id' => $this->mod->id, 'status_id' => OrderStatus::idFor('hold'), 'hold_reason_id' => app(DeskService::class)->advanceReasonId(), 'advance_required' => 130]);
         $this->get('/desk?tab=call')->assertSee($sixth->order_no);
-        $this->get('/desk?tab=hold')->assertDontSee($sixth->order_no);
+        $this->assertNotContains($sixth->id, $this->get('/desk?tab=hold')->viewData('list')->pluck('id')->all()); // (its number shows in the open order's duplicate box)
         $this->assertContains($sixth->id, collect($this->getJson('/desk/pulse')->json('mine'))->pluck('id')->all());
         // Will pay by a date (owner 2026-12-07): On hold until that day, not left in Call; on the day back in Call.
-        $this->get('/desk?tab=call')->assertDontSee($held->order_no);
-        $this->get('/desk?tab=hold')->assertSee($held->order_no);
+        // (Rows, not page text: the order numbers also show in the open order's duplicate box.)
+        $rows = fn (string $tab) => $this->get("/desk?tab={$tab}")->viewData('list')->pluck('id')->all();
+        $this->assertNotContains($held->id, $rows('call'));
+        $this->assertContains($held->id, $rows('hold'));
         $this->travel(1)->days();
         $this->actingAs($this->mod->fresh());
-        $this->get('/desk?tab=call')->assertSee($held->order_no);
-        $this->get('/desk?tab=hold')->assertDontSee($held->order_no);
+        $this->assertContains($held->id, $rows('call'));
+        $this->assertNotContains($held->id, $rows('hold'));
     }
 
     public function test_stock_out_is_an_orange_flag_not_a_hold_and_needs_an_admin_to_be_confirmed(): void
@@ -464,42 +466,72 @@ class AdvanceHoldTest extends TestCase
         $this->assertSame(0, $desk->followUpHolds()['cancelled']);
     }
 
-    /** Owner 2026-12-06: an advance order goes out after 10 minutes, but never before a new order that waits. */
-    public function test_a_new_order_is_given_before_an_advance_order_that_waited_its_minutes(): void
+    /** Owner 2026-12-09: an advance order is a new order: in the same line, the oldest first, no extra wait. */
+    public function test_an_advance_order_is_given_like_a_new_order_oldest_first(): void
     {
         app(SettingsService::class)->set(['desk.assign_on_arrival' => true]);
         $held = $this->web(9);
-        $this->travel(15)->minutes();
+        $this->travel(1)->minutes();
         $good = $this->web(3);
         DB::table('users')->where('id', $this->mod->id)->update(['last_seen_at' => now()]);
+        DB::table('users')->where('id', $this->mod2->id)->update(['is_active' => false]); // one free person
         app(DeskService::class)->autoAssign();
-        $this->assertSame($this->mod->id, $good->fresh()->moderator_id); // the new order, though the advance one is older
-        $this->assertNull($held->fresh()->moderator_id); // the hand is full now: it waits for the next free hand
-
-        app(SettingsService::class)->set(['desk.advance_assign_minutes' => 60]); // the old hour, from Settings
-        DB::table('orders')->where('id', $good->id)->update(['moderator_id' => null, 'status_id' => OrderStatus::idFor('cancelled')]);
-        app(DeskService::class)->autoAssign();
-        $this->assertNull($held->fresh()->moderator_id); // 15 minutes is too soon again
-        app(SettingsService::class)->set(['desk.advance_assign_minutes' => 10]);
-        app(DeskService::class)->autoAssign();
-        $this->assertSame($this->mod->id, $held->fresh()->moderator_id);
+        $this->assertSame($this->mod->id, $held->fresh()->moderator_id); // older, so first, though it waits for an advance
+        $this->assertNull($good->fresh()->moderator_id); // one at a time: the advance call is not made yet
+        $this->assertDatabaseHas('app_notifications', ['title' => "Order {$held->order_no} was given to you (ask for the advance)"]);
     }
 
-    public function test_auto_assign_hands_out_old_advance_holds_and_the_alert_counts_them(): void
+    /** A No response order that lost its person still goes out after every new order, an advance order included. */
+    public function test_a_no_response_order_goes_out_after_an_advance_order(): void
+    {
+        app(SettingsService::class)->set(['desk.assign_on_arrival' => true]);
+        $lost = $this->web(3);
+        DB::table('orders')->where('id', $lost->id)->update(['status_id' => OrderStatus::idFor('no_answer'), 'moderator_id' => null, 'queue_since' => now()]);
+        $this->travel(1)->minutes();
+        $held = $this->web(9);
+        DB::table('users')->where('id', $this->mod->id)->update(['last_seen_at' => now()]);
+        DB::table('users')->where('id', $this->mod2->id)->update(['is_active' => false]); // one free person
+        app(DeskService::class)->autoAssign();
+        $this->assertSame($this->mod->id, $held->fresh()->moderator_id);
+        $this->assertNull($lost->fresh()->moderator_id);
+    }
+
+    public function test_take_next_gives_an_advance_order_in_its_turn_and_respects_the_parked_cap(): void
     {
         $held = $this->web(9);
-        $second = $this->web(9);
-        $desk = app(DeskService::class);
-        $this->travel(5)->minutes();
-        DB::table('users')->whereIn('id', [$this->mod->id])->update(['last_seen_at' => now()]);
-        $desk->autoAssign();
-        $this->assertNull($held->fresh()->moderator_id); // too soon for a hold: 10 minutes (Settings), it was an hour
-        $this->travel(6)->minutes();
-        DB::table('users')->whereIn('id', [$this->mod->id])->update(['last_seen_at' => now()]);
-        $desk->autoAssign();
+        $this->travel(1)->minutes();
+        $good = $this->web(3);
+        $this->next();
         $this->assertSame($this->mod->id, $held->fresh()->moderator_id);
-        $this->assertNull($second->fresh()->moderator_id); // one at a time: the first is not called yet
-        $this->assertDatabaseHas('app_notifications', ['title' => "Order {$held->order_no} was given to you (ask for the advance)"]);
+        $this->assertNull($good->fresh()->moderator_id);
+
+        // At the cap of orders parked waiting for money: the next advance order is skipped, a new one given.
+        DB::table('orders')->where('id', $held->id)->update(['moderator_id' => null]);
+        $parked = collect(range(1, DeskService::ADVANCE_CAP))->map(fn () => $this->web(9));
+        DB::table('orders')->whereIn('id', $parked->pluck('id'))->update(['moderator_id' => $this->mod->id]);
+        DB::table('order_notes')->insert($parked->map(fn ($o) => ['order_id' => $o->id, 'note_type' => 'call', 'body' => 'T5 TEST called', 'created_at' => now()])->all());
+        $this->next();
+        $this->assertNull($held->fresh()->moderator_id);
+        $this->assertSame($this->mod->id, $good->fresh()->moderator_id);
+    }
+
+    /** Owner 2026-12-09: in Call every order not called yet is on top (an advance order too), then No response. */
+    public function test_call_lists_orders_not_called_yet_before_no_response(): void
+    {
+        $nr = $this->web(3);
+        $called = $this->web(9);
+        $held = $this->web(9);
+        $rv = $this->web(3);
+        DB::table('orders')->whereIn('id', [$nr->id, $called->id, $held->id, $rv->id])->update(['moderator_id' => $this->mod->id]);
+        DB::table('orders')->where('id', $nr->id)->update(['status_id' => OrderStatus::idFor('no_answer'), 'next_call_at' => now()->subMinute(), 'assigned_at' => now()->subHours(3)]);
+        DB::table('orders')->where('id', $called->id)->update(['assigned_at' => now()->subHours(2)]); // called once, rings again
+        DB::table('order_notes')->insert(['order_id' => $called->id, 'note_type' => 'call', 'body' => 'T5 TEST no answer', 'created_at' => now()]);
+        DB::table('orders')->where('id', $held->id)->update(['assigned_at' => now()->subHour()]);
+        DB::table('orders')->where('id', $rv->id)->update(['assigned_at' => now()]);
+
+        $ids = $this->actingAs($this->mod)->get('/desk?tab=call')->viewData('list')->pluck('id')->all();
+        $this->assertSame([$held->id, $rv->id], array_slice($ids, 0, 2)); // not called yet, the one given first on top
+        $this->assertEqualsCanonicalizing([$nr->id, $called->id], array_slice($ids, 2));
     }
 
     public function test_chat_orders_on_advance_hold_go_on_to_booking_once_the_advance_is_in(): void

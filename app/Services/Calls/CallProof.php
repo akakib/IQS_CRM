@@ -2,11 +2,18 @@
 
 namespace App\Services\Calls;
 
+use App\Console\Commands\MoveCallProofsToDrive;
+use App\Models\GoogleDrive;
+use App\Models\User;
+use App\Services\Drive\GoogleDriveService;
 use App\Support\Phone;
+use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\Response;
 
 /**
  * The recording or call-log screenshot of a call, checked before it is kept:
@@ -95,15 +102,15 @@ class CallProof
      *
      * @return ?object{path: string, drive_id: ?string}
      */
-    public function find(string $table, int $id, \App\Models\User $user): ?object
+    public function find(string $table, int $id, User $user): ?object
     {
         $by = self::TABLES[$table];
         $call = DB::table($table)->find($id, [$by.' as by', 'proof_path', 'proof_drive_id']);
-        if (! $call?->proof_path || ! self::mayHear($user, (int) $call->by)) {
+        if (! $call?->proof_path || ! self::mayHear($user, (int) $call->by, self::phoneOf($table, $id))) {
             return null;
         }
-        $drive = $call->proof_drive_id && $call->proof_drive_id !== \App\Console\Commands\MoveCallProofsToDrive::MISSING ? $call->proof_drive_id : null;
-        if (! $drive && ! \Illuminate\Support\Facades\Storage::disk('local')->exists($call->proof_path)) {
+        $drive = $call->proof_drive_id && $call->proof_drive_id !== MoveCallProofsToDrive::MISSING ? $call->proof_drive_id : null;
+        if (! $drive && ! Storage::disk('local')->exists($call->proof_path)) {
             return null;
         }
 
@@ -114,31 +121,40 @@ class CallProof
      * Who may hear or see a call's proof: whoever made the call, and those who look after the team (owner 2026-12-02:
      * managers listen to their moderators' calls): the ones who see everyone's orders (orders.reassign) or run call lists.
      */
-    public static function mayHear(\App\Models\User $user, int $madeBy): bool
+    public static function mayHear(User $user, int $madeBy, ?string $phone = null): bool
     {
-        return $madeBy === $user->id || $user->can('orders.reassign') || $user->can('calls.manage');
+        return $madeBy === $user->id || $user->can('orders.reassign') || $user->can('calls.manage')
+            // Owner 2026-12-10: a caller hears earlier calls to a number on a list given to them, whoever made them, so the same offer is not made twice.
+            || ($phone && $user->can('calls.work') && DB::table('call_list_items as i')->join('call_list_user as lu', 'lu.call_list_id', '=', 'i.call_list_id')
+                ->where('lu.user_id', $user->id)->where('i.phone', $phone)->exists());
+    }
+
+    /** The number a customer call was with (rider calls are not shared this way). */
+    private static function phoneOf(string $table, int $id): ?string
+    {
+        return $table === 'customer_calls' ? DB::table('customer_calls')->where('id', $id)->value('phone') : null;
     }
 
     /** The file itself: its own type only, never sniffed, nothing in it can run; from Drive through IQS (nothing in Drive is shared). */
-    public function response(string $table, int $id, \App\Models\User $user): \Symfony\Component\HttpFoundation\Response
+    public function response(string $table, int $id, User $user): Response
     {
         // Not allowed is said as such (403), so the player does not blame Google Drive for it.
         $by = DB::table($table)->where('id', $id)->whereNotNull('proof_path')->value(self::TABLES[$table]);
-        abort_if($by !== null && ! self::mayHear($user, (int) $by), 403, __('You are not allowed to listen to this recording.'));
+        abort_if($by !== null && ! self::mayHear($user, (int) $by, self::phoneOf($table, $id)), 403, __('You are not allowed to listen to this recording.'));
         $file = $this->find($table, $id, $user) ?? abort(404);
         $headers = [
             'Content-Type' => CallListService::proofMime($file->path),
             'X-Content-Type-Options' => 'nosniff',
             'Content-Security-Policy' => "default-src 'none'; img-src 'self'; media-src 'self'; sandbox",
         ];
-        $disk = \Illuminate\Support\Facades\Storage::disk('local');
+        $disk = Storage::disk('local');
         $path = $file->path;
         if ($file->drive_id) {
             // From Drive once, then kept on the server for a day: the player can jump around without fetching it again.
             $path = self::CACHE.'/'.$file->drive_id.'.'.strtolower(pathinfo($file->path, PATHINFO_EXTENSION));
             if (! $disk->exists($path)) {
                 try {
-                    $disk->put($path, app(\App\Services\Drive\GoogleDriveService::class)->download(\App\Models\GoogleDrive::current(), $file->drive_id));
+                    $disk->put($path, app(GoogleDriveService::class)->download(GoogleDrive::current(), $file->drive_id));
                 } catch (\RuntimeException) {
                     abort(503, __('The file is in Google Drive, but Drive did not give it back now. If Drive was disconnected, connect it again in Settings.'));
                 }
@@ -150,7 +166,7 @@ class CallProof
     }
 
     /** Checks and keeps an optional proof sent with a call; the columns to save (none without a file). */
-    public function take(\Illuminate\Http\Request $request, array $phones, string $dir, string $base): array
+    public function take(Request $request, array $phones, string $dir, string $base): array
     {
         $file = $request->file('proof');
         if (! $file) {

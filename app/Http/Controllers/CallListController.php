@@ -4,14 +4,26 @@ namespace App\Http\Controllers;
 
 use App\Models\Order;
 use App\Models\User;
+use App\Services\ActivityLogger;
 use App\Services\Calls\CallListService;
+use App\Services\Calls\CallProof;
+use App\Support\Permissions\Mask;
+use App\Support\Phone;
+use App\Support\Xlsx;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
-use Symfony\Component\HttpFoundation\StreamedResponse;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpFoundation\Response;
 
 /**
  * Call lists. Managers (calls.manage) make a list from an imported file and
@@ -27,7 +39,7 @@ class CallListController extends Controller
     public function index(): View
     {
         $lists = DB::table('call_lists as l')->leftJoin('customer_imports as i', 'i.id', '=', 'l.customer_import_id')
-            ->orderByDesc('l.is_active')->orderByDesc('l.id')->get(['l.*', 'i.file_name']);
+            ->orderByDesc('l.is_active')->orderByDesc('l.id')->get(['l.*', 'i.file_name'])->each(fn ($l) => $l->file_name = self::fromLabel($l));
 
         return view('calls.lists', [
             'lists' => $lists->each(fn ($l) => $l->progress = $this->calls->progress($l)),
@@ -37,7 +49,8 @@ class CallListController extends Controller
     public function create(): View
     {
         return view('calls.create', [
-            'imports' => DB::table('customer_imports')->whereNotNull('done_at')->whereNull('undone_at')->orderByDesc('id')->limit(50)
+            // CRM orders first, then each imported file.
+            'imports' => [CallListService::FROM_CRM => __('CRM orders').' ('.number_format(DB::table('orders')->count()).')'] + DB::table('customer_imports')->whereNotNull('done_at')->whereNull('undone_at')->orderByDesc('id')->limit(50)
                 ->get(['id', 'file_name', 'source', 'result', 'done_at'])
                 ->mapWithKeys(fn ($i) => [$i->id => $i->file_name.' ('.number_format(json_decode((string) $i->result, true)['orders'] ?? 0).')'])->all(),
             'callers' => $this->callers(),
@@ -47,20 +60,27 @@ class CallListController extends Controller
     public function store(Request $request): RedirectResponse
     {
         $data = $this->validated($request, true);
-        $id = DB::transaction(function () use ($data, $request) {
+        $import = $data['import_id'] === CallListService::FROM_CRM ? null : (int) $data['import_id'];
+        $filter = ['source' => $import ? 'file' : CallListService::FROM_CRM, 'status' => ($data['status'] ?? '') ?: null, 'from' => $data['from'] ?? null, 'to' => $data['to'] ?? null,
+            'min' => $data['amount_min'] ?? null, 'max' => $data['amount_max'] ?? null, 'sort' => $data['sort'] ?? 'latest'];
+        [$id, $added] = DB::transaction(function () use ($data, $request, $import, $filter) {
             $id = DB::table('call_lists')->insertGetId([
                 'name' => $data['name'], 'purpose' => $data['purpose'], 'instructions' => $data['instructions'] ?? null,
-                'daily_target' => $data['daily_target'], 'customer_import_id' => $data['import_id'],
-                'filter' => json_encode(['status' => $data['status'] ?: null, 'from' => $data['from'] ?? null, 'to' => $data['to'] ?? null]),
+                'daily_target' => $data['daily_target'], 'customer_import_id' => $import,
+                'filter' => json_encode($filter),
                 'created_by' => $request->user()->id, 'created_at' => now(), 'updated_at' => now(),
             ]);
             DB::table('call_list_user')->insert(array_map(fn ($u) => ['call_list_id' => $id, 'user_id' => $u], $data['callers']));
-            $this->calls->fill($id, (int) $data['import_id'], ['status' => $data['status'] ?: null, 'from' => $data['from'] ?? null, 'to' => $data['to'] ?? null]);
+            $added = $this->calls->fill($id, $import, $filter);
+            // Nobody matched: no empty list is made, the form says why and keeps what was typed.
+            if (! $added) {
+                throw ValidationException::withMessages(['import_id' => __('No customer matches these choices. Widen the dates, the amount or Which orders.')]);
+            }
 
-            return $id;
+            return [$id, $added];
         });
 
-        return redirect()->route('calls.lists.show', $id)->with('success', __('Call list made.'));
+        return redirect()->route('calls.lists.show', $id)->with('success', __('Call list made with :n numbers.', ['n' => number_format($added)]));
     }
 
     /** Ways to sort the numbers of a list. */
@@ -93,20 +113,20 @@ class CallListController extends Controller
     }
 
     /** The numbers as filtered on the page, as an Excel file. */
-    public function exportExcel(Request $request, int $list): \Symfony\Component\HttpFoundation\BinaryFileResponse
+    public function exportExcel(Request $request, int $list): BinaryFileResponse
     {
         $row = $this->listRow($list);
         $f = $this->numberFilters($request);
         $see = $request->user()->canSeeField('customer_contact');
         $rows = $this->exportRows($list, $f);
-        $file = \App\Support\Xlsx::write(__('Numbers'), [
+        $file = Xlsx::write(__('Numbers'), [
             __('Customer'), __('Phone'), __('State'), __('Result'), __('Satisfied'), __('Good about'), __('Bad about'), __('Note'), __('Tries'), __('Last caller'), __('Last call'), __('Order'), __('Order total'),
         ], $rows->map(fn ($n) => [
-            $n->name, $see ? $n->phone : \App\Support\Permissions\Mask::value($n->phone, 'customer_contact'), $this->stateLabel($n), $n->outcome ? __(CallListService::OUTCOMES[$n->outcome] ?? $n->outcome) : '',
+            $n->name, $see ? $n->phone : Mask::value($n->phone, 'customer_contact'), $this->stateLabel($n), $n->outcome ? __(CallListService::OUTCOMES[$n->outcome] ?? $n->outcome) : '',
             $n->satisfaction === null ? '' : $n->satisfaction.'%', $this->topicText($n->topics, 'good'), $this->topicText($n->topics, 'bad'), (string) $n->note, (int) $n->attempts,
-            (string) $n->by, $n->attempts ? \Illuminate\Support\Carbon::parse($n->updated_at)->format('Y-m-d H:i') : '', (string) $n->order_no, $n->order_no ? (float) $n->grand_total : '',
+            (string) $n->by, $n->attempts ? Carbon::parse($n->updated_at)->format('Y-m-d H:i') : '', (string) $n->order_no, $n->order_no ? (float) $n->grand_total : '',
         ]), [22, 14, 16, 14, 9, 22, 22, 40, 6, 14, 16, 12, 11]);
-        app(\App\Services\ActivityLogger::class)->log('call_list.exported', ['call_list', $list], null, ['as' => 'excel', 'rows' => $rows->count()] + $f);
+        app(ActivityLogger::class)->log('call_list.exported', ['call_list', $list], null, ['as' => 'excel', 'rows' => $rows->count()] + $f);
 
         return response()->download($file, $this->exportName($row, $f).'.xlsx', ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])->deleteFileAfterSend();
     }
@@ -120,7 +140,7 @@ class CallListController extends Controller
         $row = $this->listRow($list);
         $f = $this->numberFilters($request);
         $rows = $this->exportRows($list, $f);
-        app(\App\Services\ActivityLogger::class)->log('call_list.exported', ['call_list', $list], null, ['as' => 'print', 'rows' => $rows->count()] + $f);
+        app(ActivityLogger::class)->log('call_list.exported', ['call_list', $list], null, ['as' => 'print', 'rows' => $rows->count()] + $f);
 
         return view('calls.export-print', [
             'list' => $row, 'rows' => $rows, 'filters' => $f, 'overview' => $this->overview($list, $f), 'title' => $this->exportName($row, $f),
@@ -132,14 +152,17 @@ class CallListController extends Controller
     /** At most this many numbers in one download. */
     public const EXPORT_MAX = 20000;
 
-    private function exportRows(int $list, array $f): \Illuminate\Support\Collection
+    private function exportRows(int $list, array $f): Collection
     {
         return $this->numbersQuery($list, $f)->addSelect('i.topics')->limit(self::EXPORT_MAX)->get();
     }
 
     private function listRow(int $list): object
     {
-        return DB::table('call_lists as l')->leftJoin('customer_imports as i', 'i.id', '=', 'l.customer_import_id')->where('l.id', $list)->first(['l.*', 'i.file_name']) ?? abort(404);
+        $row = DB::table('call_lists as l')->leftJoin('customer_imports as i', 'i.id', '=', 'l.customer_import_id')->where('l.id', $list)->first(['l.*', 'i.file_name']) ?? abort(404);
+        $row->file_name = self::fromLabel($row);
+
+        return $row;
     }
 
     /** The filters of the Numbers tab (and the date range all tabs share); anything unknown is dropped. */
@@ -180,7 +203,7 @@ class CallListController extends Controller
         if (array_key_exists('clear', $query)) {
             unset($query['clear']);
             $query = array_filter($query, fn ($v) => $v !== '' && $v !== null);
-            $request->session()->put('filters.'.$key, \Illuminate\Support\Arr::except($query, ['page']));
+            $request->session()->put('filters.'.$key, Arr::except($query, ['page']));
 
             return redirect()->route($route, $params + $query);
         }
@@ -188,21 +211,21 @@ class CallListController extends Controller
             return redirect()->route($route, $params + $saved);
         }
         if ($query) {
-            $request->session()->put('filters.'.$key, \Illuminate\Support\Arr::except($query, ['page']));
+            $request->session()->put('filters.'.$key, Arr::except($query, ['page']));
         }
 
         return null;
     }
 
     /** Calls of this list inside the date range (all of them without one). */
-    private function callsInRange(int $list, array $f): \Illuminate\Database\Query\Builder
+    private function callsInRange(int $list, array $f): Builder
     {
         return DB::table('customer_calls as cc')->join('call_list_items as i', 'i.id', '=', 'cc.call_list_item_id')->where('i.call_list_id', $list)
             ->when($f['from'] !== '', fn ($q) => $q->where('cc.started_at', '>=', $f['from'].' 00:00:00'))
             ->when($f['to'] !== '', fn ($q) => $q->where('cc.started_at', '<=', $f['to'].' 23:59:59'));
     }
 
-    private function numbersQuery(int $list, array $f): \Illuminate\Database\Query\Builder
+    private function numbersQuery(int $list, array $f): Builder
     {
         $ranged = $f['from'] !== '' || $f['to'] !== '';
 
@@ -211,8 +234,8 @@ class CallListController extends Controller
             // A date range keeps the numbers called in it.
             ->when($ranged, fn ($q) => $q->whereIn('i.id', $this->callsInRange($list, $f)->select('cc.call_list_item_id')))
             ->when($f['q'] !== '', function ($q) use ($f) {
-                $phone = \App\Support\Phone::normalize($f['q']);
-                $prefix = \App\Support\Phone::searchPrefix($f['q']);
+                $phone = Phone::normalize($f['q']);
+                $prefix = Phone::searchPrefix($f['q']);
                 $q->where(fn ($w) => $phone ? $w->where('i.phone', $phone) : $w->where('i.name', 'like', '%'.$f['q'].'%')->when($prefix, fn ($d) => $d->orWhere('i.phone', 'like', $prefix.'%')));
             })
             ->when($f['state'] === 'not_called', fn ($q) => $q->where('i.attempts', 0)->where('i.state', '!=', 'in_hand'))
@@ -280,7 +303,7 @@ class CallListController extends Controller
     {
         return match (true) {
             $n->state === 'in_hand' => __('With :n now', ['n' => $n->by ?? '-']),
-            $n->state === 'later' => __('Again :d', ['d' => $n->next_at ? \Illuminate\Support\Carbon::parse($n->next_at)->format('d M, g:i A') : '-']),
+            $n->state === 'later' => __('Again :d', ['d' => $n->next_at ? Carbon::parse($n->next_at)->format('d M, g:i A') : '-']),
             $n->state === 'done' => __('Done'),
             default => __('Not called yet'),
         };
@@ -296,7 +319,7 @@ class CallListController extends Controller
     private function describeFilters(array $f): string
     {
         $bits = array_filter([
-            $f['from'] !== '' || $f['to'] !== '' ? ($f['from'] !== '' ? \Illuminate\Support\Carbon::parse($f['from'])->format('d M Y') : __('Start')).' '.__('to').' '.($f['to'] !== '' ? \Illuminate\Support\Carbon::parse($f['to'])->format('d M Y') : __('today')) : __('All days'),
+            $f['from'] !== '' || $f['to'] !== '' ? ($f['from'] !== '' ? Carbon::parse($f['from'])->format('d M Y') : __('Start')).' '.__('to').' '.($f['to'] !== '' ? Carbon::parse($f['to'])->format('d M Y') : __('today')) : __('All days'),
             $f['state'] !== '' ? __(self::STATES[$f['state']]) : null,
             $f['outcome'] !== '' ? __(CallListService::OUTCOMES[$f['outcome']] ?? 'No answer or off') : null,
             $f['caller'] !== '' ? DB::table('users')->where('id', (int) $f['caller'])->value('name') : null,
@@ -316,13 +339,13 @@ class CallListController extends Controller
     }
 
     /** One number of a list, for the details popup: where it stands, every call on it with its file, and the order taken. */
-    public function item(Request $request, int $list, int $item): \Illuminate\Http\JsonResponse
+    public function item(Request $request, int $list, int $item): JsonResponse
     {
         return $this->itemJson($this->itemRow($item, $list), $request->user(), null);
     }
 
     /** A number the caller has called, for their own history: only their own calls on it. */
-    public function myItem(Request $request, int $item): \Illuminate\Http\JsonResponse
+    public function myItem(Request $request, int $item): JsonResponse
     {
         $user = $request->user();
         abort_unless(DB::table('customer_calls')->where('call_list_item_id', $item)->where('user_id', $user->id)->exists(), 404);
@@ -337,10 +360,10 @@ class CallListController extends Controller
             ->first(['i.*', 'o.order_no', 'o.grand_total', 'u.name as holder']) ?? abort(404);
     }
 
-    private function itemJson(object $it, User $user, ?int $onlyBy): \Illuminate\Http\JsonResponse
+    private function itemJson(object $it, User $user, ?int $onlyBy): JsonResponse
     {
         $see = $user->canSeeField('customer_contact');
-        $when = fn ($t) => $t ? \Illuminate\Support\Carbon::parse($t)->format('d M Y, g:i A') : null;
+        $when = fn ($t) => $t ? Carbon::parse($t)->format('d M Y, g:i A') : null;
         $calls = DB::table('customer_calls as cc')->leftJoin('users as u', 'u.id', '=', 'cc.user_id')->where('cc.call_list_item_id', $it->id)
             ->when($onlyBy, fn ($q) => $q->where('cc.user_id', $onlyBy))->orderByDesc('cc.id')
             ->get(['cc.id', 'cc.started_at', 'cc.ended_at', 'cc.duration_seconds', 'cc.note', 'cc.satisfaction', 'cc.proof_path', 'cc.proof_name', 'cc.proof_old', 'u.name as by']);
@@ -348,8 +371,10 @@ class CallListController extends Controller
 
         return response()->json([
             'name' => $it->name,
-            'phone' => $see ? $it->phone : \App\Support\Permissions\Mask::value($it->phone, 'customer_contact'),
-            'state' => __(match (true) { $it->state === 'in_hand' => self::STATES['in_hand'], $it->state === 'later' => self::STATES['later'], $it->state === 'done' => self::STATES['done'], default => self::STATES['not_called'] }),
+            'phone' => $see ? $it->phone : Mask::value($it->phone, 'customer_contact'),
+            'state' => __(match (true) {
+                $it->state === 'in_hand' => self::STATES['in_hand'], $it->state === 'later' => self::STATES['later'], $it->state === 'done' => self::STATES['done'], default => self::STATES['not_called']
+            }),
             'holder' => $it->state === 'in_hand' ? $it->holder : null,
             'next_at' => $it->state === 'later' ? $when($it->next_at) : null,
             'attempts' => (int) $it->attempts,
@@ -441,8 +466,8 @@ class CallListController extends Controller
         $base = fn () => $this->myCalls($user);
         $calls = $base()->join('call_lists as l', 'l.id', '=', 'i.call_list_id')->leftJoin('orders as o', 'o.id', '=', 'i.order_id')
             ->when($f['q'] !== '', function ($q) use ($f) {
-                $phone = \App\Support\Phone::normalize($f['q']);
-                $prefix = \App\Support\Phone::searchPrefix($f['q']);
+                $phone = Phone::normalize($f['q']);
+                $prefix = Phone::searchPrefix($f['q']);
                 $q->where(fn ($w) => $phone ? $w->where('i.phone', $phone) : $w->where('i.name', 'like', '%'.$f['q'].'%')->when($prefix, fn ($d) => $d->orWhere('i.phone', 'like', $prefix.'%')));
             })
             ->when($f['day'] === 'today', fn ($q) => $q->where('cc.started_at', '>=', today()))
@@ -464,7 +489,7 @@ class CallListController extends Controller
     }
 
     /** Only this person's own calls from the lists. */
-    private function myCalls(User $user): \Illuminate\Database\Query\Builder
+    private function myCalls(User $user): Builder
     {
         return DB::table('customer_calls as cc')->join('call_list_items as i', 'i.id', '=', 'cc.call_list_item_id')->where('cc.user_id', $user->id);
     }
@@ -486,7 +511,7 @@ class CallListController extends Controller
         ]);
     }
 
-    public function record(Request $request, int $list, int $item): RedirectResponse|\Illuminate\Http\JsonResponse
+    public function record(Request $request, int $list, int $item): RedirectResponse|JsonResponse
     {
         $row = $this->myList($request->user(), $list);
         $it = DB::table('call_list_items')->where('call_list_id', $row->id)->find($item) ?? abort(404);
@@ -502,7 +527,7 @@ class CallListController extends Controller
         ]);
         $this->calls->record($it, $request->user(), $data, $request->file('proof'));
         // No cron on staging: the file goes to Drive right after the caller gets the next page (cron, where it runs, catches the rest).
-        dispatch(fn () => \Illuminate\Support\Facades\Artisan::call('calls:proofs-to-drive', ['--limit' => 5]))->afterResponse();
+        dispatch(fn () => Artisan::call('calls:proofs-to-drive', ['--limit' => 5]))->afterResponse();
         if ($request->expectsJson()) {
             // Saved from the page without leaving it: it goes on to the next number itself.
             session()->flash('success', __('Saved. Next number below.'));
@@ -515,7 +540,7 @@ class CallListController extends Controller
     }
 
     /** Call tapped: the caller is on this number, so the hold starts again. */
-    public function touch(Request $request, int $list, int $item): \Illuminate\Http\JsonResponse
+    public function touch(Request $request, int $list, int $item): JsonResponse
     {
         $this->myList($request->user(), $list);
         $this->calls->touch($item, $request->user());
@@ -533,9 +558,9 @@ class CallListController extends Controller
     }
 
     /** The recording or screenshot of one call: the caller and managers only. */
-    public function proof(Request $request, int $call): \Symfony\Component\HttpFoundation\Response
+    public function proof(Request $request, int $call): Response
     {
-        return app(\App\Services\Calls\CallProof::class)->response('customer_calls', $call, $request->user());
+        return app(CallProof::class)->response('customer_calls', $call, $request->user());
     }
 
     // ---- Helpers -------------------------------------------------------------------------------
@@ -569,21 +594,42 @@ class CallListController extends Controller
             'callers' => ['required', 'array', 'min:1'], 'callers.*' => ['integer', Rule::in($callers)],
             'is_active' => ['nullable', 'boolean'],
         ] + ($new ? [
-            'import_id' => ['required', 'integer', Rule::exists('customer_imports', 'id')->whereNotNull('done_at')->whereNull('undone_at')],
+            'import_id' => ['required', function ($attribute, $value, $fail) {
+                $file = ctype_digit((string) $value) && DB::table('customer_imports')->where('id', (int) $value)->whereNotNull('done_at')->whereNull('undone_at')->exists();
+                if ($value !== CallListService::FROM_CRM && ! $file) {
+                    $fail(__('Pick where the customers come from.'));
+                }
+            }],
             'status' => ['nullable', Rule::in(['', 'delivered', 'returned', 'cancelled', 'refunded'])],
             'from' => ['nullable', 'date'], 'to' => ['nullable', 'date', 'after_or_equal:from'],
-        ] : []), ['callers.required' => __('Pick at least one person to call.')]);
+            'amount_min' => ['nullable', 'numeric', 'min:0'],
+            'amount_max' => ['nullable', 'numeric', 'min:0', function ($attribute, $value, $fail) use ($request) {
+                if ($request->filled('amount_min') && is_numeric($request->input('amount_min')) && (float) $value < (float) $request->input('amount_min')) {
+                    $fail(__('The highest amount cannot be less than the lowest.'));
+                }
+            }],
+            'sort' => ['nullable', Rule::in(array_keys(CallListService::FILL_ORDER))],
+        ] : []), ['callers.required' => __('Pick at least one person to call.'), 'to.after_or_equal' => __('The end date cannot be before the start date.')]);
     }
 
-    /** What the caller should know before dialing: this customer's orders and earlier calls. */
+    /** Where a list's customers came from, in words. */
+    private static function fromLabel(object $l): string
+    {
+        return $l->file_name ?? ((json_decode((string) $l->filter, true)['source'] ?? null) === CallListService::FROM_CRM ? __('CRM orders') : '-');
+    }
+
+    /** What the caller should know before dialing: this customer's orders and earlier calls (any list or order call, with the recording). */
     private function history(object $item): array
     {
         $past = $item->customer_id ? DB::table('customer_past_orders')->where('customer_id', $item->customer_id)->orderByDesc('ordered_at')->limit(5)
             ->get(['ordered_at as at', 'amount', 'status', 'items', 'source']) : collect();
         $orders = $item->customer_id ? Order::where('customer_id', $item->customer_id)->with(['items:id,order_id,variant_id,name_snapshot,qty,unit', 'items.variant:id,product_id', 'items.variant.product:id,image_url'])->latest('id')->limit(5)
             ->get(['id', 'order_no', 'status_id', 'grand_total', 'created_at']) : collect();
-        $calls = DB::table('customer_calls as cc')->leftJoin('users as u', 'u.id', '=', 'cc.user_id')->where('cc.phone', $item->phone)
-            ->whereNotNull('cc.outcome')->orderByDesc('cc.started_at')->limit(5)->get(['cc.started_at', 'cc.note', 'cc.satisfaction', 'u.name as by']);
+        $calls = DB::table('customer_calls as cc')->leftJoin('users as u', 'u.id', '=', 'cc.user_id')
+            ->leftJoin('call_list_items as li', 'li.id', '=', 'cc.call_list_item_id')->leftJoin('call_lists as cl', 'cl.id', '=', 'li.call_list_id')
+            ->leftJoin('orders as o', 'o.id', '=', 'cc.order_id')->where('cc.phone', $item->phone)
+            ->whereNotNull('cc.outcome')->orderByDesc('cc.started_at')->limit(10)
+            ->get(['cc.id', 'cc.started_at', 'cc.outcome', 'cc.note', 'cc.satisfaction', 'cc.proof_path', 'cc.proof_name', 'cc.proof_old', 'u.name as by', 'cl.name as list_name', 'o.order_no']);
 
         return ['past' => $past, 'orders' => $orders, 'calls' => $calls];
     }

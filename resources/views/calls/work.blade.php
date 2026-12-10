@@ -127,10 +127,16 @@
                     {{-- What to know before dialing. --}}
                     <div class="rounded-2xl border border-gray-200 bg-white p-4 text-sm">
                         <p class="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">{{ __('Before you call') }}</p>
+                        @if ($history['calls']->isNotEmpty())<p class="mb-1.5 font-medium text-amber-800">{{ __('Called before: listen first, so the same offer is not made again.') }}</p>@endif
                         @forelse ($history['calls'] as $c)
-                            <p class="text-gray-700"><span class="text-gray-500">{{ \Illuminate\Support\Carbon::parse($c->started_at)->format('d M Y') }}</span> · {{ $c->note }}
-                                @if ($c->satisfaction !== null)<x-badge :color="$c->satisfaction < 50 ? 'red' : ($c->satisfaction < 75 ? 'amber' : 'green')">{{ $c->satisfaction }}%</x-badge>@endif
-                                <span class="text-xs text-gray-400">{{ $c->by }}</span></p>
+                            <div class="border-b border-gray-100 py-1.5 last:border-0">
+                                <p class="text-gray-700"><span class="text-gray-500">{{ \Illuminate\Support\Carbon::parse($c->started_at)->format('d M Y, g:i A') }}</span>
+                                    · {{ __(\App\Services\Calls\CallListService::OUTCOMES[$c->outcome] ?? str_replace('_', ' ', (string) $c->outcome)) }}
+                                    @if ($c->satisfaction !== null)<x-badge :color="$c->satisfaction < 50 ? 'red' : ($c->satisfaction < 75 ? 'amber' : 'green')">{{ $c->satisfaction }}%</x-badge>@endif</p>
+                                <p class="text-xs text-gray-500">{{ $c->by ?? '-' }} · {{ $c->list_name ?? ($c->order_no ? __('Order :no', ['no' => $c->order_no]) : __('Call')) }}</p>
+                                @if ($c->note)<p class="text-gray-700">{{ $c->note }}</p>@endif
+                                @if ($c->proof_path)<x-play-call :call="$c" :title="$c->by ?? ''" :sub="\Illuminate\Support\Carbon::parse($c->started_at)->format('d M, g:i A')" class="mt-1" />@if ($c->proof_old) <span class="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">{{ __('Earlier file') }}</span>@endif @endif
+                            </div>
                         @empty
                             <p class="text-gray-500">{{ __('Never called before.') }}</p>
                         @endforelse

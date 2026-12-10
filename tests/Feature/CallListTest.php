@@ -7,11 +7,17 @@ use App\Models\OrderStatus;
 use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\User;
+use App\Services\Calls\CallListService;
+use App\Services\Customers\CustomerService;
+use App\Services\PermissionService;
+use App\Services\Reports\WorkTime;
 use Database\Seeders\CatalogSeeder;
 use Database\Seeders\CustomerSeeder;
 use Database\Seeders\OrderConfigSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
@@ -132,9 +138,9 @@ class CallListTest extends TestCase
         $this->actingAs($this->pranta)->get(route('calls.proof', $call->id))->assertForbidden();
         $this->get(route('calls.proof', 999999))->assertNotFound();
         // A manager (sees everyone's orders) hears the team's calls without the call-list right (owner 2026-12-02).
-        $manager = \App\Models\User::factory()->create(['name' => 'Taukir']);
+        $manager = User::factory()->create(['name' => 'Taukir']);
         $manager->roles()->attach($this->role(['orders.reassign'], [], 'Manager for calls')->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
         $this->assertFalse($manager->can('calls.manage'));
         $this->actingAs($manager)->get(route('calls.proof', $call->id))->assertOk();
         $this->actingAs($this->owner)->get(route('calls.lists.show', $list))->assertOk()->assertSee('Overview')->assertSee('Box crushed')->assertSee('Rakin');
@@ -206,7 +212,7 @@ class CallListTest extends TestCase
         $item = $this->item($this->rakin, $list);
         (new OrderConfigSeeder)->run();
 
-        $orderId = DB::table('orders')->insertGetId(['order_no' => 'IQ1', 'channel' => 'phone', 'status_id' => \App\Models\OrderStatus::query()->value('id') ?? 1, 'customer_id' => $item->customer_id, 'ship_name' => 'X', 'ship_phone' => $item->phone, 'ship_address' => 'Y', 'created_at' => now(), 'updated_at' => now()]);
+        $orderId = DB::table('orders')->insertGetId(['order_no' => 'IQ1', 'channel' => 'phone', 'status_id' => OrderStatus::query()->value('id') ?? 1, 'customer_id' => $item->customer_id, 'ship_name' => 'X', 'ship_phone' => $item->phone, 'ship_address' => 'Y', 'created_at' => now(), 'updated_at' => now()]);
         DB::table('call_list_items')->where('id', $item->id)->update(['order_id' => $orderId]);
         $this->post(route('calls.record', [$list, $item->id]), ['outcome' => 'busy', 'proof' => UploadedFile::fake()->image('log.png', 44, 10)])
             ->assertSessionHasErrors(['outcome' => 'An order was taken on this call, so the customer was reached. Pick Ordered or Talked.']);
@@ -357,7 +363,7 @@ class CallListTest extends TestCase
         $this->post(route('calls.record', [$list, $item->id]), ['outcome' => 'ordered', 'satisfaction' => 100, 'proof' => $this->fakeFile('c.m4a', 10)]);
         $this->assertSame($orderId, DB::table('customer_calls')->value('order_id'));
         $this->actingAs($this->owner)->get(route('calls.lists.show', $list))->assertSee('Orders from these calls');
-        $this->assertSame(1, app(\App\Services\Calls\CallListService::class)->progress(DB::table('call_lists')->find($list))['orders']);
+        $this->assertSame(1, app(CallListService::class)->progress(DB::table('call_lists')->find($list))['orders']);
     }
 
     public function test_managers_change_callers_and_pause(): void
@@ -418,7 +424,7 @@ class CallListTest extends TestCase
 
         // Merging keeps the wish: the customer left after a merge is not called either.
         $keep = Customer::where('primary_phone', '01733333333')->first();
-        app(\App\Services\Customers\CustomerService::class)->merge($keep, Customer::find($mine->customer_id), $this->owner->id);
+        app(CustomerService::class)->merge($keep, Customer::find($mine->customer_id), $this->owner->id);
         $this->assertNotNull($keep->fresh()->do_not_call_at);
     }
 
@@ -447,7 +453,7 @@ class CallListTest extends TestCase
 
     public function test_work_time_reports_and_the_order_popup_see_list_calls(): void
     {
-        \Illuminate\Support\Carbon::setTestNow('2026-10-18 13:00:00'); // a working day at midday (Friday is the day off)
+        Carbon::setTestNow('2026-10-18 13:00:00'); // a working day at midday (Friday is the day off)
         // The people were made before the clock was set (on the real date): they joined before the day looked at, as in
         // life. Left on the real date, the report rightly leaves out a day before someone joined, and the test broke
         // as soon as the calendar passed 18 October.
@@ -462,13 +468,13 @@ class CallListTest extends TestCase
         $this->assertLessThanOrEqual(30 * 60, strtotime($call->ended_at) - strtotime($call->started_at));
 
         // Someone who only makes list calls is in Team Activity.
-        $this->assertNotNull(app(\App\Services\Reports\WorkTime::class)->day(today())['people']->firstWhere('id', $this->rakin->id));
+        $this->assertNotNull(app(WorkTime::class)->day(today())['people']->firstWhere('id', $this->rakin->id));
         // On their day off too, when they made list calls that day; with none, the day off leaves them out.
-        \Illuminate\Support\Carbon::setTestNow('2026-10-16 13:00:00'); // a Friday, the day off
-        $this->assertNull(app(\App\Services\Reports\WorkTime::class)->day(today())['people']->firstWhere('id', $this->rakin->id));
+        Carbon::setTestNow('2026-10-16 13:00:00'); // a Friday, the day off
+        $this->assertNull(app(WorkTime::class)->day(today())['people']->firstWhere('id', $this->rakin->id));
         DB::table('customer_calls')->insert(['phone' => $item->phone, 'direction' => 'out', 'user_id' => $this->rakin->id, 'call_list_item_id' => $item->id, 'started_at' => now()->subMinutes(5), 'ended_at' => now(), 'outcome' => 'busy']);
-        $this->assertNotNull(app(\App\Services\Reports\WorkTime::class)->day(today())['people']->firstWhere('id', $this->rakin->id));
-        \Illuminate\Support\Carbon::setTestNow('2026-10-18 13:00:00');
+        $this->assertNotNull(app(WorkTime::class)->day(today())['people']->firstWhere('id', $this->rakin->id));
+        Carbon::setTestNow('2026-10-18 13:00:00');
 
         // The calls report counts the proof as a recording.
         $this->actingAs($this->owner)->get(route('calls-report.index'))->assertOk();
@@ -478,5 +484,71 @@ class CallListTest extends TestCase
         $taker->roles()->attach($this->role(['calls.work', 'orders.create'], [], 'Caller who orders')->id);
         $other = $this->makeList([$taker]);
         $this->actingAs($taker)->get(route('calls.work', $other))->assertSee('Take an order')->assertSee('order-new.window', false);
+    }
+
+    /** Owner 2026-12-10: a list from the CRM's own orders, by amount, with who is called first. */
+    public function test_a_list_is_made_from_crm_orders_by_amount_and_order(): void
+    {
+        (new OrderConfigSeeder)->run();
+        app()->forgetInstance('order-statuses.map');
+        Cache::forget('order_statuses:map');
+        $n = 0;
+        $order = function (string $phone, string $status, float $total, string $at = '2026-11-10') use (&$n) {
+            DB::table('orders')->insert(['order_no' => 'IQT'.++$n, 'channel' => 'web', 'status_id' => OrderStatus::idFor($status), 'grand_total' => $total,
+                'customer_id' => Customer::where('primary_phone', $phone)->value('id'), 'ship_name' => 'T5 TEST', 'ship_phone' => $phone, 'ship_address' => 'T5 TEST',
+                'created_at' => $at.' 10:00:00', 'updated_at' => now()]);
+        };
+        $order('01711111111', 'delivered', 3000);
+        $order('01711111111', 'delivered', 500, '2026-11-12');
+        $order('01722222222', 'partial_delivered', 1500);
+        $order('01733333333', 'cancelled', 5000);
+        $order('01755555555', 'delivered', 9000); // asked not to be called
+        $order('01744444444', 'delivered', 2000, '2026-10-01'); // before the dates picked below
+        $phones = fn (int $list) => DB::table('call_list_items')->where('call_list_id', $list)->orderBy('id')->pluck('phone')->all();
+
+        // Biggest order first, orders of at least 1,000 only, in the dates picked.
+        $list = $this->makeList([$this->rakin], ['import_id' => 'crm', 'amount_min' => 1000, 'sort' => 'highest', 'from' => '2026-11-01', 'to' => '2026-11-30']);
+        $this->assertSame(['01711111111', '01722222222'], $phones($list));
+        $this->actingAs($this->owner)->get(route('calls.lists'))->assertSee('CRM orders');
+        // Smallest order first; most orders first.
+        $this->assertSame(['01711111111', '01722222222'], $phones($this->makeList([$this->rakin], ['import_id' => 'crm', 'sort' => 'lowest', 'from' => '2026-11-01'])));
+        $this->assertSame(['01722222222', '01744444444'], array_slice($phones($this->makeList([$this->rakin], ['import_id' => 'crm', 'amount_min' => 1500, 'sort' => 'lowest'])), 0, 2));
+        $this->assertSame('01711111111', $phones($this->makeList([$this->rakin], ['import_id' => 'crm', 'sort' => 'most_orders']))[0]);
+        // A file is sorted the same way: Rahima's biggest is 1,200, Karim's 900.
+        $this->assertSame(['01711111111', '01722222222', '01733333333'], $phones($this->makeList([$this->rakin], ['sort' => 'highest'])));
+        $this->assertSame(['01722222222'], $phones($this->makeList([$this->rakin], ['amount_min' => 850, 'amount_max' => 1000])));
+
+        // Nobody matches: no empty list, the reason is said and what was typed stays.
+        $before = DB::table('call_lists')->count();
+        $this->post(route('calls.lists.store'), ['name' => 'T5 TEST none', 'purpose' => 'feedback', 'daily_target' => 2, 'import_id' => 'crm', 'amount_min' => 99999, 'callers' => [$this->rakin->id]])
+            ->assertSessionHasErrors('import_id');
+        $this->post(route('calls.lists.store'), ['name' => 'T5 TEST bad', 'purpose' => 'feedback', 'daily_target' => 2, 'import_id' => 'crm', 'amount_min' => 500, 'amount_max' => 100, 'callers' => [$this->rakin->id]])
+            ->assertSessionHasErrors('amount_max');
+        $this->post(route('calls.lists.store'), ['name' => 'T5 TEST x', 'purpose' => 'feedback', 'daily_target' => 2, 'import_id' => 'nothing', 'callers' => [$this->rakin->id]])
+            ->assertSessionHasErrors('import_id');
+        $this->assertSame($before, DB::table('call_lists')->count());
+    }
+
+    /** Owner 2026-12-10: the same number on two lists: the second caller sees and hears the first call. */
+    public function test_a_caller_hears_earlier_calls_to_a_number_on_their_list(): void
+    {
+        $first = $this->makeList([$this->rakin]);
+        $this->actingAs($this->rakin)->get(route('calls.work', $first));
+        $item = $this->item($this->rakin, $first);
+        $this->post(route('calls.record', [$first, $item->id]), ['outcome' => 'answered', 'satisfaction' => 75, 'note' => 'Offered honey, said next month',
+            'proof' => $this->fakeFile('call.m4a', 10, 'audio/mp4'), 'seconds' => 120]);
+        $call = DB::table('customer_calls')->first();
+
+        // Pranta's list has the same number (only that one, so it is the one handed out).
+        $second = $this->makeList([$this->pranta]);
+        DB::table('call_list_items')->where('call_list_id', $second)->where('phone', '!=', $item->phone)->delete();
+        $this->actingAs($this->pranta)->get(route('calls.work', $second))->assertOk()
+            ->assertSee('Called before')->assertSee('Offered honey, said next month')->assertSee('Rakin')->assertSee('Feedback July')->assertSee('Play call');
+        $this->get(route('calls.proof', $call->id))->assertOk();
+
+        // A caller without that number on any of their lists may not listen.
+        $outsider = User::factory()->create(['is_active' => true]);
+        $outsider->roles()->attach($this->role(['calls.work'], [], 'Other caller')->id);
+        $this->actingAs($outsider)->get(route('calls.proof', $call->id))->assertForbidden();
     }
 }

@@ -2,7 +2,11 @@
 
 namespace App\Services\Calls;
 
+use App\Models\Order;
+use App\Models\OrderStatus;
 use App\Models\User;
+use App\Services\Orders\OrderService;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -48,27 +52,55 @@ class CallListService
     /** A number taken and left (page closed) goes back to the pool after this long. */
     private const HOLD_MINUTES = 30;
 
+    /** Who comes first in a new list (owner 2026-12-10). */
+    public const FILL_ORDER = ['latest' => 'Latest order first', 'most_orders' => 'Most orders first', 'highest' => 'Biggest order first', 'lowest' => 'Smallest order first'];
+
+    /** Where a list's customers come from: CRM orders, or an imported file (its id). */
+    public const FROM_CRM = 'crm';
+
     /**
-     * Fills a list with the customers of an import (one row per person), skipping anyone who asked not to be called.
+     * Fills a list with customers (one row per person) from an imported file, or from the CRM's own orders when
+     * $importId is null, skipping anyone who asked not to be called. Amounts are per order; the order of filling
+     * is the order the numbers go out in.
      *
-     * @param  array{status?: ?string, from?: ?string, to?: ?string}  $filter
+     * @param  array{status?: ?string, from?: ?string, to?: ?string, min?: ?numeric, max?: ?numeric, sort?: ?string}  $filter
      */
-    public function fill(int $listId, int $importId, array $filter): int
+    public function fill(int $listId, ?int $importId, array $filter): int
     {
-        $people = DB::table('customer_past_orders as p')->join('customers as c', 'c.id', '=', 'p.customer_id')
-            ->where('p.customer_import_id', $importId)->whereNull('c.deleted_at')->whereNull('c.do_not_call_at')
+        $status = $filter['status'] ?? null;
+        if ($importId) {
+            [$at, $amount] = ['p.ordered_at', 'p.amount'];
+            $orders = DB::table('customer_past_orders as p')->where('p.customer_import_id', $importId)
+                ->when($status, fn ($q, $s) => $q->where('p.status', $s));
+        } else {
+            [$at, $amount] = ['p.created_at', 'p.grand_total'];
+            $ids = fn (array $keys) => array_values(array_filter(array_map(fn ($k) => OrderStatus::idFor($k), $keys)));
+            $orders = DB::table('orders as p')
+                ->when($status === 'refunded', fn ($q) => $q->whereExists(fn ($r) => $r->selectRaw('1')->from('order_payments as op')->whereColumn('op.order_id', 'p.id')->where('op.payment_type', 'refund')))
+                ->when($status && $status !== 'refunded', fn ($q) => $q->whereIn('p.status_id', $ids($status === 'delivered' ? ['delivered', 'partial_delivered'] : [$status])));
+        }
+        $min = $filter['min'] ?? null;
+        $max = $filter['max'] ?? null;
+        $people = $orders->join('customers as c', 'c.id', '=', 'p.customer_id')
+            ->whereNull('c.deleted_at')->whereNull('c.do_not_call_at')->whereNotNull('c.primary_phone')
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('customers as m')->whereColumn('m.merged_into_id', 'c.id')->whereNotNull('m.do_not_call_at'))
-            ->when($filter['status'] ?? null, fn ($q, $s) => $q->where('p.status', $s))
-            ->when($filter['from'] ?? null, fn ($q, $d) => $q->where('p.ordered_at', '>=', $d.' 00:00:00'))
-            ->when($filter['to'] ?? null, fn ($q, $d) => $q->where('p.ordered_at', '<=', $d.' 23:59:59'))
+            ->when($filter['from'] ?? null, fn ($q, $d) => $q->where($at, '>=', $d.' 00:00:00'))
+            ->when($filter['to'] ?? null, fn ($q, $d) => $q->where($at, '<=', $d.' 23:59:59'))
+            ->when($min !== null && $min !== '', fn ($q) => $q->where($amount, '>=', (float) $min))
+            ->when($max !== null && $max !== '', fn ($q) => $q->where($amount, '<=', (float) $max))
             ->groupBy('c.id', 'c.primary_phone', 'c.name')
-            ->selectRaw('c.id, c.primary_phone as phone, c.name, MAX(p.ordered_at) as last_at')
-            ->orderByDesc('last_at')->get();
+            ->selectRaw("c.id, c.primary_phone as phone, c.name, MAX($at) as last_at, COUNT(*) as orders_n, MAX($amount) as top, MIN($amount) as low");
+        $people = match ($filter['sort'] ?? 'latest') {
+            'most_orders' => $people->orderByDesc('orders_n')->orderByDesc('last_at'),
+            'highest' => $people->orderByDesc('top')->orderByDesc('last_at'),
+            'lowest' => $people->orderBy('low')->orderByDesc('last_at'),
+            default => $people->orderByDesc('last_at'),
+        };
         $now = now();
         $added = 0;
-        foreach ($people->chunk(500) as $chunk) {
+        foreach ($people->get()->chunk(500) as $chunk) {
             $added += DB::table('call_list_items')->insertOrIgnore($chunk->map(fn ($p) => [
-                'call_list_id' => $listId, 'customer_id' => $p->id, 'phone' => $p->phone, 'name' => mb_substr($p->name, 0, 150),
+                'call_list_id' => $listId, 'customer_id' => $p->id, 'phone' => $p->phone, 'name' => mb_substr((string) $p->name, 0, 150),
                 'created_at' => $now, 'updated_at' => $now,
             ])->values()->all());
         }
@@ -80,7 +112,7 @@ class CallListService
      * Gives held numbers back to the pool. A number already tried keeps its place as a call-back (a promise to
      * the customer); an untouched one goes behind the numbers nobody has opened yet.
      */
-    public static function giveBack(\Illuminate\Database\Query\Builder $held): int
+    public static function giveBack(Builder $held): int
     {
         $now = now()->format('Y-m-d H:i:s');
 
@@ -101,7 +133,7 @@ class CallListService
     }
 
     /** Customers who asked not to be called (following merges to the customer that is left). */
-    private function doNotCall(): \Illuminate\Database\Query\Builder
+    private function doNotCall(): Builder
     {
         return DB::table('customers')->whereNotNull('do_not_call_at')->select('id');
     }
@@ -223,13 +255,15 @@ class CallListService
             $callId = DB::table('customer_calls')->insertGetId([
                 'order_id' => $orderId, 'phone' => $item->phone, 'direction' => 'out', 'user_id' => $user->id,
                 'started_at' => $started, 'ended_at' => $now,
-                'outcome' => match ($outcome) { 'no_answer' => 'no_answer', 'busy' => 'busy', 'wrong' => 'wrong', default => 'answered' },
+                'outcome' => match ($outcome) {
+                    'no_answer' => 'no_answer', 'busy' => 'busy', 'wrong' => 'wrong', default => 'answered'
+                },
                 'duration_seconds' => isset($data['seconds']) && $data['seconds'] !== '' ? min(7200, max(0, (int) $data['seconds'])) : null,
                 'note' => $note, 'satisfaction' => $satisfaction, 'call_list_item_id' => $item->id,
             ] + CallProof::columns($path, $checked));
             // The order made on the call keeps the call in its own history, as a call made from the order does.
-            if ($orderId && ($order = \App\Models\Order::find($orderId))) {
-                app(\App\Services\Orders\OrderService::class)->note($order, 'call', __('Called from a call list').': '.$note, $user,
+            if ($orderId && ($order = Order::find($orderId))) {
+                app(OrderService::class)->note($order, 'call', __('Called from a call list').': '.$note, $user,
                     ['customer_call_id' => $callId, 'call_outcome' => $outcome, 'satisfaction' => $satisfaction]);
             }
             if ($outcome === 'do_not_call' && $item->customer_id) {

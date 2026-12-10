@@ -74,6 +74,7 @@ class RoleSeeder extends Seeder
         'marketing.create' => ['dollar_keeper'],
         'activity.view' => ['manager'],
         'settings.view' => ['manager'],
+        'calls.manage' => ['manager'], // owner 2026-12-10: managers make call lists and give them out
     ];
 
     public function run(): void

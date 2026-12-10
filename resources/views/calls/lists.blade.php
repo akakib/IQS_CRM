@@ -3,7 +3,7 @@
 <x-layouts.app :heading="__('Call lists')">
     <div class="space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-3">
-            <p class="text-sm text-gray-500">{{ __('Make a list from an imported file, give it to callers with a daily target, and follow it here.') }}</p>
+            <p class="text-sm text-gray-500">{{ __('Make a list from CRM orders or an imported file, give it to callers with a daily target, and follow it here.') }}</p>
             <x-button :href="route('calls.lists.create')">+ {{ __('New call list') }}</x-button>
         </div>
 
@@ -29,7 +29,7 @@
         @empty
             <div class="rounded-2xl border border-dashed border-gray-300 bg-white px-6 py-12 text-center">
                 <p class="text-sm font-medium text-gray-700">{{ __('No call list yet') }}</p>
-                <p class="mt-1 text-sm text-gray-500">{{ __('Import a file under Customers first, then make a list from it.') }}</p>
+                <p class="mt-1 text-sm text-gray-500">{{ __('Press New call list: pick CRM orders or an imported file.') }}</p>
             </div>
         @endforelse
     </div>

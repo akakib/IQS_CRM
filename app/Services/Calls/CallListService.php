@@ -81,7 +81,8 @@ class CallListService
         }
         $min = $filter['min'] ?? null;
         $max = $filter['max'] ?? null;
-        $people = $orders->join('customers as c', 'c.id', '=', 'p.customer_id')
+        // A ৳0 order (an exchange or a free replacement) is not a purchase: it never puts someone first or last by amount.
+        $people = $orders->where($amount, '>', 0)->join('customers as c', 'c.id', '=', 'p.customer_id')
             ->whereNull('c.deleted_at')->whereNull('c.do_not_call_at')->whereNotNull('c.primary_phone')
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('customers as m')->whereColumn('m.merged_into_id', 'c.id')->whereNotNull('m.do_not_call_at'))
             ->when($filter['from'] ?? null, fn ($q, $d) => $q->where($at, '>=', $d.' 00:00:00'))

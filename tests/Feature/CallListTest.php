@@ -502,6 +502,7 @@ class CallListTest extends TestCase
         $order('01711111111', 'delivered', 500, '2026-11-12');
         $order('01722222222', 'partial_delivered', 1500);
         $order('01733333333', 'cancelled', 5000);
+        $order('01733333333', 'delivered', 0); // an exchange at ৳0 is not a purchase: never first by smallest
         $order('01755555555', 'delivered', 9000); // asked not to be called
         $order('01744444444', 'delivered', 2000, '2026-10-01'); // before the dates picked below
         $phones = fn (int $list) => DB::table('call_list_items')->where('call_list_id', $list)->orderBy('id')->pluck('phone')->all();

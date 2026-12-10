@@ -212,6 +212,41 @@
         window.addEventListener('scroll', function () { later(250); }, { passive: true });
         if (window.visualViewport) { window.visualViewport.addEventListener('resize', function () { later(250); }); }
 
+        // A keyboard that is not there (owner's iPhone 2026-12-10: the app opened while the phone still kept another
+        // app's keyboard, 308px, with nothing to type in). The phone then lifts the bars by the page's scroll. First it
+        // is asked to measure again (a box that cannot type is focused and let go, so no keyboard opens); while it still
+        // thinks so, the bars are put back on the screen's edges. Real typing, zoom and the pull at the top move nothing.
+        var vv = window.visualViewport, shift = 0, nudged = 0;
+        var typing = function () { var a = document.activeElement; return !! a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable); };
+        var ghost = function () { return !! vv && ! typing() && Math.abs(vv.scale - 1) < 0.01 && window.innerHeight - vv.height > 120; };
+        var letGo = function () {
+            if (! ghost() || nudged > 1) { return; }
+            nudged++;
+            var box = document.createElement('input');
+            box.readOnly = true; box.setAttribute('aria-hidden', 'true'); box.tabIndex = -1;
+            box.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;font-size:16px;pointer-events:none';
+            document.body.appendChild(box);
+            try { box.focus({ preventScroll: true }); } catch (e) {}
+            box.blur(); box.remove();
+        };
+        var place = function () {
+            var down = ghost() && vv.offsetTop > 2 ? Math.round(vv.offsetTop) : 0;
+            if (down === shift) { return; }
+            shift = down;
+            document.querySelectorAll('.app-bottom-nav, .above-nav, .app-header').forEach(function (el) { el.style.transform = down ? 'translateY(' + down + 'px)' : ''; });
+        };
+        if (vv) {
+            var placeSoon = function () { requestAnimationFrame(place); };
+            vv.addEventListener('resize', function () { letGo(); placeSoon(); });
+            vv.addEventListener('scroll', placeSoon);
+            window.addEventListener('scroll', placeSoon, { passive: true });
+            document.addEventListener('focusin', placeSoon);
+            document.addEventListener('focusout', function () { setTimeout(place, 50); });
+            setTimeout(letGo, 300);
+            window.addEventListener('pageshow', function () { nudged = 0; setTimeout(letGo, 300); });
+            document.addEventListener('visibilitychange', function () { if (! document.hidden) { nudged = 0; setTimeout(function () { letGo(); place(); }, 300); } });
+        }
+
         // Measurements (owner 2026-12-09, until the cause is known): what the phone says when the bars go wrong, plus a
         // plain reading now and then to compare with. Numbers and the page path only; at most 15 a page.
         var sent = 0, lastAt = 0, wasOff = false, why = '', look;
@@ -223,7 +258,7 @@
                 inner: window.innerHeight, max: maxH, screen: screen.height, vvh: vv ? Math.round(vv.height) : null,
                 vvtop: vv ? Math.round(vv.offsetTop) : null, scale: vv ? vv.scale : null, y: Math.round(window.scrollY),
                 doc: document.documentElement.scrollHeight, navtop: n ? Math.round(n.top) : null, navbot: n ? Math.round(n.bottom) : null,
-                headtop: head ? Math.round(head.getBoundingClientRect().top) : null };
+                headtop: head ? Math.round(head.getBoundingClientRect().top) : null, ghost: ghost() ? 1 : 0, shift: shift };
         };
         var send = function (kind) {
             if (sent >= 15 || ! token) { return; }

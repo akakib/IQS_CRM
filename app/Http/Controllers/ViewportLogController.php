@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Log;
  */
 class ViewportLogController extends Controller
 {
-    private const NUMBERS = ['inner', 'max', 'screen', 'vvh', 'vvtop', 'scale', 'y', 'doc', 'navtop', 'navbot', 'headtop'];
+    private const NUMBERS = ['inner', 'max', 'screen', 'vvh', 'vvtop', 'scale', 'y', 'doc', 'navtop', 'navbot', 'headtop', 'ghost', 'shift'];
 
     public function __invoke(Request $request)
     {

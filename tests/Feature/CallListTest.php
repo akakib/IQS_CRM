@@ -515,6 +515,10 @@ class CallListTest extends TestCase
         $this->assertSame(['01711111111', '01722222222'], $phones($this->makeList([$this->rakin], ['import_id' => 'crm', 'sort' => 'lowest', 'from' => '2026-11-01'])));
         $this->assertSame(['01722222222', '01744444444'], array_slice($phones($this->makeList([$this->rakin], ['import_id' => 'crm', 'amount_min' => 1500, 'sort' => 'lowest'])), 0, 2));
         $this->assertSame('01711111111', $phones($this->makeList([$this->rakin], ['import_id' => 'crm', 'sort' => 'most_orders']))[0]);
+        // Oldest first: whose last order is the oldest (Kamal's in October) comes first.
+        $this->assertSame(['01744444444', '01722222222', '01711111111'], $phones($this->makeList([$this->rakin], ['import_id' => 'crm', 'sort' => 'oldest'])));
+        // In a file: Rahima's last order (20 July) is the newest, so she is last.
+        $this->assertSame(['01722222222', '01733333333', '01711111111'], $phones($this->makeList([$this->rakin], ['sort' => 'oldest'])));
         // A file is sorted the same way: Rahima's biggest is 1,200, Karim's 900.
         $this->assertSame(['01711111111', '01722222222', '01733333333'], $phones($this->makeList([$this->rakin], ['sort' => 'highest'])));
         $this->assertSame(['01722222222'], $phones($this->makeList([$this->rakin], ['amount_min' => 850, 'amount_max' => 1000])));

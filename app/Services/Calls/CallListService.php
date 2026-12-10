@@ -53,7 +53,7 @@ class CallListService
     private const HOLD_MINUTES = 30;
 
     /** Who comes first in a new list (owner 2026-12-10). */
-    public const FILL_ORDER = ['latest' => 'Latest order first', 'most_orders' => 'Most orders first', 'highest' => 'Biggest order first', 'lowest' => 'Smallest order first'];
+    public const FILL_ORDER = ['latest' => 'Latest order first', 'oldest' => 'Oldest order first', 'most_orders' => 'Most orders first', 'highest' => 'Biggest order first', 'lowest' => 'Smallest order first'];
 
     /** Where a list's customers come from: CRM orders, or an imported file (its id). */
     public const FROM_CRM = 'crm';
@@ -92,6 +92,8 @@ class CallListService
             ->groupBy('c.id', 'c.primary_phone', 'c.name')
             ->selectRaw("c.id, c.primary_phone as phone, c.name, MAX($at) as last_at, COUNT(*) as orders_n, MAX($amount) as top, MIN($amount) as low");
         $people = match ($filter['sort'] ?? 'latest') {
+            // Whose last order is the oldest (longest without buying) first.
+            'oldest' => $people->orderBy('last_at'),
             'most_orders' => $people->orderByDesc('orders_n')->orderByDesc('last_at'),
             'highest' => $people->orderByDesc('top')->orderByDesc('last_at'),
             'lowest' => $people->orderBy('low')->orderByDesc('last_at'),

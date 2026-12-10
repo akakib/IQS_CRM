@@ -91,6 +91,10 @@ class CallListTest extends TestCase
         // One line per customer, delivered only, never someone who asked not to be called.
         $this->assertEqualsCanonicalizing(['01711111111', '01722222222', '01733333333'], DB::table('call_list_items')->where('call_list_id', $list)->pluck('phone')->all());
 
+        // Owners are never offered as callers: calling is not their job.
+        $callers = $this->actingAs($this->owner)->get(route('calls.lists.create'))->viewData('callers');
+        $this->assertSame(['Pranta', 'Rakin'], array_values($callers));
+
         // Each caller sees the list; someone not on it cannot open it.
         $this->actingAs($this->rakin)->get(route('calls.mine'))->assertOk()->assertSee('Feedback July')->assertSeeText('0 / 2');
         $outsider = User::factory()->create(['is_active' => true]);

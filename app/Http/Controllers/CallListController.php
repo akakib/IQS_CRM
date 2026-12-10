@@ -576,10 +576,10 @@ class CallListController extends Controller
         return $row;
     }
 
-    /** People who may call: active staff with calls.work. */
+    /** People who may call: active staff whose role gives calls.work. Owners may do everything but calling is not their job (owner 2026-12-10). */
     private function callers(): array
     {
-        return User::where('is_active', true)->orderBy('name')->get(['id', 'name'])->filter(fn ($u) => $u->can('calls.work'))->pluck('name', 'id')->all();
+        return User::where('is_active', true)->orderBy('name')->get(['id', 'name'])->filter(fn ($u) => ! $u->isOwner() && $u->can('calls.work'))->pluck('name', 'id')->all();
     }
 
     private function validated(Request $request, bool $new): array

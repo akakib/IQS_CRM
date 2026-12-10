@@ -142,7 +142,8 @@ class ReportController extends Controller
             'showAmount' => (bool) settings('kpi.show_delivered_amount'),
             'canSetTargets' => $canSetTargets,
             'targets' => $canSetTargets ? $kpi->targets() : [],
-            'staff' => $canSetTargets ? User::where('is_active', true)->orderBy('name')->pluck('name', 'id')->all() : [],
+            // Targets are for staff, never an owner (owner 2026-12-10).
+            'staff' => $canSetTargets ? User::where('is_active', true)->orderBy('name')->get(['id', 'name'])->reject(fn ($u) => $u->isOwner())->pluck('name', 'id')->all() : [],
         ]);
     }
 

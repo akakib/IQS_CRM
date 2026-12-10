@@ -159,6 +159,10 @@ class OrderService
         if (OrderStatus::map()[$order->status_id]['final']) {
             throw ValidationException::withMessages(['order' => __(':no is closed: its credit stays with the person who confirmed it.', ['no' => $order->order_no])]);
         }
+        // Work is never given to an owner (owner 2026-12-10).
+        if ($to->isOwner()) {
+            throw ValidationException::withMessages(['user_id' => __(':n is an owner: orders go to staff. Pick someone else.', ['n' => $to->name])]);
+        }
 
         return DB::transaction(function () use ($order, $by, $to, $reasonId) {
             $previous = $order->moderator_id;

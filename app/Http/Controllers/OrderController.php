@@ -253,7 +253,9 @@ class OrderController extends Controller
             'statuses' => OrderStatus::map(),
             'targets' => $this->machine->allowedTargets($order, $user),
             'reasons' => ['cancel' => StatusReason::staffOptions('cancel'), 'hold' => StatusReason::staffOptions('hold'), 'status' => StatusReason::options('status'), 'return' => StatusReason::options('return'), 'reassign' => StatusReason::options('reassign')],
-            'staffOptions' => $user->can('orders.reassign') ? User::where('is_active', true)->orderBy('name')->pluck('name', 'id')->all() : [],
+            // Give to: only people who take orders, never an owner (owner 2026-12-10: no Super Admin in any list work is given from).
+            'staffOptions' => $user->can('orders.reassign') ? User::where('is_active', true)->orderBy('name')->get(['id', 'name'])
+                ->filter(fn ($u) => ! $u->isOwner() && $u->can('orders.take'))->pluck('name', 'id')->all() : [],
         ]);
     }
 

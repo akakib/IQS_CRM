@@ -2,14 +2,20 @@
 
 namespace Tests\Feature;
 
+use App\Models\Customer;
 use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\User;
+use App\Services\Customers\CustomerService;
+use App\Services\Customers\CustomerStats;
 use App\Services\Orders\DeliveryCharges;
+use App\Services\Orders\OrderMerger;
 use App\Services\Orders\OrderService;
 use App\Services\Orders\OrderStateMachine;
+use App\Services\PermissionService;
+use App\Services\SettingsService;
 use Database\Seeders\CatalogSeeder;
 use Database\Seeders\CustomerSeeder;
 use Database\Seeders\OrderConfigSeeder;
@@ -38,7 +44,7 @@ class OrderServiceTest extends TestCase
 
         $this->agent = User::factory()->create(['name' => 'Mahim']);
         $this->agent->roles()->attach($this->role(['orders.view' => 'own', 'orders.create', 'orders.edit'], [], 'Moderator')->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
 
         Product::factory()->withVariant(600, ['sku' => 'DATE-500', 'weight_g' => 550])->create(['name' => 'Dates']);
         $this->variant = ProductVariant::firstWhere('sku', 'DATE-500');
@@ -174,6 +180,15 @@ class OrderServiceTest extends TestCase
         $this->assertSame($other->id, $order->fresh()->moderator_id);
         $this->assertNotNull(DB::table('order_assignments')->where('order_id', $order->id)->where('user_id', $this->agent->id)->value('ended_at'));
         $this->assertDatabaseHas('order_assignments', ['order_id' => $order->id, 'user_id' => $other->id, 'how' => 'reassigned', 'reason_id' => $reason]);
+
+        // Never to an owner (owner 2026-12-10), and the order stays where it was.
+        try {
+            app(OrderService::class)->reassign($order->fresh(), $this->owner(), $this->owner(), $reason);
+            $this->fail('An order was given to an owner.');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('user_id', $e->errors());
+        }
+        $this->assertSame($other->id, $order->fresh()->moderator_id);
     }
 
     public function test_a_small_advance_lowers_cod_at_once_a_big_one_after_its_check_and_trx_id_is_unique(): void
@@ -227,7 +242,7 @@ class OrderServiceTest extends TestCase
         $this->assertDatabaseHas('order_notes', ['order_id' => $second->id, 'body' => 'Possible duplicate of '.$first->order_no.' (same items, same address). Same customer, open order in the last 24 hours.']);
 
         // A different product to another address: still flagged, but it says so.
-        $other = \App\Models\Product::factory()->withVariant(300, ['sku' => 'OTHER-1'])->create(['name' => 'Nuts']);
+        $other = Product::factory()->withVariant(300, ['sku' => 'OTHER-1'])->create(['name' => 'Nuts']);
         $third = $this->make(['address_line' => 'Road 9, Mirpur', 'items' => [['variant_id' => $other->variants()->first()->id, 'qty' => 1]]]);
         $this->assertSame([$second->order_no, 'other', 'other'], [$third->duplicate_of_no, $third->duplicate_items, $third->duplicate_address]);
         // Some of the same items (one product the same, one more added).
@@ -252,9 +267,9 @@ class OrderServiceTest extends TestCase
     public function test_a_repeat_order_is_merged_into_the_first_as_one_parcel(): void
     {
         $first = $this->make();
-        $nuts = \App\Models\Product::factory()->withVariant(300, ['sku' => 'NUT-9'])->create(['name' => 'Nuts'])->variants()->first();
+        $nuts = Product::factory()->withVariant(300, ['sku' => 'NUT-9'])->create(['name' => 'Nuts'])->variants()->first();
         $second = $this->make(['items' => [['variant_id' => $this->variant->id, 'qty' => 1], ['variant_id' => $nuts->id, 'qty' => 2]]]);
-        $merger = app(\App\Services\Orders\OrderMerger::class);
+        $merger = app(OrderMerger::class);
         $this->assertNull($merger->refusal($second, $first));
 
         $this->actingAs($this->agent)->post("/orders/{$second->id}/merge", ['into' => $first->id])->assertRedirect(route('orders.show', $first));
@@ -273,9 +288,9 @@ class OrderServiceTest extends TestCase
 
     public function test_one_phone_lookup_finds_a_primary_number_and_follows_a_merge(): void
     {
-        $svc = app(\App\Services\Customers\CustomerService::class);
-        $keep = \App\Models\Customer::create(['name' => 'Kept', 'primary_phone' => '01711111111']);
-        $dup = \App\Models\Customer::create(['name' => 'Old', 'primary_phone' => '01722222222']); // no customer_phones row
+        $svc = app(CustomerService::class);
+        $keep = Customer::create(['name' => 'Kept', 'primary_phone' => '01711111111']);
+        $dup = Customer::create(['name' => 'Old', 'primary_phone' => '01722222222']); // no customer_phones row
         $this->assertSame($dup->id, $svc->findByPhone('01722222222')->id);
 
         $dup->update(['merged_into_id' => $keep->id]);
@@ -295,21 +310,21 @@ class OrderServiceTest extends TestCase
         // Only a cancelled order before: still not repeat.
         $first = $web('01733333333');
         DB::table('orders')->where('id', $first->id)->update(['status_id' => OrderStatus::idFor('cancelled')]);
-        \App\Services\Customers\CustomerStats::refresh([$first->customer_id]);
+        CustomerStats::refresh([$first->customer_id]);
         $this->assertSame('organic', $web('01733333333')->ad_source);
 
         // A delivery from an imported file counts.
         DB::table('customer_past_orders')->insert(['customer_id' => $first->customer_id, 'source' => 'old', 'external_no' => 'F1', 'ordered_at' => now()->subYear(), 'status' => 'delivered', 'created_at' => now(), 'updated_at' => now()]);
-        \App\Services\Customers\CustomerStats::refresh([$first->customer_id]);
+        CustomerStats::refresh([$first->customer_id]);
         $third = $web('01733333333');
         $this->assertSame('repeat', $third->ad_source);
         // Reports and points read the same rule.
-        $this->assertTrue(DB::table('orders as o')->where('o.id', $third->id)->whereRaw(\App\Services\Customers\CustomerStats::repeatBeforeSql('o'))->exists());
+        $this->assertTrue(DB::table('orders as o')->where('o.id', $third->id)->whereRaw(CustomerStats::repeatBeforeSql('o'))->exists());
     }
 
     public function test_the_duplicate_window_from_settings_is_the_one_rule_everywhere(): void
     {
-        app(\App\Services\SettingsService::class)->set(['orders.duplicate_window_hours' => 24]);
+        app(SettingsService::class)->set(['orders.duplicate_window_hours' => 24]);
         $old = $this->make();
         DB::table('orders')->where('id', $old->id)->update(['created_at' => now()->subDays(3)]);
         $new = $this->make();

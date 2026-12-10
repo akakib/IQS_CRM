@@ -145,7 +145,9 @@
                     <form method="POST" action="{{ route('orders.reassign', $order) }}" class="mt-3 space-y-2">
                         @csrf
                         <x-simple-select name="user_id" :options="['' => __('Give to…')] + $staffOptions" value="" full-width class="w-full" />
+                        @error('user_id')<p class="text-sm text-red-600">{{ $message }}</p>@enderror
                         <x-simple-select name="reason_id" :options="['' => __('Reason')] + $reasons['reassign']" value="" full-width class="w-full" />
+                        @error('reason_id')<p class="text-sm text-red-600">{{ $message }}</p>@enderror
                         <x-button size="sm" variant="secondary">{{ __('Reassign') }}</x-button>
                     </form>
                 @endif

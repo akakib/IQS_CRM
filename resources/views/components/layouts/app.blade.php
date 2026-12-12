@@ -45,6 +45,8 @@
             .has-bottom-nav .above-nav { bottom: calc(3.875rem + env(safe-area-inset-bottom)); }
         }
     </style>
+    {{-- A refused save: the messages, so app.js can bring the first one into view (owner 2026-12-12). --}}
+    @if ($errors->any())<script>window.__formErrors = @js($errors->all());</script>@endif
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
 <body class="{{ $bottomNav ? 'has-bottom-nav ' : '' }}bg-gray-50 font-sans text-gray-900 antialiased" x-data="{

@@ -7,6 +7,8 @@
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>{{ $heading ?? config('app.name') }}</title>
     <x-theme-head />
+    {{-- A refused save: the messages, so app.js can bring the first one into view (owner 2026-12-12). --}}
+    @if ($errors->any())<script>window.__formErrors = @js($errors->all());</script>@endif
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
 {{-- x-data: popups teleported to the body (e.g. Edit order) need an Alpine root here too. --}}

@@ -77,9 +77,28 @@ function rememberScroll() {
         saved = JSON.parse(sessionStorage.getItem(SCROLL_KEY));
         sessionStorage.removeItem(SCROLL_KEY);
     } catch (e) {}
+    // A refused save goes to its first red message instead (owner 2026-12-12): back at the old place it was out of sight.
+    if (window.__formErrors && window.__formErrors.length) return showFirstError(window.__formErrors);
     if (!saved || Date.now() - saved.at > 15000 || saved.path !== location.pathname + location.search || !saved.y) return;
     if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
     const go = () => window.scrollTo(0, saved.y);
     go();
     requestAnimationFrame(go); // again once Alpine has drawn the page
 })();
+
+// The first visible message of a refused save, brought to the middle of the screen. A message that is not on the
+// page at all (or sits in a closed panel) is shown as a red toast, so a refusal is never silent.
+function showFirstError(errors) {
+    if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+    setTimeout(() => {
+        for (const el of document.body.querySelectorAll('p, div, span, li, small, label')) {
+            if (el.children.length || !el.getClientRects().length) continue;
+            const text = el.textContent.trim();
+            if (text && errors.some((m) => text.includes(m))) {
+                el.scrollIntoView({ block: 'center' });
+                return;
+            }
+        }
+        if (window.toast) window.toast(errors[0] + (errors.length > 1 ? ' (+' + (errors.length - 1) + ')' : ''), 'error');
+    }, 200); // after Alpine has opened what the page opens on an error
+}

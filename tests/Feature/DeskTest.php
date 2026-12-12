@@ -33,6 +33,8 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\MessageBag;
+use Illuminate\Support\ViewErrorBag;
 use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
 
@@ -1749,5 +1751,15 @@ class DeskTest extends TestCase
         $this->desk()->release($b->id, 'break');
         $this->assertSame(1, DB::table('app_notifications')->where('user_id', $this->mahim->id)->where('title', "{$a->order_no} was taken back from you")->count());
         $this->assertSame(0, DB::table('app_notifications')->where('user_id', $this->mahim->id)->where('title', "{$b->order_no} was taken back from you")->count());
+    }
+
+    /** Owner 2026-12-12: a refused save hands its messages to the page, which brings the first into view. */
+    public function test_a_refused_save_gives_the_page_its_messages_to_show(): void
+    {
+        $bag = (new ViewErrorBag)->put('default', new MessageBag(['name' => ['T5 TEST: the name is missing.']]));
+        $this->actingAs($this->mahim)->withSession(['errors' => $bag])->get('/desk')->assertOk()
+            ->assertSee('window.__formErrors = ', false)->assertSee('T5 TEST: the name is missing.', false);
+        $this->flushSession();
+        $this->get('/desk')->assertOk()->assertDontSee('window.__formErrors', false);
     }
 }

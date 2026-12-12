@@ -390,6 +390,35 @@ class MarketingTest extends TestCase
         $this->get('/usd-lots?s_from=2026-11-01&s_to=2026-11-30')->assertSee('has no bought dollars behind it yet');
     }
 
+    /** Owner 2026-12-12: Ad spend has one Add button; the popup asks what (a day's spend, a CSV, an ad account), a refused save opens it again with what was typed. */
+    public function test_ad_spend_adds_through_one_popup_and_a_refused_save_reopens_it(): void
+    {
+        $this->actingAs($this->owner)->get(route('marketing.index'))->assertOk()
+            ->assertSee("open-modal', 'add-ad'", false)->assertSee('What do you want to add?')
+            ->assertSeeInOrder(["A day's spend", 'Import CSV', 'Ad account'], false)
+            ->assertDontSee('Add a day by hand')->assertSee('Main'); // the accounts list stays
+        $page = fn () => $this->get(route('marketing.index'));
+
+        // A day's spend: refused without an account, the popup opens on that form with the dollars kept.
+        $this->from(route('marketing.index'))->post(route('marketing.spend.store'), ['_add' => 'spend', 'spend_date' => '2026-12-10', 'spend_usd' => '42.50'])->assertSessionHasErrors('ad_account_id');
+        $page()->assertSee('open: true', false)->assertSee('Not saved. Please fix:')->assertSee("type: 'spend'", false)->assertSee('value="42.50"', false);
+        $this->post(route('marketing.spend.store'), ['_add' => 'spend', 'ad_account_id' => $this->account, 'spend_date' => '2026-12-10', 'spend_usd' => '42.50'])->assertSessionHas('success');
+        $this->assertSame(42.5, (float) DB::table('ad_spend_daily')->where('spend_date', '2026-12-10')->value('spend_usd'));
+
+        // An ad account: refused without a name, the popup opens on the account form with the id kept.
+        $this->from(route('marketing.index'))->post(route('marketing.accounts.store'), ['_add' => 'account', 'platform' => 'google', 'external_id' => 'T5TEST1', 'timezone' => 'Asia/Dhaka'])->assertSessionHasErrors('name');
+        $page()->assertSee("type: 'account'", false)->assertSee('value="T5TEST1"', false);
+        $this->post(route('marketing.accounts.store'), ['_add' => 'account', 'platform' => 'google', 'name' => 'T5 TEST Google', 'timezone' => 'Asia/Dhaka'])->assertSessionHas('success');
+        $page()->assertSee('T5 TEST Google')->assertSee('open: false', false);
+
+        // A CSV: refused without a file, the popup opens on Import CSV.
+        $this->from(route('marketing.index'))->post(route('marketing.import'), ['_add' => 'csv', 'ad_account_id' => $this->account])->assertSessionHasErrors('file');
+        $page()->assertSee("type: 'csv'", false)->assertSee('Not saved. Please fix:');
+        // An account renamed in the list (no popup) never opens the popup.
+        $this->from(route('marketing.index'))->put(route('marketing.accounts.update', $this->account), ['name' => ''])->assertSessionHasErrors('name');
+        $page()->assertDontSee('Not saved. Please fix:');
+    }
+
     public function test_spend_beyond_all_lots_is_flagged_unfunded(): void
     {
         $this->lot(10, 120, '2026-09-01');

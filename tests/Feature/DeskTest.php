@@ -1675,6 +1675,9 @@ class DeskTest extends TestCase
         // Call holds only the order not called yet; the No response call that is due waits in Call again (owner 2026-12-12).
         $this->assertSame([$new->id], $this->actingAs($this->mahim)->get('/desk?tab=call')->viewData('list')->pluck('id')->all());
         $this->assertSame([$old->id], $this->get('/desk?tab=again')->viewData('list')->pluck('id')->all());
+        // Order activity says it is due, in the Call again column (not "Not opened yet").
+        $this->actingAs($this->manager())->get('/orders/activity')->assertOk()->assertSee('Call again')->assertSee('Due since')->assertSee('try 1');
+        $this->actingAs($this->mahim);
 
         // Done with a Call again order while a new one waits: Call opens next, not the next call again.
         $this->act($old, 'no_response', ['tab' => 'again'])->assertSessionHasNoErrors()->assertRedirect(route('desk.index', ['tab' => 'call']));

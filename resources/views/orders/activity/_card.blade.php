@@ -48,7 +48,10 @@
             <span class="inline-flex items-center gap-1.5 text-gray-700">{{ $key === 'new' ? __('Checking the record') : __('Calling') }} <x-countdown :seconds="$left" /></span>
         @elseif ($key === 'no_answer' && $o->next_call_at && Carbon::parse($o->next_call_at)->isFuture())
             <span class="text-orange-700">{{ __('Call again at :t · try :n', ['t' => Carbon::parse($o->next_call_at)->isToday() ? Carbon::parse($o->next_call_at)->format('g:i A') : Carbon::parse($o->next_call_at)->format('d M, g:i A'), 'n' => $o->no_response_count + 1]) }}</span>
-        @elseif (in_array($key, ['new', 'record_verified', 'no_answer'], true))
+        @elseif ($key === 'no_answer')
+            {{-- Its time came: a call to make now (owner 2026-12-12), not "not opened yet". --}}
+            <span class="font-medium text-red-700">{{ $o->next_call_at ? __('Due since :t · try :n', ['t' => Carbon::parse($o->next_call_at)->isToday() ? Carbon::parse($o->next_call_at)->format('g:i A') : Carbon::parse($o->next_call_at)->format('d M, g:i A'), 'n' => $o->no_response_count + 1]) : __('Due now · try :n', ['n' => $o->no_response_count + 1]) }}</span>
+        @elseif (in_array($key, ['new', 'record_verified'], true))
             <span class="text-gray-600">{{ __('Not opened yet') }}</span>
         @elseif ($key === 'hold')
             <span class="text-red-700">{{ $o->hold_reason ?? __('On hold') }}@if ($o->hold_expected_date) · {{ __('until :d', ['d' => Carbon::parse($o->hold_expected_date)->format('d M')]) }}@endif</span>

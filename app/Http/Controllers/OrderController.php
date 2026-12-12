@@ -213,7 +213,7 @@ class OrderController extends Controller
             $tab = match (true) {
                 $key === 'new' => 'verify',
                 $key === 'record_verified' => 'call',
-                $key === 'no_answer' => $order->next_call_at && $order->next_call_at->isFuture() ? 'again' : 'call',
+                $key === 'no_answer' => 'again', // a No response order is always in Call again (owner 2026-12-12), due or not
                 $key === 'hold' => 'hold',
                 $key === 'confirmed' => in_array($order->booking_state, ['none', 'failed'], true) ? 'send' : 'packaging',
                 in_array($key, ['handed_over', 'in_transit'], true) => 'courier',

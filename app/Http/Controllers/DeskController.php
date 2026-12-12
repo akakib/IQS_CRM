@@ -39,6 +39,21 @@ class DeskController extends Controller
 
     private const PER_PAGE = 10; // a short list, then Prev / Next
 
+    /** An advance hold that is a call to make (not allowed without, no admin asked, no date ahead, no payment to check). Binds: hold, advance reason, tomorrow. */
+    private const ADVANCE_CALL = "(status_id = ? AND hold_reason_id = ? AND advance_waived_at IS NULL AND advance_waiver_requested_at IS NULL AND (hold_expected_date IS NULL OR hold_expected_date < ?) AND NOT EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = 'advance' AND pc.status = 'pending_verification' AND pc.counts_now = 0))";
+
+    /** The customer was called on this order before. */
+    private const CALLED = "EXISTS (SELECT 1 FROM order_notes cn WHERE cn.order_id = orders.id AND cn.note_type = 'call')";
+
+    /** In Call again: its time to call has come. */
+    private const DUE = '(next_call_at IS NULL OR next_call_at <= ?)';
+
+    /** Call: nobody has called yet. Binds: record verified, hold, advance reason, tomorrow. */
+    private const CALL_TAB = '(status_id = ? OR ('.self::ADVANCE_CALL.' AND NOT '.self::CALLED.'))';
+
+    /** Call again: called before (No response, or a called advance hold). Binds: no answer, hold, advance reason, tomorrow. */
+    private const AGAIN_TAB = '(status_id = ? OR ('.self::ADVANCE_CALL.' AND '.self::CALLED.'))';
+
     /** What left the desk: with the courier and the ended orders (a moderator: their own). */
     public const WIDE_TABS = ['courier', 'delivered', 'returned', 'cancelled'];
 
@@ -63,10 +78,11 @@ class DeskController extends Controller
             'verify' => ['status_id = ?', [$s('new')]],
             // Asking for the advance is a call too: an advance hold (not yet allowed without) sits in Call, not On hold.
             // (Asked an admin to go without the advance: nothing to call now, it waits in On hold until the answer.)
-            'call' => ['(status_id = ? OR (status_id = ? AND (next_call_at IS NULL OR next_call_at <= ?)) OR (status_id = ? AND hold_reason_id = ? AND advance_waived_at IS NULL AND advance_waiver_requested_at IS NULL AND (hold_expected_date IS NULL OR hold_expected_date < ?) AND (next_call_at IS NULL OR next_call_at <= ?) AND NOT EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0)))',
-                [$s('record_verified'), $s('no_answer'), $now, $s('hold'), $advanceReason, $tomorrow, $now]],
-            // Also an advance hold whose customer did not pick up: back in Call at its return time.
-            'again' => ['((status_id = ? AND next_call_at > ?) OR (status_id = ? AND hold_reason_id = ? AND advance_waived_at IS NULL AND advance_waiver_requested_at IS NULL AND (hold_expected_date IS NULL OR hold_expected_date < ?) AND next_call_at > ? AND NOT EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0)))', [$s('no_answer'), $now, $s('hold'), $advanceReason, $tomorrow, $now]],
+            // Call (owner 2026-12-12): only orders nobody has called yet: record checked, and the first call asking for an
+            // advance. Every later call (No response come back, a called advance hold) is in Call again, so the
+            // returning ones never bury a new order.
+            'call' => [self::CALL_TAB, [$s('record_verified'), $s('hold'), $advanceReason, $tomorrow]],
+            'again' => [self::AGAIN_TAB, [$s('no_answer'), $s('hold'), $advanceReason, $tomorrow]],
             'hold' => ['(status_id = ? AND (NOT (COALESCE(hold_reason_id, 0) = ? AND advance_waived_at IS NULL) OR advance_waiver_requested_at IS NOT NULL OR hold_expected_date >= ? OR EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0)))', [$s('hold'), $advanceReason, $tomorrow]],
             'send' => ["(status_id = ? AND booking_state IN ('none', 'failed'))", [$s('confirmed')]], // Booking failed (shown only when there is one)
             'packaging' => ["((status_id = ? AND booking_state = 'queued') OR status_id IN (?, ?, ?))", [$s('confirmed'), ...$packaging]],
@@ -149,6 +165,9 @@ class DeskController extends Controller
             $select[] = "SUM(CASE WHEN {$sql} THEN 1 ELSE 0 END) as n_{$tab}"; // prefixed: "call" is a reserved word in MariaDB
             $bindings = array_merge($bindings, $b);
         }
+        // Call again: how many of them are due now (the tab shows these; the rest wait for their time).
+        $select[] = 'SUM(CASE WHEN '.$where['again'][0].' AND '.self::DUE.' THEN 1 ELSE 0 END) as n_again_due';
+        $bindings = array_merge($bindings, $where['again'][1], [$now]);
         // Their own work in hand and their own running timer, whoever's orders the list shows.
         $select[] = "SUM(CASE WHEN moderator_id = ? AND channel = 'web' AND status_id IN (?, ?) THEN 1 ELSE 0 END) as n_active";
         $select[] = 'SUM(CASE WHEN moderator_id = ? AND action_due_at IS NOT NULL THEN 1 ELSE 0 END) as n_timed';
@@ -167,7 +186,7 @@ class DeskController extends Controller
         // Searching without a stage picked: one list of everything found, each row saying its stage ("found").
         $found = $term !== '' && ! isset($where[$request->query('tab')]);
         $tab = $found ? 'found' : (isset($where[$request->query('tab')]) ? $request->query('tab')
-            : ($toTimed ? ($timed->status_id === $s('new') ? 'verify' : 'call') : (collect(self::TABS)->first(fn ($t) => $counts[$t] > 0) ?? 'call')));
+            : ($toTimed ? ($timed->status_id === $s('new') ? 'verify' : 'call') : (collect(self::TABS)->first(fn ($t) => ($t === 'again' ? $counts['again_due'] : $counts[$t]) > 0) ?? 'call')));
         $counts['found'] = array_sum(array_intersect_key($counts, $where));
 
         $this->desk->bookDue(); // a booking whose own request died, or a retry that is due, is sent after this page
@@ -180,9 +199,10 @@ class DeskController extends Controller
             ->when($biggest, fn ($q) => $q->orderByDesc('orders.grand_total')->orderByDesc('orders.id'),
                 fn ($q) => $q->when($found || in_array($tab, $ended, true), fn ($q) => $q->orderByDesc('orders.updated_at')->orderByDesc('orders.id'),
                     fn ($q) => $q->orderByRaw('action_due_at IS NULL')->orderBy('action_due_at')
-                        // Call (owner 2026-12-09): every order not called yet on top, an advance order too, then No response.
-                        ->when($tab === 'call', fn ($q) => $q->orderByRaw("CASE WHEN orders.status_id = ? OR (orders.status_id = ? AND NOT EXISTS (SELECT 1 FROM order_notes cn WHERE cn.order_id = orders.id AND cn.note_type = 'call')) THEN 0 ELSE 1 END", [$s('record_verified'), $s('hold')]),
-                            fn ($q) => $q->orderByRaw('CASE orders.status_id WHEN ? THEN 0 WHEN ? THEN 1 ELSE 2 END', [$s('record_verified'), $s('no_answer')]))
+                        // Call again: the ones due now first, each by its time; then the ones still waiting for theirs.
+                        ->when($tab === 'again', fn ($q) => $q->orderByRaw('CASE WHEN '.self::DUE.' THEN 0 ELSE 1 END', [$now])->orderByRaw('next_call_at IS NULL')->orderBy('next_call_at'))
+                        // Call: all not called yet, the one given first on top. Elsewhere a checked order before a No response one.
+                        ->when(! in_array($tab, ['again', 'call'], true), fn ($q) => $q->orderByRaw('CASE orders.status_id WHEN ? THEN 0 WHEN ? THEN 1 ELSE 2 END', [$s('record_verified'), $s('no_answer')]))
                         ->orderBy('assigned_at')->orderBy('orders.id')))
             ->forPage($page, self::PER_PAGE)
             ->get(['orders.id', 'order_no', 'external_ref', 'ship_name', 'ship_thana', 'ship_district', 'grand_total', 'channel', 'status_id', 'orders.created_at', 'assigned_at',
@@ -327,7 +347,7 @@ class DeskController extends Controller
             'mine' => $active->map(fn ($o) => ['id' => $o->id, 'no' => $o->order_no, 'tab' => $o->status_id === $s('new') ? 'verify' : 'call'])
                 ->concat($advance->map(fn ($o) => ['id' => $o->id, 'no' => $o->order_no, 'tab' => 'call']))->values(),
             'returned' => $rows->where('status_id', $s('no_answer'))->filter(fn ($o) => $o->next_call_at && $o->next_call_at <= now()->toDateTimeString())
-                ->map(fn ($o) => ['id' => $o->id, 'no' => $o->order_no, 'tab' => 'call'])->values(),
+                ->map(fn ($o) => ['id' => $o->id, 'no' => $o->order_no, 'tab' => 'again'])->values(),
             'timed' => $timed ? ['id' => $timed->id, 'no' => $timed->order_no, 'due' => $timed->action_due_at,
                 'left' => (int) max(0, now()->diffInSeconds(Carbon::parse($timed->action_due_at), false))] : null,
             'waiting' => (int) $this->desk->waitingQuery()->count() + ($advanceWaiting = (int) $this->desk->waitingAdvanceQuery()->count()),
@@ -346,11 +366,7 @@ class DeskController extends Controller
     public function fromNotice(Order $order, Request $request): RedirectResponse
     {
         $user = $request->user();
-        $tabFor = fn (Order $o) => match (OrderStatus::map()[$o->status_id]['key']) {
-            'new' => 'verify', 'record_verified', 'no_answer', 'hold' => 'call',
-            'confirmed' => in_array($o->booking_state, ['none', 'failed'], true) ? 'send' : 'packaging',
-            default => 'packaging',
-        };
+        $tabFor = fn (Order $o) => $this->tabOf($o);
         if ($order->moderator_id === $user->id) {
             return redirect()->route('desk.index', ['tab' => $tabFor($order), 'order' => $order->id]);
         }
@@ -481,7 +497,7 @@ class DeskController extends Controller
             case 'no_response':
                 $message = $this->desk->noResponse($order, $user, $note, true) === 'cancelled'
                     ? __(':no cancelled: customer could not be reached.', ['no' => $order->order_no])
-                    : __('No response saved. It will come back to your Call tab.');
+                    : (($back = $order->fresh()->next_call_at) ? __('No response saved. It is in Call again for :t.', ['t' => $back->isToday() ? $back->format('g:i A') : $back->format('d M, g:i A')]) : __('No response saved. It is in Call again.'));
                 break;
             case 'hold':
                 $this->desk->checkHold($user, $order, $data['hold_expected_date'] ?? null, isset($data['reason_id']) ? (int) $data['reason_id'] : null);
@@ -512,7 +528,32 @@ class DeskController extends Controller
                 $message = __(':no sent to packaging. Booking the courier…', ['no' => $order->order_no]);
         }
 
+        // New orders first (owner 2026-12-12): done with a Call again order while a new one waits in Call, Call opens next.
+        if (! $embedded && ($next['tab'] ?? null) === 'again' && empty($next['order']) && $this->hasCallWork($user->id)) {
+            $next = ['tab' => 'call'];
+        }
+
         return redirect()->route('desk.index', $embedded ?? array_filter($next))->with('success', $message);
+    }
+
+    /** This person has an order in Call (nobody has called the customer yet). */
+    private function hasCallWork(int $userId): bool
+    {
+        return DB::table('orders')->where('moderator_id', $userId)->whereRaw(self::CALL_TAB,
+            [OrderStatus::idFor('record_verified'), OrderStatus::idFor('hold'), (int) $this->desk->advanceReasonId(), today()->addDay()->toDateString()])->exists();
+    }
+
+    /** The desk tab an order of this person is in. */
+    private function tabOf(Order $o): string
+    {
+        return match (OrderStatus::map()[$o->status_id]['key']) {
+            'new' => 'verify',
+            'record_verified' => 'call',
+            'no_answer' => 'again',
+            'hold' => DB::table('order_notes')->where('order_id', $o->id)->where('note_type', 'call')->exists() ? 'again' : 'call',
+            'confirmed' => in_array($o->booking_state, ['none', 'failed'], true) ? 'send' : 'packaging',
+            default => 'packaging',
+        };
     }
 
     /** "+5 min" on the running timer. */

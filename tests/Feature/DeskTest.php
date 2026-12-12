@@ -421,11 +421,12 @@ class DeskTest extends TestCase
         $this->assertSame(1, $a->fresh()->no_response_count);
         $this->assertSame('no_answer', $this->key($a));
 
-        // 30 minutes later it is back in the Call tab; opening it starts the timer.
+        // 30 minutes later it is due in Call again (never back in Call: owner 2026-12-12); opening it starts the timer.
         $this->travel(31)->minutes();
         Artisan::call('desk:tick');
         $this->assertNull($a->fresh()->action_due_at);
-        $this->get('/desk?tab=call')->assertSee($a->order_no);
+        $this->assertNotContains($a->id, $this->get('/desk?tab=call')->viewData('list')->pluck('id')->all());
+        $this->get('/desk?tab=again')->assertSee($a->order_no)->assertSee('Call now');
         $this->assertNotNull($a->fresh()->action_due_at);
 
         $this->act($a, 'no_response');
@@ -1671,6 +1672,15 @@ class DeskTest extends TestCase
         $this->desk()->assign($old->id, $this->mahim->id, 'claimed');
         DB::table('orders')->where('id', $old->id)->update(['assigned_at' => now()->subHours(3), 'next_call_at' => now()->subMinute()]);
         app(OrderStateMachine::class)->transition($new->fresh(), 'record_verified', $this->mahim);
-        $this->actingAs($this->mahim)->get('/desk?tab=call')->assertOk()->assertSeeInOrder([$new->order_no, $old->order_no]);
+        // Call holds only the order not called yet; the No response call that is due waits in Call again (owner 2026-12-12).
+        $this->assertSame([$new->id], $this->actingAs($this->mahim)->get('/desk?tab=call')->viewData('list')->pluck('id')->all());
+        $this->assertSame([$old->id], $this->get('/desk?tab=again')->viewData('list')->pluck('id')->all());
+
+        // Done with a Call again order while a new one waits: Call opens next, not the next call again.
+        $this->act($old, 'no_response', ['tab' => 'again'])->assertSessionHasNoErrors()->assertRedirect(route('desk.index', ['tab' => 'call']));
+        // Nothing new waiting: it stays in Call again.
+        DB::table('orders')->where('id', $new->id)->update(['status_id' => OrderStatus::idFor('cancelled')]);
+        $this->travelTo($old->fresh()->next_call_at->copy()->addMinute());
+        $this->act($old, 'no_response', ['tab' => 'again'])->assertSessionHasNoErrors()->assertRedirect(route('desk.index', ['tab' => 'again']));
     }
 }

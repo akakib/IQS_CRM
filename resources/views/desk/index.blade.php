@@ -226,7 +226,7 @@
                     @if ($waiting) {{ __('Oldest: :t ago', ['t' => $age($oldestWaiting)]) }} · @endif
                     @if ($waiting && $advanceWaiting) {{ __(':n waiting for advance', ['n' => $advanceWaiting]) }} · @endif
                     {{ $limit === 1 ? ($inHand ? __('One order at a time: finish yours to take the next') : __('One order at a time')) : __('You hold :a of :l', ['a' => $inHand, 'l' => $limit]) }}
-                    @if ($counts['again']) · {{ __(':n waiting on No response', ['n' => $counts['again']]) }} @endif
+                    @if ($counts['again']) · {{ __('Call again: :d due now, :n in all', ['d' => $counts['again_due'], 'n' => $counts['again']]) }} @endif
                 </p>
             </div>
         </div>
@@ -252,7 +252,7 @@
     @endif
 
     <div @class(['hidden lg:block' => $showDetailOnPhone])>
-        <x-tabs id="desk-tabs" :tabs="collect($tabLabels)->reject(fn ($label, $t) => $t === 'send' && ! $counts['send'] && $tab !== 'send')->map(fn ($label, $t) => [$label, $url(['tab' => $t]), $counts[$t]])->all()" :active="$tab" />
+        <x-tabs id="desk-tabs" :tabs="collect($tabLabels)->reject(fn ($label, $t) => $t === 'send' && ! $counts['send'] && $tab !== 'send')->map(fn ($label, $t) => [$label, $url(['tab' => $t]), $t === 'again' ? $counts['again_due'] : $counts[$t]])->all()" :active="$tab" />
     </div>
     @endunless
 
@@ -340,14 +340,24 @@
             <div id="desk-list" class="overflow-hidden rounded-xl border border-gray-200 bg-white">
                 @php $biggest = ($keep['sort'] ?? null) === 'biggest'; @endphp
                 <div class="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-2.5">
-                    <p class="min-w-0 truncate text-[11px] font-semibold uppercase tracking-wide text-gray-500">{{ $found ? trans_choice('{1} 1 order found|[2,*] :n orders found', max(1, $list->total()), ['n' => $list->total()]) : $tabLabels[$tab] }} · {{ $biggest ? __('biggest first') : ($found || in_array($tab, ['delivered', 'returned', 'cancelled'], true) ? __('newest first') : __('oldest first')) }}@if ($everyone) · {{ __('everyone') }}@endif</p>
+                    <p class="min-w-0 truncate text-[11px] font-semibold uppercase tracking-wide text-gray-500">{{ $found ? trans_choice('{1} 1 order found|[2,*] :n orders found', max(1, $list->total()), ['n' => $list->total()]) : $tabLabels[$tab] }} · {{ $biggest ? __('biggest first') : ($found || in_array($tab, ['delivered', 'returned', 'cancelled'], true) ? __('newest first') : ($tab === 'again' ? __('due first') : __('oldest first'))) }}@if ($everyone) · {{ __('everyone') }}@endif</p>
                     {{-- Owner and managers: the biggest orders first (by total), and back. --}}
                     @if ($wide)
                         <a href="{{ $url(['tab' => $found ? null : $tab, 'sort' => $biggest ? null : 'biggest', 'page' => null, 'order' => null]) }}" class="shrink-0 text-xs font-medium text-primary hover:underline">{{ $biggest ? __('Usual order') : __('Biggest first') }}</a>
                     @endif
                 </div>
+                @php $againPart = null; @endphp
                 @forelse ($list as $row)
-                    @php $current = $order && $order->id === $row->id; @endphp
+                    @php
+                        $current = $order && $order->id === $row->id;
+                        $rowDue = ! $row->next_call_at || Carbon::parse($row->next_call_at)->lte(now());
+                    @endphp
+                    {{-- Call again in two parts: the calls due now, then the ones still waiting for their time. --}}
+                    @if ($tab === 'again' && ! $found && ! $biggest && $againPart !== ($rowDue ? 'now' : 'later'))
+                        @php $againPart = $rowDue ? 'now' : 'later'; @endphp
+                        <p @class(['border-b border-gray-100 px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wide', 'bg-amber-50 text-amber-800' => $rowDue, 'bg-gray-50 text-gray-500' => ! $rowDue])>
+                            {{ $rowDue ? __('Call now') . ' · ' . $counts['again_due'] : __('Later') . ' · ' . ($counts['again'] - $counts['again_due']) }}</p>
+                    @endif
                     @if (isset($locked) && $locked->has($row->id))
                         {{-- One at a time: waits until the order before it is done, then opens by itself. --}}
                         <div class="flex items-center justify-between gap-2 border-b border-l-4 border-b-gray-100 border-l-transparent px-4 py-3 opacity-60 last:border-b-0">
@@ -373,6 +383,8 @@
                                 <x-badge :color="$statuses[$row->status_id]['color']">{{ __($statuses[$row->status_id]['name']) }}</x-badge>
                             @elseif ($row->action_due_at)
                                 <x-countdown :seconds="$secondsLeft($row->action_due_at)" />
+                            @elseif ($tab === 'again' && $rowDue)
+                                <span class="text-xs font-medium text-red-700">{{ $row->next_call_at ? __('Due :t', ['t' => Carbon::parse($row->next_call_at)->isToday() ? Carbon::parse($row->next_call_at)->format('g:i A') : Carbon::parse($row->next_call_at)->format('d M, g A')]) : __('Due now') }}</span>
                             @elseif ($tab === 'again')
                                 <span class="text-xs text-amber-700">{{ Carbon::parse($row->next_call_at)->isToday() ? Carbon::parse($row->next_call_at)->format('g:i A') : Carbon::parse($row->next_call_at)->format('d M, g A') }}</span>
                             @elseif ($tab === 'hold' && $row->advance_waiver_requested_at)

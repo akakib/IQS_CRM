@@ -164,7 +164,9 @@ class AdvanceHoldTest extends TestCase
         $this->assertContains($held->id, $rows('hold'));
         $this->travel(1)->days();
         $this->actingAs($this->mod->fresh());
-        $this->assertContains($held->id, $rows('call'));
+        // Called before: on the day it is a call again (owner 2026-12-12: Call is only for orders nobody called yet).
+        $this->assertContains($held->id, $rows('again'));
+        $this->assertNotContains($held->id, $rows('call'));
         $this->assertNotContains($held->id, $rows('hold'));
     }
 
@@ -402,9 +404,10 @@ class AdvanceHoldTest extends TestCase
         $this->proofCall($held->id, $this->mod->id);
         $this->post("/desk/{$held->id}/act", ['action' => 'no_response', 'lock_version' => $held->lock_version])->assertSessionHasErrors('order');
 
-        // At the return time: back in Call, the button again.
+        // At the return time: due in Call again (never back in Call: owner 2026-12-12), the button again.
         $this->travelTo($held->next_call_at->copy()->addMinute());
-        $this->get('/desk?tab=call')->assertSee($held->order_no);
+        $this->assertContains($held->id, $this->get('/desk?tab=again')->viewData('list')->pluck('id')->all());
+        $this->assertNotContains($held->id, $this->get('/desk?tab=call')->viewData('list')->pluck('id')->all());
         $this->proofCall($held->id, $this->mod->id);
         $this->post("/desk/{$held->id}/act", ['action' => 'no_response', 'lock_version' => $held->fresh()->lock_version])->assertSessionHasNoErrors();
         $this->assertSame(2, (int) $held->fresh()->no_response_count);
@@ -529,9 +532,12 @@ class AdvanceHoldTest extends TestCase
         DB::table('orders')->where('id', $held->id)->update(['assigned_at' => now()->subHour()]);
         DB::table('orders')->where('id', $rv->id)->update(['assigned_at' => now()]);
 
-        $ids = $this->actingAs($this->mod)->get('/desk?tab=call')->viewData('list')->pluck('id')->all();
-        $this->assertSame([$held->id, $rv->id], array_slice($ids, 0, 2)); // not called yet, the one given first on top
-        $this->assertEqualsCanonicalizing([$nr->id, $called->id], array_slice($ids, 2));
+        // Call: only the ones not called yet (owner 2026-12-12), the one given first on top.
+        $this->assertSame([$held->id, $rv->id], $this->actingAs($this->mod)->get('/desk?tab=call')->viewData('list')->pluck('id')->all());
+        // Call again: every one called before (No response come back, an advance hold called once), all due now.
+        $again = $this->get('/desk?tab=again');
+        $this->assertEqualsCanonicalizing([$nr->id, $called->id], $again->viewData('list')->pluck('id')->all());
+        $this->assertSame(2, $again->viewData('counts')['again_due']);
     }
 
     public function test_chat_orders_on_advance_hold_go_on_to_booking_once_the_advance_is_in(): void

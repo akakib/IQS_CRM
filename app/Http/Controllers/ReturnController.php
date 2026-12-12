@@ -4,12 +4,15 @@ namespace App\Http\Controllers;
 
 use App\Models\Order;
 use App\Models\OrderStatus;
+use App\Models\StatusReason;
 use App\Services\Packaging\ReturnService;
 use App\Support\Lists\ListState;
+use App\Support\Phone;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
 /**
@@ -24,22 +27,33 @@ class ReturnController extends Controller
 
     public function index(Request $request): View
     {
-        $list = ListState::from($request, ['id'], ['tab' => ['waiting', 'received']], 'desc');
+        $list = ListState::from($request, ['id'], ['tab' => ['waiting', 'received'], 'from' => 'date', 'to' => 'date'], 'desc');
         $tab = $list->filter('tab') ?? 'waiting';
         $q = trim($list->search);
-        $digits = \App\Support\Phone::searchPrefix($q);
+        $digits = Phone::searchPrefix($q);
         $states = OrderStatus::idsFor(ReturnService::STATES);
 
         $base = DB::table('orders as o')->whereIn('o.status_id', $states)
             // Order no, phone, or the courier's CN (the list finds a parcel whose own label is gone).
-            ->when($q !== '', fn ($w) => $w->where(fn ($s) => \App\Support\Phone::orWhereOrder($s->where('o.order_no', strtoupper($q)), $digits)
+            ->when($q !== '', fn ($w) => $w->where(fn ($s) => Phone::orWhereOrder($s->where('o.order_no', strtoupper($q)), $digits)
                 ->orWhereExists(fn ($e) => $e->selectRaw('1')->from('shipments as sc')->whereColumn('sc.order_id', 'o.id')->where('sc.consignment_id', preg_replace('/\D+/', '', $q) ?: '-'))));
-        $rows = (clone $base)->when($tab === 'waiting', fn ($w) => $w->whereNull('o.return_received_at'), fn ($w) => $w->whereNotNull('o.return_received_at'))
+        // When it came back: the courier's last move to Returned or Partial delivered (owner 2026-12-12: "how many came back today").
+        $returnedSql = '(SELECT MAX(e.created_at) FROM order_events e WHERE e.order_id = o.id AND e.to_status_id IN ('.implode(',', array_fill(0, count($states), '?')).'))';
+        $from = $list->filter('from');
+        $to = $list->filter('to');
+        $dated = fn ($w) => $w->when($from, fn ($x) => $x->whereRaw($returnedSql.' >= ?', [...$states, $from.' 00:00:00']))
+            ->when($to, fn ($x) => $x->whereRaw($returnedSql.' <= ?', [...$states, $to.' 23:59:59']));
+        $rows = (clone $base)->when($tab === 'waiting', fn ($w) => $w->whereNull('o.return_received_at'), fn ($w) => $w->whereNotNull('o.return_received_at'))->tap($dated)
             ->leftJoin('users as u', 'u.id', '=', 'o.return_received_by')->leftJoin('shipments as s', 's.id', '=', 'o.active_shipment_id')
-            ->orderByDesc($tab === 'waiting' ? 'o.id' : 'o.return_received_at')
             ->select(['o.id', 'o.order_no', 'o.ship_name', 'o.ship_phone', 'o.status_id', 'o.grand_total', 'o.return_received_at', 'u.name as receiver', 's.consignment_id'])
+            ->selectRaw($returnedSql.' as returned_at', $states)
+            // To receive: the newest return first, under a heading per day; Received: the last one taken in first.
+            ->when($tab === 'waiting', fn ($w) => $w->orderByRaw('returned_at IS NULL')->orderByDesc('returned_at'), fn ($w) => $w->orderByDesc('o.return_received_at'))
+            ->orderByDesc('o.id')
             ->paginate($list->perPage)->withQueryString();
-        $returnedAt = $this->returns->returnedAt($rows->pluck('id')->all());
+        // How many came back each day (the whole list, not just this page), for the day headings.
+        $perDay = $tab === 'waiting' ? DB::query()->fromSub((clone $base)->whereNull('o.return_received_at')->tap($dated)->selectRaw($returnedSql.' as at', $states), 't')
+            ->selectRaw('DATE(at) as d, COUNT(*) as n')->groupBy('d')->pluck('n', 'd') : collect();
         $received = $tab === 'received' ? DB::table('return_items')->whereIn('order_id', $rows->pluck('id'))->groupBy('order_id', 'condition')
             ->selectRaw('order_id, `condition` as c, SUM(qty) as n')->get()->groupBy('order_id') : collect();
 
@@ -48,8 +62,8 @@ class ReturnController extends Controller
             ->orderBy('id')->pluck('reason_id', 'order_id');
 
         return view('returns.index', [
-            'list' => $list, 'tab' => $tab, 'rows' => $rows, 'returnedAt' => $returnedAt, 'received' => $received, 'reasonOf' => $reasonOf,
-            'reasons' => \App\Models\StatusReason::where('reason_type', 'return')->where('is_active', true)->where('system_key', '!=', 'unclassified')
+            'list' => $list, 'tab' => $tab, 'rows' => $rows, 'perDay' => $perDay, 'received' => $received, 'reasonOf' => $reasonOf,
+            'reasons' => StatusReason::where('reason_type', 'return')->where('is_active', true)->where('system_key', '!=', 'unclassified')
                 ->orderBy('sort_order')->pluck('label_en', 'id')->map(fn ($l) => __($l))->all(),
             'unclassified' => (int) DB::table('status_reasons')->where('reason_type', 'return')->where('system_key', 'unclassified')->value('id'),
             'waitingCount' => (clone $base)->whereNull('o.return_received_at')->count(),
@@ -88,7 +102,7 @@ class ReturnController extends Controller
      * delivered parcel needs each item marked (what the customer kept), so it stays one by one. One that has
      * something damaged or missing is scanned by itself too.
      */
-    public function receiveMany(Request $request): \Illuminate\Http\RedirectResponse
+    public function receiveMany(Request $request): RedirectResponse
     {
         $data = $request->validate(['ids' => ['required', 'array', 'min:1', 'max:100'], 'ids.*' => ['integer']]);
         $returned = OrderStatus::idsFor(['returned']);
@@ -98,7 +112,7 @@ class ReturnController extends Controller
             try {
                 $this->returns->receive($order, $lines, $request->user());
                 $done++;
-            } catch (\Illuminate\Validation\ValidationException) {
+            } catch (ValidationException) {
                 // Received by someone else in the meantime: skipped, the count says so.
             }
         }

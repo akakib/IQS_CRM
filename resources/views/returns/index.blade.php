@@ -39,7 +39,7 @@
                         setTimeout(() => location.reload(), 900);
                     } finally { this.saving = false }
                 },
-            }" @scan="find($event.detail)">
+            }" @scan="find($event.detail)" @return-open.window="find($event.detail); $el.scrollIntoView({ block: 'start', behavior: 'smooth' })">
             <x-scan-input qr :placeholder="__('Scan the returned parcel: our label or the courier sticker')" />
             {{-- Our label torn off or unreadable: the courier's CN, typed by hand. Always here, no scan needed. --}}
             <form class="mt-3 flex items-center gap-2" x-data="{ cn: '' }" @submit.prevent="if (cn.trim()) { find(cn.trim()); cn = '' }">
@@ -63,10 +63,10 @@
                             </div>
                             <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
                                 @foreach ($states as $key => $label)
-                                    <div @if ($key === 'kept') x-show="order.partial" @endif class="flex items-center justify-between gap-1 rounded-lg border px-2 py-1.5"
+                                    <div @if ($key === 'kept') x-show="order.partial" @endif class="flex flex-col gap-1 rounded-lg border px-2 py-1.5"
                                         :class="marks[i.id]?.{{ $key }} > 0 ? @js($key === 'good' ? 'border-green-500 bg-green-50' : ($key === 'kept' ? 'border-blue-400 bg-blue-50' : 'border-red-400 bg-red-50')) : 'border-gray-200'">
-                                        <button type="button" @click="all(i, @js($key))" class="min-w-0 truncate text-left text-xs font-medium text-gray-700">{{ __($label) }}</button>
-                                        <span class="flex shrink-0 items-center gap-1">
+                                        <button type="button" @click="all(i, @js($key))" class="text-left text-xs font-medium text-gray-700">{{ __($label) }}</button>
+                                        <span class="flex items-center gap-1">
                                             <button type="button" @click="step(i, @js($key), -1)" class="h-7 w-7 rounded-md border border-gray-300 text-sm leading-none text-gray-600" aria-label="{{ __('Less') }}">&minus;</button>
                                             <input type="number" min="0" step="any" inputmode="decimal" x-model.number="marks[i.id].{{ $key }}" @focus="$el.select()"
                                                 class="w-14 rounded-md border border-gray-300 px-1 py-1 text-center text-sm font-semibold tabular-nums focus:border-primary focus:outline-none" aria-label="{{ __($label) }}">
@@ -89,6 +89,8 @@
     <x-tabs :tabs="$tabs" :active="$tab" />
     <x-list.filter-bar :list="$list" :action="route('returns.index')" :placeholder="__('Order no, phone or CN')" :results="$rows" :noun="[__('return'), __('returns')]">
         <input type="hidden" name="tab" value="{{ $tab }}">
+        <span class="text-sm text-gray-500">{{ __('Returned on') }}</span>
+        <x-date-range :from="$list->filter('from')" :to="$list->filter('to')" />
     </x-list.filter-bar>
 
     @if ($rows->isEmpty())
@@ -116,10 +118,18 @@
         <div class="space-y-2">
             @foreach ($rows as $o)
                 @php
-                    $at = isset($returnedAt[$o->id]) ? \Illuminate\Support\Carbon::parse($returnedAt[$o->id]) : null;
+                    $at = $o->returned_at ? \Illuminate\Support\Carbon::parse($o->returned_at) : null;
+                    $day = $at ? $at->toDateString() : '';
                     $late = $tab === 'waiting' && $at && $at->diffInDays(now()) >= $alertDays;
                     $c = ($received[$o->id] ?? collect())->pluck('n', 'c');
                 @endphp
+                @if ($tab === 'waiting' && $day !== ($shownDay ?? null))
+                    @php $shownDay = $day; @endphp
+                    <h3 class="px-1 pt-3 text-sm font-semibold text-gray-700 first:pt-0">
+                        {{ ! $at ? __('Return date not known') : ($at->isToday() ? __('Today') : ($at->isYesterday() ? __('Yesterday') : $at->format($at->year === now()->year ? 'd M' : 'd M Y'))) }}
+                        <span class="font-normal text-gray-500">· {{ $perDay[$day] ?? 0 }}</span>
+                    </h3>
+                @endif
                 <div @class(['flex flex-col gap-1 rounded-xl border bg-white p-4 sm:flex-row sm:items-center sm:gap-3', 'border-red-300 bg-red-50' => $late, 'border-gray-200' => ! $late])>
                     @if ($bulk && in_array($o->id, $pickable, true))
                         <input type="checkbox" class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary" value="{{ $o->id }}" x-model.number="picked" aria-label="{{ __('Pick :no', ['no' => $o->order_no]) }}">
@@ -139,6 +149,9 @@
                                 @select-change="$nextTick(() => $el.closest('form').requestSubmit())" />
                         </form>
                     @endcan
+                    @if ($canReceive && $tab === 'waiting')
+                        <x-button type="button" size="sm" class="shrink-0 self-start sm:self-auto" @click="$dispatch('return-open', '{{ $o->order_no }}')">{{ __('Receive') }}</x-button>
+                    @endif
                     @if ($late)
                         <span class="text-sm font-semibold text-red-700">{{ __('Not back after :n days: ask the courier', ['n' => (int) $at->diffInDays(now())]) }}</span>
                     @elseif ($tab === 'received')

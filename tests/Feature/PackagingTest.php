@@ -1571,6 +1571,43 @@ class PackagingTest extends TestCase
         $this->assertSame($before + 3, $this->dates->fresh()->stock_qty);
     }
 
+    /** Owner 2026-12-12: the list goes by the day each one came back, with a count per day, a Receive button per row and a Returned on filter. */
+    public function test_returns_wait_under_the_day_they_came_back_with_a_receive_button_and_a_date_filter(): void
+    {
+        $this->actingAs($this->desk)->postJson('/products/stock/'.$this->dates->id, ['qty' => 10]);
+        [$old, $today, $yday, $yday2, $nodate] = collect(['01811111111', '01822222222', '01833333333', '01844444444', '01855555555'])
+            ->map(fn ($p) => $this->booked($p, [['variant_id' => $this->dates->id, 'qty' => 1]]))->all();
+        $this->actingAs($this->packer);
+        foreach ([$old, $today, $yday, $yday2, $nodate] as $o) {
+            $this->packIt($o);
+        }
+        // The highest order number came back first: the list must still put today's on top.
+        $this->returned($old, 'today 09:00');
+        $this->returned($yday, 'yesterday 18:00');
+        $this->returned($yday2, 'yesterday 08:00');
+        $this->returned($today, '-3 days');
+        DB::table('order_events')->where('order_id', $today->id)->update(['created_at' => today()->setTime(11, 0)]);
+        DB::table('orders')->where('id', $nodate->id)->update(['status_id' => OrderStatus::idFor('partial_delivered')]); // no event: date not known
+
+        $this->get('/returns')->assertOk()
+            ->assertSeeInOrder(['Today', '· 2', $today->order_no, $old->order_no, 'Yesterday', '· 2', $yday->order_no, $yday2->order_no, 'Return date not known', '· 1', $nodate->order_no])
+            ->assertSee("\$dispatch('return-open', '".$yday->order_no."')", false)
+            ->assertSee('Returned on');
+        // One day picked: only that day, its heading counts only it; the tab badge still counts every one waiting.
+        $d = today()->subDay()->toDateString();
+        $this->get("/returns?from={$d}&to={$d}")->assertOk()->assertSee($yday->order_no)->assertSee($yday2->order_no)
+            ->assertDontSee($today->order_no)->assertDontSee($old->order_no)->assertDontSee($nodate->order_no)->assertSeeInOrder(['Yesterday', '· 2']);
+        $this->get('/returns?from='.today()->addDay()->toDateString())->assertOk()->assertSee('No returned parcel is on its way back.');
+        // A wrong date is ignored, not an error.
+        $this->get('/returns?from=12-12-2026')->assertOk()->assertSee($nodate->order_no);
+
+        // Received: no day headings, newest taken in first, the filter still works there.
+        $this->post('/returns/receive-many', ['ids' => [$yday->id]]);
+        $this->get('/returns?tab=received')->assertOk()->assertSee($yday->order_no)->assertDontSee('Return date not known')->assertDontSee("return-open'", false);
+        $this->get('/returns?tab=received&from='.today()->toDateString())->assertOk()->assertDontSee($yday->order_no);
+        $this->get('/returns')->assertSeeInOrder(['Yesterday', '· 1', $yday2->order_no]);
+    }
+
     /** Corner cases (owner 2026-12-01): every way a returned parcel may be asked for, and what must be refused. */
     public function test_corner_cases_of_finding_a_returned_parcel(): void
     {

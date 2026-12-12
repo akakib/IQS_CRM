@@ -125,7 +125,18 @@
             @if ($sm['vendors']->isEmpty())
                 <div class="rounded-xl border border-dashed border-gray-300 bg-white p-8 text-center text-sm text-gray-500">{{ __('No dollars bought in these dates.') }}</div>
             @else
-                <div class="overflow-hidden rounded-xl border border-gray-200 bg-white">
+                {{-- Phone: a card per vendor. --}}
+                <div class="space-y-2 md:hidden">
+                    @foreach ($sm['vendors'] as $v)
+                        <div class="rounded-xl border border-gray-200 bg-white p-3">
+                            <div class="flex items-baseline justify-between gap-2"><a href="{{ route('usd-lots.vendor', $v->id) }}" class="font-medium text-gray-900 hover:underline">{{ $v->name }}</a><span class="text-xs text-gray-400">{{ trans_choice(':n purchase|:n purchases', (int) $v->n, ['n' => (int) $v->n]) }}</span></div>
+                            <p class="mt-1 text-sm tabular-nums text-gray-700">{{ $usd($v->usd) }} × {{ $rateText($v->rate) }} = <span class="font-semibold text-gray-900">{{ $tk($v->bdt) }}</span></p>
+                            @if ((float) $v->low !== (float) $v->high)<p class="text-xs text-gray-400">{{ __('average of :a to :b', ['a' => number_format((float) $v->low, 2), 'b' => number_format((float) $v->high, 2)]) }}</p>@endif
+                        </div>
+                    @endforeach
+                    <div class="rounded-xl border border-gray-200 bg-gray-50 p-3 text-sm font-semibold tabular-nums">{{ __('Total') }}: {{ $usd($sm['usd']) }} × {{ $rateText($sm['rate']) }} = {{ $tk($sm['bdt']) }}</div>
+                </div>
+                <div class="hidden overflow-hidden rounded-xl border border-gray-200 bg-white md:block">
                     <table class="w-full text-sm">
                         <thead class="bg-gray-50 text-left text-xs text-gray-500"><tr>
                             <th class="px-3 py-2 font-medium">{{ __('Vendor') }}</th><th class="px-3 py-2 text-right font-medium">{{ __('Dollars') }}</th>

@@ -24,6 +24,7 @@ return [
         'sync_failed' => ['Website sync failed', 'normal'],
         'vendor_payment_due' => ['Dollar vendor payment due', 'normal'],
         'order_assigned' => ['An order was given to you', 'normal'],
+        'order_moved_away' => ['Your order went to someone else, or was taken back', 'normal'],
         'orders_unassigned' => ['Orders waiting and nobody is active', 'urgent'],
         'booking_failed' => ['Courier booking failed', 'urgent'],
         'hold_limit_request' => ['More holds asked for, or the answer', 'normal'],

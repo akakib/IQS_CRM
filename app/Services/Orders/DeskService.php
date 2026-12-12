@@ -388,6 +388,10 @@ class DeskService
             // Accountability: the managers see who left which order untouched (also counted as Given back on KPI).
             $this->notifications->send('order_left_idle', __(':n left :no untouched for :m minutes', ['n' => $name, 'no' => $order->order_no, 'm' => settings('desk.idle_return_minutes')]),
                 __('Taken back and waiting in New again.'), ['link' => route('orders.show', $orderId), 'subject' => ['order', $orderId], 'user_ids' => $this->managerIds()]);
+            // And the person it was taken from (owner 2026-12-12).
+            $this->notifications->send('order_moved_away', __(':no was taken back from you', ['no' => $order->order_no]),
+                __('Nothing done for :m minutes: it waits in New for whoever is free.', ['m' => settings('desk.idle_return_minutes')]),
+                ['subject' => ['order', $orderId], 'user_ids' => [$userId], 'only' => true]);
         }
     }
 
@@ -1197,6 +1201,11 @@ class DeskService
                 $home ? null : __('It stays :n\'s order. Confirm it to earn the help points.', ['n' => $names[$owner] ?? '-']), [
                     'link' => route('desk.index', ['order' => $o->id]), 'subject' => ['order', $o->id], 'user_ids' => [$helper], 'only' => true,
                 ]);
+            // The person it left is told too (owner 2026-12-12), to see it when they are back.
+            $this->notifications->send('order_moved_away', $home ? __(':no went back to :n', ['no' => $o->order_no, 'n' => $names[$owner] ?? '-'])
+                : __(':no went to :b to call while you are away', ['no' => $o->order_no, 'b' => $names[$helper] ?? '-']),
+                $home ? __(':n is at work again and it is their order.', ['n' => $names[$owner] ?? '-']) : ((int) $o->moderator_id === $owner ? __('It is still your order.') : null),
+                ['subject' => ['order', $o->id], 'user_ids' => [(int) $o->moderator_id], 'only' => true]);
             $moved++;
         }
 

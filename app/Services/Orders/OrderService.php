@@ -179,6 +179,17 @@ class OrderService
             $order->refresh();
             app(PointHooks::class)->reassigned($order, $previous, $reasonId);
 
+            // Both people are told (owner 2026-12-12): the one it left, and the one it came to.
+            if ($previous && (int) $previous !== $to->id) {
+                $this->notifications->send('order_moved_away', __(':no went to :b', ['no' => $order->order_no, 'b' => $to->name]),
+                    __('Moved by :by · :r', ['by' => $by->name, 'r' => $reason]), ['subject' => ['order', $order->id], 'user_ids' => [(int) $previous], 'only' => true]);
+            }
+            if ($to->id !== $by->id) {
+                $this->notifications->send('order_assigned', __(':no was given to you by :by', ['no' => $order->order_no, 'by' => $by->name]), $reason, [
+                    'link' => route('desk.index', ['order' => $order->id]), 'subject' => ['order', $order->id], 'user_ids' => [$to->id], 'only' => true,
+                ]);
+            }
+
             // No timer starts here: it starts when the new moderator opens the order.
 
             return $order;

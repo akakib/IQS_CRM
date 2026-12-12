@@ -372,6 +372,8 @@ class DeskTest extends TestCase
         $o->refresh();
         $this->assertSame([$this->rima->id, $this->mahim->id], [$o->moderator_id, $o->covered_for_id]);
         $this->actingAs($this->rima)->get(route('desk.index', ['order' => $o->id]))->assertSee("Mahim's order");
+        // Mahim is told where it went, to see when back (owner 2026-12-12).
+        $this->assertDatabaseHas('app_notifications', ['user_id' => $this->mahim->id, 'title' => "{$o->order_no} went to Rima to call while you are away", 'body' => 'It is still your order.']);
 
         // Rima confirms: +3 for helping; the delivery points stay Mahim's.
         app(OrderStateMachine::class)->transition($o->fresh(), 'confirmed', $this->rima);
@@ -1492,6 +1494,7 @@ class DeskTest extends TestCase
         $this->assertSame(1, $this->desk()->coverAway());
         $this->assertSame([$this->mahim->id, null], $holder());
         $this->assertDatabaseHas('order_notes', ['order_id' => $o->id, 'body' => 'Rima is away: back with Mahim, whose order it is.']);
+        $this->assertDatabaseHas('app_notifications', ['user_id' => $this->rima->id, 'title' => "{$o->order_no} went back to Mahim"]);
         // Both at work: nothing moves, however often the minute job runs.
         $seen($this->rima, 0);
         $this->assertSame(0, $this->desk()->coverAway());
@@ -1734,5 +1737,17 @@ class DeskTest extends TestCase
         $this->assertSame($toCall->id, $working->id);
         DB::table('orders')->where('id', $toCall->id)->update(['advance_waiver_requested_at' => now()]);
         $this->assertSame(0, app(DeskService::class)->inHand($this->mahim->id));
+    }
+
+    /** Owner 2026-12-12: an order taken back for doing nothing tells its person; a break does not (they chose it). */
+    public function test_the_person_an_order_is_taken_back_from_is_told(): void
+    {
+        [$a, $b] = [$this->web(), $this->web()];
+        $this->desk()->assign($a->id, $this->mahim->id, 'claimed');
+        $this->desk()->assign($b->id, $this->mahim->id, 'claimed');
+        $this->desk()->release($a->id, 'idle');
+        $this->desk()->release($b->id, 'break');
+        $this->assertSame(1, DB::table('app_notifications')->where('user_id', $this->mahim->id)->where('title', "{$a->order_no} was taken back from you")->count());
+        $this->assertSame(0, DB::table('app_notifications')->where('user_id', $this->mahim->id)->where('title', "{$b->order_no} was taken back from you")->count());
     }
 }

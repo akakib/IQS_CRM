@@ -180,6 +180,9 @@ class OrderServiceTest extends TestCase
         $this->assertSame($other->id, $order->fresh()->moderator_id);
         $this->assertNotNull(DB::table('order_assignments')->where('order_id', $order->id)->where('user_id', $this->agent->id)->value('ended_at'));
         $this->assertDatabaseHas('order_assignments', ['order_id' => $order->id, 'user_id' => $other->id, 'how' => 'reassigned', 'reason_id' => $reason]);
+        // Both are told (owner 2026-12-12): the one it left and the one it came to.
+        $this->assertSame(1, DB::table('app_notifications')->where('user_id', $this->agent->id)->where('title', "{$order->order_no} went to Pranto")->count());
+        $this->assertSame(1, DB::table('app_notifications')->where('user_id', $other->id)->where('title', 'like', "{$order->order_no} was given to you by %")->count());
 
         // Never to an owner (owner 2026-12-10), and the order stays where it was.
         try {

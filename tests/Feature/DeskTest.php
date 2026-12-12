@@ -1718,4 +1718,21 @@ class DeskTest extends TestCase
         $this->assertEqualsCanonicalizing([$past->id, $future->id], $ids('again'));
         $this->assertSame([], $ids('hold'));
     }
+
+    /** Owner 2026-12-12: an advance order in On hold (admin asked, a later pay-by date, payment check) is not work in hand. */
+    public function test_an_advance_order_waiting_in_on_hold_is_not_work_in_hand(): void
+    {
+        $advance = (int) app(DeskService::class)->advanceReasonId();
+        [$asked, $dated, $toCall] = [$this->web(), $this->web(), $this->web()];
+        DB::table('orders')->whereIn('id', [$asked->id, $dated->id, $toCall->id])->update(['status_id' => OrderStatus::idFor('hold'), 'hold_reason_id' => $advance,
+            'advance_required' => 130, 'moderator_id' => $this->mahim->id, 'assigned_at' => now()]);
+        DB::table('orders')->where('id', $asked->id)->update(['advance_waiver_requested_at' => now()]);
+        DB::table('orders')->where('id', $dated->id)->update(['hold_expected_date' => today()->addDays(2)->toDateString()]);
+
+        $this->assertSame(1, app(DeskService::class)->inHand($this->mahim->id)); // only the one to call now
+        [$working] = app(DeskService::class)->workQueue($this->mahim->id);
+        $this->assertSame($toCall->id, $working->id);
+        DB::table('orders')->where('id', $toCall->id)->update(['advance_waiver_requested_at' => now()]);
+        $this->assertSame(0, app(DeskService::class)->inHand($this->mahim->id));
+    }
 }

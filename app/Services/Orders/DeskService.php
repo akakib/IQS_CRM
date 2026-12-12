@@ -122,6 +122,21 @@ class DeskService
         return $app->make('desk.advance-reason-id');
     }
 
+    /**
+     * An advance hold nobody has called yet that is a call to make now, the Call tab's rule (owner 2026-12-12): not
+     * waiting for an admin (waiver asked), not before the customer's pay-by date, no payment waiting for its check.
+     * Those others sit in On hold and must not count as work in hand (they stopped a break).
+     */
+    public function whereAdvanceToCall($q, string $a = 'o')
+    {
+        return $q->where("{$a}.status_id", OrderStatus::idFor('hold'))->where("{$a}.hold_reason_id", $this->advanceReasonId())
+            ->whereNull("{$a}.advance_waived_at")->whereNull("{$a}.advance_waiver_requested_at")
+            ->where(fn ($d) => $d->whereNull("{$a}.hold_expected_date")->orWhere("{$a}.hold_expected_date", '<', today()->addDay()->toDateString()))
+            ->whereNotExists(fn ($p) => $p->selectRaw('1')->from('order_payments as pc')->whereColumn('pc.order_id', "{$a}.id")
+                ->where('pc.payment_type', 'advance')->where('pc.status', 'pending_verification')->where('pc.counts_now', false))
+            ->whereNotExists(fn ($n) => $n->selectRaw('1')->from('order_notes as n')->whereColumn('n.order_id', "{$a}.id")->where('n.note_type', 'call'));
+    }
+
     private function advanceHeldCount(int $userId): int
     {
         return DB::table('orders')->where('moderator_id', $userId)->where('status_id', OrderStatus::idFor('hold'))
@@ -136,10 +151,7 @@ class DeskService
      */
     public function inHand(int $userId): int
     {
-        $uncalled = DB::table('orders as o')->where('o.moderator_id', $userId)->where('o.status_id', OrderStatus::idFor('hold'))
-            ->where('o.hold_reason_id', $this->advanceReasonId())->whereNull('o.advance_waived_at')
-            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('order_notes as n')->whereColumn('n.order_id', 'o.id')->where('n.note_type', 'call'))
-            ->count();
+        $uncalled = $this->whereAdvanceToCall(DB::table('orders as o')->where('o.moderator_id', $userId))->count();
 
         return $this->activeCount($userId) + $uncalled;
     }
@@ -155,8 +167,7 @@ class DeskService
     {
         $rows = DB::table('orders as o')->where('o.moderator_id', $userId)
             ->where(fn ($w) => $w->where(fn ($a) => $a->where('o.channel', 'web')->whereIn('o.status_id', OrderStatus::idsFor(self::ACTIVE)))
-                ->orWhere(fn ($h) => $h->where('o.status_id', OrderStatus::idFor('hold'))->where('o.hold_reason_id', $this->advanceReasonId())->whereNull('o.advance_waived_at')
-                    ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('order_notes as n')->whereColumn('n.order_id', 'o.id')->where('n.note_type', 'call'))))
+                ->orWhere(fn ($h) => $this->whereAdvanceToCall($h)))
             ->orderBy('o.assigned_at')->orderBy('o.id')->get(['o.id', 'o.order_no']);
         $working = ($timedId ? $rows->firstWhere('id', $timedId) : null) ?? $rows->first();
 

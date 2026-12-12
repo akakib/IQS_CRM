@@ -414,8 +414,7 @@ class DeskController extends Controller
             $held = $this->desk->timedOrder($user->id)
                 ?? DB::table('orders')->where('moderator_id', $user->id)->where('channel', 'web')
                     ->whereIn('status_id', OrderStatus::idsFor(['new', 'record_verified']))->orderBy('assigned_at')->orderBy('id')->first(['id', 'order_no', 'status_id'])
-                ?? DB::table('orders as o')->where('o.moderator_id', $user->id)->where('o.status_id', OrderStatus::idFor('hold'))->where('o.hold_reason_id', $this->desk->advanceReasonId())
-                    ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('order_notes as n')->whereColumn('n.order_id', 'o.id')->where('n.note_type', 'call'))
+                ?? $this->desk->whereAdvanceToCall(DB::table('orders as o')->where('o.moderator_id', $user->id))
                     ->orderBy('o.assigned_at')->orderBy('o.id')->first(['o.id', 'o.order_no', 'o.status_id']);
             if ($held) {
                 return redirect()->route('desk.index', ['tab' => $held->status_id === OrderStatus::idFor('new') ? 'verify' : 'call', 'order' => $held->id])

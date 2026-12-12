@@ -3,6 +3,7 @@
 namespace App\Services\Orders;
 
 use App\Models\OrderStatus;
+use Illuminate\Support\Facades\DB;
 
 /**
  * The stages an order passes through, as the admin sees them: the Order
@@ -37,6 +38,22 @@ class OrderStages
             'packed' => ['label' => __('Packed'), 'sql' => 'o.status_id IN (?, ?)', 'bind' => [$s('packed'), $s('ready_for_pickup')], 'tone' => 'purple'],
             'shipped' => ['label' => __('With the courier'), 'sql' => 'o.status_id IN (?, ?)', 'bind' => [$s('handed_over'), $s('in_transit')], 'tone' => 'teal'],
         ];
+    }
+
+    /**
+     * Which Order management tab an order on hold sits in (Call, Call again or On hold), by the same rules as the
+     * tabs and the board, so a link always opens it where it is listed. One small query per tab tried.
+     */
+    public static function holdTab(int $orderId): string
+    {
+        $stages = self::moving();
+        foreach (['again', 'call'] as $key) {
+            if (DB::table('orders as o')->where('o.id', $orderId)->whereRaw('('.$stages[$key]['sql'].')', $stages[$key]['bind'])->exists()) {
+                return $key;
+            }
+        }
+
+        return 'hold';
     }
 
     /** Every stage, moving and finished (for the export). */

@@ -18,6 +18,7 @@ use App\Services\Orders\OrderEditor;
 use App\Services\Orders\OrderMerger;
 use App\Services\Orders\OrderPresence;
 use App\Services\Orders\OrderService;
+use App\Services\Orders\OrderStages;
 use App\Services\Orders\OrderStateMachine;
 use App\Services\Orders\VerificationEngine;
 use App\Services\Orders\WooOrderSweep;
@@ -214,8 +215,8 @@ class OrderController extends Controller
                 $key === 'new' => 'verify',
                 $key === 'record_verified' => 'call',
                 $key === 'no_answer' => 'again', // a No response order is always in Call again (owner 2026-12-12), due or not
-                // A hold whose date came (not the advance's): a call again (owner 2026-12-12).
-                $key === 'hold' => $order->hold_expected_date && $order->hold_expected_date->lt(today()->addDay()) && (int) $order->hold_reason_id !== (int) app(DeskService::class)->advanceReasonId() ? 'again' : 'hold',
+                // Call, Call again or On hold, by the same rules as the tabs (owner 2026-12-12).
+                $key === 'hold' => OrderStages::holdTab($order->id),
                 $key === 'confirmed' => in_array($order->booking_state, ['none', 'failed'], true) ? 'send' : 'packaging',
                 in_array($key, ['handed_over', 'in_transit'], true) => 'courier',
                 in_array($key, ['delivered', 'partial_delivered'], true) => 'delivered',

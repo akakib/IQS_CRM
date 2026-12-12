@@ -11,6 +11,7 @@ use App\Services\Orders\DuplicateCheck;
 use App\Services\Orders\OrderMerger;
 use App\Services\Orders\OrderPresence;
 use App\Services\Orders\OrderService;
+use App\Services\Orders\OrderStages;
 use App\Services\Orders\OrderStateMachine;
 use App\Services\Orders\WooOrderSweep;
 use App\Services\Work\DeskRules;
@@ -553,11 +554,7 @@ class DeskController extends Controller
             'new' => 'verify',
             'record_verified' => 'call',
             'no_answer' => 'again',
-            'hold' => match (true) {
-                (int) $o->hold_reason_id !== (int) $this->desk->advanceReasonId() => $o->hold_expected_date && $o->hold_expected_date->lt(today()->addDay()) ? 'again' : 'hold',
-                DB::table('order_notes')->where('order_id', $o->id)->where('note_type', 'call')->exists() => 'again',
-                default => 'call',
-            },
+            'hold' => OrderStages::holdTab($o->id),
             'confirmed' => in_array($o->booking_state, ['none', 'failed'], true) ? 'send' : 'packaging',
             default => 'packaging',
         };

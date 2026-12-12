@@ -214,7 +214,8 @@ class OrderController extends Controller
                 $key === 'new' => 'verify',
                 $key === 'record_verified' => 'call',
                 $key === 'no_answer' => 'again', // a No response order is always in Call again (owner 2026-12-12), due or not
-                $key === 'hold' => 'hold',
+                // A hold whose date came (not the advance's): a call again (owner 2026-12-12).
+                $key === 'hold' => $order->hold_expected_date && $order->hold_expected_date->lt(today()->addDay()) && (int) $order->hold_reason_id !== (int) app(DeskService::class)->advanceReasonId() ? 'again' : 'hold',
                 $key === 'confirmed' => in_array($order->booking_state, ['none', 'failed'], true) ? 'send' : 'packaging',
                 in_array($key, ['handed_over', 'in_transit'], true) => 'courier',
                 in_array($key, ['delivered', 'partial_delivered'], true) => 'delivered',

@@ -384,7 +384,7 @@
                             @elseif ($row->action_due_at)
                                 <x-countdown :seconds="$secondsLeft($row->action_due_at)" />
                             @elseif ($tab === 'again' && $rowDue)
-                                <span class="text-xs font-medium text-red-700">{{ $row->next_call_at ? __('Due :t', ['t' => Carbon::parse($row->next_call_at)->isToday() ? Carbon::parse($row->next_call_at)->format('g:i A') : Carbon::parse($row->next_call_at)->format('d M, g A')]) : __('Due now') }}</span>
+                                <span class="text-xs font-medium text-red-700">{{ $row->next_call_at ? __('Due :t', ['t' => Carbon::parse($row->next_call_at)->isToday() ? Carbon::parse($row->next_call_at)->format('g:i A') : Carbon::parse($row->next_call_at)->format('d M, g A')]) : ($row->hold_expected_date ? __('Wait ended :d', ['d' => Carbon::parse($row->hold_expected_date)->format('d M')]) : __('Due now')) }}</span>
                             @elseif ($tab === 'again')
                                 <span class="text-xs text-amber-700">{{ Carbon::parse($row->next_call_at)->isToday() ? Carbon::parse($row->next_call_at)->format('g:i A') : Carbon::parse($row->next_call_at)->format('d M, g A') }}</span>
                             @elseif ($tab === 'hold' && $row->advance_waiver_requested_at)

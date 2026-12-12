@@ -1683,4 +1683,36 @@ class DeskTest extends TestCase
         $this->travelTo($old->fresh()->next_call_at->copy()->addMinute());
         $this->act($old, 'no_response', ['tab' => 'again'])->assertSessionHasNoErrors()->assertRedirect(route('desk.index', ['tab' => 'again']));
     }
+
+    /** Owner 2026-12-12: a hold whose date came (the customer's wait, the stock) is a call again, due now; new orders still come first. */
+    public function test_a_hold_whose_date_came_is_due_in_call_again_and_new_orders_stay_first(): void
+    {
+        $advance = (int) app(DeskService::class)->advanceReasonId();
+        $reason = (int) DB::table('status_reasons')->where('reason_type', 'hold')->where('id', '!=', $advance)->value('id');
+        $past = $this->web();
+        $future = $this->web();
+        $new = $this->web();
+        app(OrderStateMachine::class)->transition($new, 'record_verified', null, 'rule');
+        foreach ([[$past, today()->subDays(2)], [$future, today()->addDays(2)]] as [$o, $date]) {
+            DB::table('orders')->where('id', $o->id)->update(['status_id' => OrderStatus::idFor('hold'), 'hold_reason_id' => $reason, 'hold_expected_date' => $date->toDateString()]);
+        }
+        DB::table('orders')->whereIn('id', [$past->id, $future->id, $new->id])->update(['moderator_id' => $this->mahim->id, 'assigned_at' => now()]);
+
+        $this->actingAs($this->mahim);
+        $ids = fn (string $tab) => $this->get("/desk?tab={$tab}")->viewData('list')->pluck('id')->all();
+        $this->assertSame([$new->id], $ids('call'));
+        $this->assertSame([$past->id], $ids('again'));
+        $this->assertSame([$future->id], $ids('hold'));
+        $this->get('/desk?tab=again')->assertSee('Wait ended')->assertSee('Call now');
+        $this->assertSame(1, $this->get('/desk?tab=again')->viewData('counts')['again_due']);
+        // Not in anyone's hand: the next new order is not held back, nor a break.
+        $this->assertSame(1, app(DeskService::class)->inHand($this->mahim->id)); // the new one only
+        // Its own link opens it in Call again.
+        config(['app.all_orders_page' => false]);
+        $this->get("/orders/{$past->id}")->assertRedirect(route('desk.index', ['tab' => 'again', 'order' => $past->id]));
+        // On the day of the future date it comes too.
+        $this->travelTo(today()->addDays(2)->setTime(10, 0));
+        $this->assertEqualsCanonicalizing([$past->id, $future->id], $ids('again'));
+        $this->assertSame([], $ids('hold'));
+    }
 }

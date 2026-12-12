@@ -51,8 +51,11 @@ class DeskController extends Controller
     /** Call: nobody has called yet. Binds: record verified, hold, advance reason, tomorrow. */
     private const CALL_TAB = '(status_id = ? OR ('.self::ADVANCE_CALL.' AND NOT '.self::CALLED.'))';
 
-    /** Call again: called before (No response, or a called advance hold). Binds: no answer, hold, advance reason, tomorrow. */
-    private const AGAIN_TAB = '(status_id = ? OR ('.self::ADVANCE_CALL.' AND '.self::CALLED.'))';
+    /** Any other hold with a date that has come (the customer's wait, the stock): time to call (owner 2026-12-12). Binds: hold, tomorrow, advance reason. */
+    private const DATED_HOLD = '(status_id = ? AND hold_expected_date IS NOT NULL AND hold_expected_date < ? AND COALESCE(hold_reason_id, 0) <> ?)';
+
+    /** Call again: called before (No response, a called advance hold) or a hold whose date came. Binds: no answer, hold, advance reason, tomorrow, then DATED_HOLD's. */
+    private const AGAIN_TAB = '(status_id = ? OR ('.self::ADVANCE_CALL.' AND '.self::CALLED.') OR '.self::DATED_HOLD.')';
 
     /** What left the desk: with the courier and the ended orders (a moderator: their own). */
     public const WIDE_TABS = ['courier', 'delivered', 'returned', 'cancelled'];
@@ -82,8 +85,8 @@ class DeskController extends Controller
             // advance. Every later call (No response come back, a called advance hold) is in Call again, so the
             // returning ones never bury a new order.
             'call' => [self::CALL_TAB, [$s('record_verified'), $s('hold'), $advanceReason, $tomorrow]],
-            'again' => [self::AGAIN_TAB, [$s('no_answer'), $s('hold'), $advanceReason, $tomorrow]],
-            'hold' => ['(status_id = ? AND (NOT (COALESCE(hold_reason_id, 0) = ? AND advance_waived_at IS NULL) OR advance_waiver_requested_at IS NOT NULL OR hold_expected_date >= ? OR EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0)))', [$s('hold'), $advanceReason, $tomorrow]],
+            'again' => [self::AGAIN_TAB, [$s('no_answer'), $s('hold'), $advanceReason, $tomorrow, $s('hold'), $tomorrow, $advanceReason]],
+            'hold' => ['(status_id = ? AND (NOT (COALESCE(hold_reason_id, 0) = ? AND advance_waived_at IS NULL) OR advance_waiver_requested_at IS NOT NULL OR hold_expected_date >= ? OR EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0)) AND NOT '.self::DATED_HOLD.')', [$s('hold'), $advanceReason, $tomorrow, $s('hold'), $tomorrow, $advanceReason]],
             'send' => ["(status_id = ? AND booking_state IN ('none', 'failed'))", [$s('confirmed')]], // Booking failed (shown only when there is one)
             'packaging' => ["((status_id = ? AND booking_state = 'queued') OR status_id IN (?, ?, ?))", [$s('confirmed'), ...$packaging]],
         ];
@@ -206,7 +209,7 @@ class DeskController extends Controller
                         ->orderBy('assigned_at')->orderBy('orders.id')))
             ->forPage($page, self::PER_PAGE)
             ->get(['orders.id', 'order_no', 'external_ref', 'ship_name', 'ship_thana', 'ship_district', 'grand_total', 'channel', 'status_id', 'orders.created_at', 'assigned_at',
-                'action_due_at', 'next_call_at', 'no_response_count', 'booking_state', 'advance_waiver_requested_at', DB::raw('EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0) as waiting_check'), DB::raw(OrderService::stockIssueSql('orders').' as stock_issue'), 'is_duplicate_flag', 'duplicate_of_no', 'duplicate_items', 'duplicate_address', 'packer_id', 'packed_at',
+                'action_due_at', 'next_call_at', 'hold_expected_date', 'no_response_count', 'booking_state', 'advance_waiver_requested_at', DB::raw('EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0) as waiting_check'), DB::raw(OrderService::stockIssueSql('orders').' as stock_issue'), 'is_duplicate_flag', 'duplicate_of_no', 'duplicate_items', 'duplicate_address', 'packer_id', 'packed_at',
                 'pk.name as packer_name', 'pk.photo_path as packer_photo', 'orders.moderator_id', 'md.name as moderator_name', 'orders.updated_at', 'orders.imported_at']);
         $list = new LengthAwarePaginator($rows, $counts[$tab], self::PER_PAGE, $page, ['path' => route('desk.index'), 'query' => ($found ? [] : ['tab' => $tab]) + $keep]);
 
@@ -550,7 +553,11 @@ class DeskController extends Controller
             'new' => 'verify',
             'record_verified' => 'call',
             'no_answer' => 'again',
-            'hold' => DB::table('order_notes')->where('order_id', $o->id)->where('note_type', 'call')->exists() ? 'again' : 'call',
+            'hold' => match (true) {
+                (int) $o->hold_reason_id !== (int) $this->desk->advanceReasonId() => $o->hold_expected_date && $o->hold_expected_date->lt(today()->addDay()) ? 'again' : 'hold',
+                DB::table('order_notes')->where('order_id', $o->id)->where('note_type', 'call')->exists() => 'again',
+                default => 'call',
+            },
             'confirmed' => in_array($o->booking_state, ['none', 'failed'], true) ? 'send' : 'packaging',
             default => 'packaging',
         };

@@ -19,6 +19,8 @@ class OrderStages
         $advance = (int) app(DeskService::class)->advanceReasonId(); // an advance hold is a call to make, as on the Desk
         $advanceCall = "(o.status_id = ? AND o.hold_reason_id = ? AND o.advance_waived_at IS NULL AND o.advance_waiver_requested_at IS NULL AND (o.hold_expected_date IS NULL OR o.hold_expected_date < ?) AND NOT EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = o.id AND pc.payment_type = 'advance' AND pc.status = 'pending_verification' AND pc.counts_now = 0))";
         $called = "EXISTS (SELECT 1 FROM order_notes cn WHERE cn.order_id = o.id AND cn.note_type = 'call')";
+        // Any other hold whose date came (the customer's wait, the stock): a call again, as on the Desk (owner 2026-12-12).
+        $datedHold = '(o.status_id = ? AND o.hold_expected_date IS NOT NULL AND o.hold_expected_date < ? AND COALESCE(o.hold_reason_id, 0) <> ?)';
 
         return [
             // Cancelled after booking, still to delete at the courier (by hand): first, it costs money if a rider takes it.
@@ -28,8 +30,8 @@ class OrderStages
             'verify' => ['label' => __('Verify'), 'sql' => 'o.status_id = ? AND o.moderator_id IS NOT NULL', 'bind' => [$s('new')], 'tone' => 'blue'],
             // As on the Desk (owner 2026-12-12): Call is only orders nobody has called yet; every later call is Call again.
             'call' => ['label' => __('Call'), 'sql' => 'o.moderator_id IS NOT NULL AND (o.status_id = ? OR ('.$advanceCall.' AND NOT '.$called.'))', 'bind' => [$s('record_verified'), $s('hold'), $advance, $tomorrow], 'tone' => 'amber'],
-            'again' => ['label' => __('Call again'), 'sql' => 'o.moderator_id IS NOT NULL AND (o.status_id = ? OR ('.$advanceCall.' AND '.$called.'))', 'bind' => [$s('no_answer'), $s('hold'), $advance, $tomorrow], 'tone' => 'orange'],
-            'hold' => ['label' => __('On hold'), 'sql' => 'o.status_id = ? AND (NOT (COALESCE(o.hold_reason_id, 0) = ? AND o.advance_waived_at IS NULL) OR o.advance_waiver_requested_at IS NOT NULL OR o.hold_expected_date >= ? OR EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = o.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0))', 'bind' => [$s('hold'), $advance, $tomorrow], 'tone' => 'red'],
+            'again' => ['label' => __('Call again'), 'sql' => 'o.moderator_id IS NOT NULL AND (o.status_id = ? OR ('.$advanceCall.' AND '.$called.') OR '.$datedHold.')', 'bind' => [$s('no_answer'), $s('hold'), $advance, $tomorrow, $s('hold'), $tomorrow, $advance], 'tone' => 'orange'],
+            'hold' => ['label' => __('On hold'), 'sql' => 'o.status_id = ? AND (NOT (COALESCE(o.hold_reason_id, 0) = ? AND o.advance_waived_at IS NULL) OR o.advance_waiver_requested_at IS NOT NULL OR o.hold_expected_date >= ? OR EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = o.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0)) AND NOT (o.moderator_id IS NOT NULL AND '.$datedHold.')', 'bind' => [$s('hold'), $advance, $tomorrow, $s('hold'), $tomorrow, $advance], 'tone' => 'red'],
             'send' => ['label' => __('Booking failed'), 'sql' => "o.status_id = ? AND o.booking_state IN ('none', 'failed')", 'bind' => [$s('confirmed')], 'tone' => 'green'],
             'packaging' => ['label' => __('Packaging'), 'sql' => "((o.status_id = ? AND o.booking_state = 'queued') OR o.status_id = ?)", 'bind' => [$s('confirmed'), $s('ready_for_packaging')], 'tone' => 'purple'],
             'packed' => ['label' => __('Packed'), 'sql' => 'o.status_id IN (?, ?)', 'bind' => [$s('packed'), $s('ready_for_pickup')], 'tone' => 'purple'],

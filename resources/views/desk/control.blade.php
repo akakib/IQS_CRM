@@ -64,8 +64,9 @@
         <div class="rounded-xl border border-dashed border-gray-300 bg-white p-10 text-center text-sm text-gray-500">{{ __('Nobody has been in today.') }}</div>
     @else
         @php
-            $rows = $people->map(function ($p) use ($load, $released, $breaks, $activeWindow, $breakLimit) {
+            $rows = $people->map(function ($p) use ($load, $calls, $released, $breaks, $activeWindow, $breakLimit) {
                 $l = $load[$p->id] ?? null;
+                $c = $calls[$p->id] ?? null;
                 $b = $breaks[$p->id] ?? null;
 
                 return (object) [
@@ -73,7 +74,7 @@
                     'name' => $p->name,
                     'state' => $p->current_break_id ? 'break' : ($p->last_seen_at && $p->last_seen_at->gte(now()->subMinutes($activeWindow)) ? 'active' : 'away'),
                     'seen' => $p->last_seen_at,
-                    'active' => (int) ($l->active ?? 0), 'no_response' => (int) ($l->no_response ?? 0), 'on_hold' => (int) ($l->on_hold ?? 0), 'to_send' => (int) ($l->to_send ?? 0),
+                    'active' => (int) ($l->active ?? 0), 'again_due' => (int) ($c->again_due ?? 0), 'again_all' => (int) ($c->again_all ?? 0), 'on_hold' => (int) ($c->held ?? 0), 'to_send' => (int) ($l->to_send ?? 0),
                     'oldest' => $l->oldest ?? null, 'released' => (int) ($released[$p->id] ?? 0),
                     'break_minutes' => (int) ($b->minutes ?? 0), 'breaks' => (int) ($b->n ?? 0), 'over' => $breakLimit > 0 && (int) ($b->minutes ?? 0) > $breakLimit,
                 ];
@@ -83,7 +84,7 @@
         <x-list.table>
             <x-slot:head>
                 <th>{{ __('Person') }}</th><th>{{ __('Now') }}</th><th class="text-right">{{ __('Holding') }}</th><th class="text-right">{{ __('Oldest') }}</th>
-                <th class="text-right">{{ __('No response') }}</th><th class="text-right">{{ __('On hold') }}</th><th class="text-right">{{ __('Booking failed') }}</th>
+                <th class="text-right">{{ __('Call again (due / all)') }}</th><th class="text-right">{{ __('On hold') }}</th><th class="text-right">{{ __('Booking failed') }}</th>
                 <th class="text-right">{{ __('Given back today') }}</th><th class="text-right">{{ __('Breaks today') }}</th>
             </x-slot:head>
             @foreach ($rows as $r)
@@ -93,7 +94,7 @@
                         @if ($r->state === 'away' && $r->seen)<span class="ml-1 text-xs text-gray-400">{{ $r->seen->format('g:i A') }}</span>@endif</td>
                     <td class="text-right"><button type="button" class="tabular-nums underline decoration-dotted underline-offset-4 hover:text-primary" @click="show(@js($r->name.' · '.__('Holding')), { box: 'holding', user: {{ $r->id }} })">{{ $r->active }}</button></td>
                     <td class="text-right tabular-nums {{ $r->oldest && Carbon::parse($r->oldest)->lt(now()->subMinutes(30)) ? 'text-red-600' : '' }}">{{ $ago($r->oldest) }}</td>
-                    <td class="text-right"><button type="button" class="tabular-nums underline decoration-dotted underline-offset-4 hover:text-primary" @click="show(@js($r->name.' · '.__('No response')), { box: 'no_response', user: {{ $r->id }} })">{{ $r->no_response }}</button></td>
+                    <td class="text-right"><button type="button" class="tabular-nums underline decoration-dotted underline-offset-4 hover:text-primary" @click="show(@js($r->name.' · '.__('Call again')), { box: 'again', user: {{ $r->id }} })"><span @class(['font-semibold text-red-700' => $r->again_due])>{{ $r->again_due }}</span> / {{ $r->again_all }}</button></td>
                     <td class="text-right"><button type="button" class="tabular-nums underline decoration-dotted underline-offset-4 hover:text-primary" @click="show(@js($r->name.' · '.__('On hold')), { box: 'on_hold', user: {{ $r->id }} })">{{ $r->on_hold }}</button></td>
                     <td class="text-right"><button type="button" class="tabular-nums underline decoration-dotted underline-offset-4 hover:text-primary" @click="show(@js($r->name.' · '.__('Booking failed')), { box: 'to_send', user: {{ $r->id }} })">{{ $r->to_send }}</button></td>
                     <td class="text-right {{ $r->released ? 'font-semibold text-red-600' : '' }}"><button type="button" class="tabular-nums underline decoration-dotted underline-offset-4 hover:text-primary" @click="show(@js($r->name.' · '.__('Given back today')), { box: 'timed_out', user: {{ $r->id }} })">{{ $r->released }}</button></td>
@@ -111,7 +112,7 @@
                     <div class="mt-2 grid grid-cols-3 gap-2 text-xs text-gray-600">
                         <span>{{ __('Holding') }}: <button type="button" class="tabular-nums underline decoration-dotted underline-offset-4 hover:text-primary" @click="show(@js($r->name.' · '.__('Holding')), { box: 'holding', user: {{ $r->id }} })"><b>{{ $r->active }}</b></button></span>
                         <span>{{ __('Oldest') }}: <b>{{ $ago($r->oldest) }}</b></span>
-                        <span>{{ __('No response') }}: <button type="button" class="tabular-nums underline decoration-dotted underline-offset-4 hover:text-primary" @click="show(@js($r->name.' · '.__('No response')), { box: 'no_response', user: {{ $r->id }} })"><b>{{ $r->no_response }}</b></button></span>
+                        <span>{{ __('Call again') }}: <button type="button" class="tabular-nums underline decoration-dotted underline-offset-4 hover:text-primary" @click="show(@js($r->name.' · '.__('Call again')), { box: 'again', user: {{ $r->id }} })"><b @class(['text-red-700' => $r->again_due])>{{ $r->again_due }}</b> {{ __('due') }} / {{ $r->again_all }}</button></span>
                         <span>{{ __('On hold') }}: <button type="button" class="tabular-nums underline decoration-dotted underline-offset-4 hover:text-primary" @click="show(@js($r->name.' · '.__('On hold')), { box: 'on_hold', user: {{ $r->id }} })"><b>{{ $r->on_hold }}</b></button></span>
                         <span class="{{ $r->to_send ? 'text-red-600' : '' }}">{{ __('Booking failed') }}: <button type="button" class="tabular-nums underline decoration-dotted underline-offset-4 hover:text-primary" @click="show(@js($r->name.' · '.__('Booking failed')), { box: 'to_send', user: {{ $r->id }} })"><b>{{ $r->to_send }}</b></button></span>
                         <span class="{{ $r->released ? 'text-red-600' : '' }}">{{ __('Given back') }}: <button type="button" class="tabular-nums underline decoration-dotted underline-offset-4 hover:text-primary" @click="show(@js($r->name.' · '.__('Given back today')), { box: 'timed_out', user: {{ $r->id }} })"><b>{{ $r->released }}</b></button></span>

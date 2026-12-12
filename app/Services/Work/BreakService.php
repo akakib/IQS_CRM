@@ -4,7 +4,9 @@ namespace App\Services\Work;
 
 use App\Models\OrderStatus;
 use App\Models\User;
+use App\Services\ActivityLogger;
 use App\Services\NotificationService;
+use App\Services\Orders\DeliveryIssueService;
 use App\Services\Orders\DeskService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -30,10 +32,11 @@ class BreakService
             throw ValidationException::withMessages(['reason_id' => __('Choose a reason.')]);
         }
 
-        // A break never leaves a customer waiting halfway: finish (or mark No answer) what is in hand first.
+        // A break never leaves a customer waiting halfway: finish (or mark No answer) what is in hand first. Only orders
+        // nobody has called yet stop it (owner 2026-12-12): Call again calls wait for the break to end, and a long break
+        // hands them to a free colleague (cover).
         $inHand = DB::table('orders')->where('moderator_id', $user->id)->where('channel', 'web')
-            ->where(fn ($q) => $q->whereIn('status_id', OrderStatus::idsFor(['new', 'record_verified']))
-                ->orWhere(fn ($q) => $q->where('status_id', OrderStatus::idFor('no_answer'))->where('next_call_at', '<=', now())))
+            ->whereIn('status_id', OrderStatus::idsFor(['new', 'record_verified']))
             ->orderBy('id')->limit(4)->pluck('order_no');
         if ($inHand->isNotEmpty() || $this->desk->inHand($user->id) > 0) {
             throw ValidationException::withMessages(['reason_id' => $inHand->isNotEmpty()
@@ -62,7 +65,7 @@ class BreakService
             DB::table('orders')->where('moderator_id', $user->id)->whereNotNull('action_due_at')->update(['action_due_at' => null]);
         });
         // Their open delivery issues go to a colleague at work now (one courier number: anyone can solve it).
-        app(\App\Services\Orders\DeliveryIssueService::class)->reroute($user->id);
+        app(DeliveryIssueService::class)->reroute($user->id);
     }
 
     public function end(User $user): void
@@ -128,7 +131,7 @@ class BreakService
         DB::table('staff_breaks')->where('id', $breakId)->update([
             'ended_at' => $endedAt, 'minutes' => (int) $start->diffInMinutes($endedAt, true), 'corrected_by' => $by->id, 'correction_note' => $note,
         ]);
-        app(\App\Services\ActivityLogger::class)->log('staff_break.corrected', ['staff_break', $breakId],
+        app(ActivityLogger::class)->log('staff_break.corrected', ['staff_break', $breakId],
             ['ended_at' => $b->ended_at, 'minutes' => $b->minutes], ['ended_at' => $endedAt->toDateTimeString(), 'note' => $note]);
     }
 

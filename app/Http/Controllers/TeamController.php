@@ -6,6 +6,7 @@ use App\Models\OrderStatus;
 use App\Models\User;
 use App\Services\ActivityLogger;
 use App\Services\Orders\DeskService;
+use App\Services\Orders\OrderStages;
 use App\Services\Work\BreakService;
 use App\Services\Work\WorkCalendar;
 use Illuminate\Http\RedirectResponse;
@@ -67,7 +68,17 @@ class TeamController extends Controller
             ->orderBy('name')->get(['id', 'name', 'last_seen_at', 'current_break_id'])
             ->filter(fn (User $u) => $load->has($u->id) || (! $u->isOwner() && $u->can('orders.edit')))->values();
 
+        // As on the Desk (owner 2026-12-12): Call again (due now and in all) and On hold that is really waiting, per person.
+        $st = OrderStages::moving();
+        $calls = DB::table('orders as o')->whereNotNull('o.moderator_id')->whereIn('o.status_id', [$s('no_answer'), $s('hold')])->groupBy('o.moderator_id')
+            ->selectRaw('o.moderator_id,
+                 SUM(CASE WHEN '.$st['again']['sql'].' AND (o.next_call_at IS NULL OR o.next_call_at <= ?) THEN 1 ELSE 0 END) as again_due,
+                 SUM(CASE WHEN '.$st['again']['sql'].' THEN 1 ELSE 0 END) as again_all,
+                 SUM(CASE WHEN '.$st['hold']['sql'].' THEN 1 ELSE 0 END) as held',
+                [...$st['again']['bind'], $now->toDateTimeString(), ...$st['again']['bind'], ...$st['hold']['bind']])->get()->keyBy('moderator_id');
+
         return view('desk.control', [
+            'calls' => $calls,
             'age' => $age,
             'stages' => $stages,
             'statuses' => OrderStatus::map(),
@@ -85,12 +96,12 @@ class TeamController extends Controller
      * uses the same condition as its count, so the list is exactly what was
      * counted. 15 a page.
      *
-     * box: waiting | fresh | mid | old | stage | holding | no_response | on_hold | to_send | timed_out | breaks
+     * box: waiting | fresh | mid | old | stage | holding | again | no_response | on_hold | to_send | timed_out | breaks
      */
     public function controlList(Request $request): View
     {
         $data = $request->validate([
-            'box' => ['required', 'in:waiting,fresh,mid,old,stage,holding,no_response,on_hold,to_send,timed_out,breaks'],
+            'box' => ['required', 'in:waiting,fresh,mid,old,stage,holding,again,no_response,on_hold,to_send,timed_out,breaks'],
             'status' => ['nullable', 'integer'], 'user' => ['nullable', 'integer'],
         ]);
         $s = fn (string $key) => OrderStatus::idFor($key);
@@ -120,7 +131,9 @@ class TeamController extends Controller
             'stage' => $orders->where('o.status_id', (int) ($data['status'] ?? 0)),
             'holding' => $orders->where('o.moderator_id', $user)->whereIn('o.status_id', [$s('new'), $s('record_verified')]),
             'no_response' => $orders->where('o.moderator_id', $user)->where('o.status_id', $s('no_answer')),
-            'on_hold' => $orders->where('o.moderator_id', $user)->where('o.status_id', $s('hold')),
+            // Call again and On hold as the Desk splits them (owner 2026-12-12); the counts use the same rules.
+            'again' => $orders->where('o.moderator_id', $user)->whereRaw(OrderStages::moving()['again']['sql'], OrderStages::moving()['again']['bind']),
+            'on_hold' => $orders->where('o.moderator_id', $user)->whereRaw(OrderStages::moving()['hold']['sql'], OrderStages::moving()['hold']['bind']),
             'to_send' => $orders->where('o.moderator_id', $user)->where('o.status_id', $s('confirmed')),
             'timed_out' => $orders->join('order_assignments as a', 'a.order_id', '=', 'o.id')->where('a.user_id', $user)
                 ->whereIn('a.ended_reason', ['timeout', 'idle'])->where('a.ended_at', '>=', $now->copy()->startOfDay()),

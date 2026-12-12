@@ -367,3 +367,4 @@ Built by the **Top5Way** team.
 | Junior developers | Mitun, Tonmoy |
 
 - 2026-12-07: Packers get a popup (Bangla, beep, 30s pulse) on /packaging when an order they hold is cancelled or taken back (notification order_unpack_needed). Customer cancelled after handover: x-return-ask on the order page (orders.return-ask, orders.courier-told; orders.return_asked_* and courier_told_* columns; notification courier_return_needed to managers; a delivery after the ask alerts them too).
+- 2026-12-12: Returns To receive goes by the return day (last order_events move to returned/partial_delivered), newest first, a heading per day with its count; Receive button per row (return-open event opens the scan form); Returned on filter (from/to). Ad dollars has a Summary tab (s_from/s_to, this month by default): bought, taka, average rate, by vendor, ads spent from ad_spend_daily.bdt_cost.

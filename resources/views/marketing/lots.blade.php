@@ -39,7 +39,7 @@
     {{-- Tabs to look, one "Add transaction" button to add (owner 2026-12-02). Short tab names so a phone shows all three. --}}
     <div x-data="tabs('purchases')">
         <div class="flex flex-wrap items-end justify-between gap-2">
-            <x-tabs :tabs="['purchases' => [__('Purchases'), '#purchases'], 'vendors' => [__('Vendors'), '#vendors', $vendors->count() ?: null], 'transactions' => [__('Transactions'), '#transactions'], 'purposes' => [__('Purposes'), '#purposes'], 'deleted' => [__('Deleted'), '#deleted', $trash->count() ?: null], 'log' => [__('Log'), '#log']]" active="purchases" />
+            <x-tabs :tabs="['purchases' => [__('Purchases'), '#purchases'], 'summary' => [__('Summary'), '#summary'], 'vendors' => [__('Vendors'), '#vendors', $vendors->count() ?: null], 'transactions' => [__('Transactions'), '#transactions'], 'purposes' => [__('Purposes'), '#purposes'], 'deleted' => [__('Deleted'), '#deleted', $trash->count() ?: null], 'log' => [__('Log'), '#log']]" active="purchases" />
             @can('marketing.create')
                 <x-button type="button" size="sm" class="mb-3" @click="$dispatch('open-modal', 'add-transaction')">+ {{ __('Add transaction') }}</x-button>
             @endcan
@@ -102,6 +102,56 @@
         </section>
 
         {{-- Vendors: each with where we stand and their accounts; Edit opens a popup like Add vendor. --}}
+        {{-- Summary (owner 2026-12-12): any dates, this month unless chosen. Bought, by vendor, and what ads spent. --}}
+        @php $sm = $summary; $rateText = fn ($r) => $r === null ? '-' : '৳'.number_format($r, 2); @endphp
+        <section x-show="tab === 'summary'" x-cloak class="space-y-4">
+            <form method="GET" action="{{ route('usd-lots.index') }}#summary" x-ref="sf" @select-change="setTimeout(() => $refs.sf.requestSubmit(), 0)" class="flex flex-wrap items-center gap-2">
+                <x-date-range from-name="s_from" to-name="s_to" :from="$sm['from']" :to="$sm['to']" />
+                @if (request()->query('s_from') || request()->query('s_to'))
+                    <a href="{{ route('usd-lots.index') }}#summary" class="rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-600 hover:bg-gray-50">{{ __('Clear') }}</a>
+                @endif
+            </form>
+            <p class="text-sm text-gray-500">{{ __(':a to :b', ['a' => date('d M Y', strtotime($sm['from'])), 'b' => date('d M Y', strtotime($sm['to']))]) }}</p>
+            <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <div class="rounded-xl border border-gray-200 bg-white p-3"><p class="text-xs text-gray-500">{{ __('Dollars bought') }}</p><p class="text-lg font-semibold tabular-nums">{{ $usd($sm['usd']) }}</p><p class="text-xs text-gray-400">{{ trans_choice(':n purchase|:n purchases', $sm['n'], ['n' => $sm['n']]) }}</p></div>
+                <div class="rounded-xl border border-gray-200 bg-white p-3"><p class="text-xs text-gray-500">{{ __('Taka paid for them') }}</p><p class="text-lg font-semibold tabular-nums">{{ $tk($sm['bdt']) }}</p></div>
+                <div class="rounded-xl border border-gray-200 bg-white p-3"><p class="text-xs text-gray-500">{{ __('Average rate') }}</p><p class="text-lg font-semibold tabular-nums">{{ $rateText($sm['rate']) }}</p><p class="text-xs text-gray-400">{{ __('taka for one dollar') }}</p></div>
+                <div class="rounded-xl border border-gray-200 bg-white p-3"><p class="text-xs text-gray-500">{{ __('Spent on ads') }}</p><p class="text-lg font-semibold tabular-nums">{{ $usd($sm['spent']['usd']) }}</p>
+                    <p class="text-xs text-gray-500">{{ $tk($sm['spent']['bdt']) }} · {{ __('rate :r', ['r' => $rateText($sm['spent']['rate'])]) }}</p></div>
+            </div>
+            @if ($sm['spent']['unfunded'] > 0)
+                <p class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">{{ __(':u of this ad spend has no bought dollars behind it yet: its taka is counted at the last rate until a purchase is added.', ['u' => $usd($sm['spent']['unfunded'])]) }}</p>
+            @endif
+            @if ($sm['vendors']->isEmpty())
+                <div class="rounded-xl border border-dashed border-gray-300 bg-white p-8 text-center text-sm text-gray-500">{{ __('No dollars bought in these dates.') }}</div>
+            @else
+                <div class="overflow-hidden rounded-xl border border-gray-200 bg-white">
+                    <table class="w-full text-sm">
+                        <thead class="bg-gray-50 text-left text-xs text-gray-500"><tr>
+                            <th class="px-3 py-2 font-medium">{{ __('Vendor') }}</th><th class="px-3 py-2 text-right font-medium">{{ __('Dollars') }}</th>
+                            <th class="px-3 py-2 text-right font-medium">{{ __('Rate') }}</th><th class="px-3 py-2 text-right font-medium">{{ __('Taka') }}</th>
+                        </tr></thead>
+                        <tbody class="divide-y divide-gray-100">
+                            @foreach ($sm['vendors'] as $v)
+                                <tr>
+                                    <td class="px-3 py-2"><a href="{{ route('usd-lots.vendor', $v->id) }}" class="font-medium text-gray-900 hover:underline">{{ $v->name }}</a>
+                                        <p class="text-xs text-gray-400">{{ trans_choice(':n purchase|:n purchases', (int) $v->n, ['n' => (int) $v->n]) }}</p></td>
+                                    <td class="px-3 py-2 text-right tabular-nums">{{ $usd($v->usd) }}</td>
+                                    <td class="px-3 py-2 text-right tabular-nums">{{ $rateText($v->rate) }}
+                                        @if ((float) $v->low !== (float) $v->high)<p class="text-xs text-gray-400">{{ __('average of :a to :b', ['a' => number_format((float) $v->low, 2), 'b' => number_format((float) $v->high, 2)]) }}</p>@endif</td>
+                                    <td class="px-3 py-2 text-right tabular-nums">{{ $tk($v->bdt) }}</td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                        <tfoot class="border-t border-gray-200 font-semibold"><tr>
+                            <td class="px-3 py-2">{{ __('Total') }}</td><td class="px-3 py-2 text-right tabular-nums">{{ $usd($sm['usd']) }}</td>
+                            <td class="px-3 py-2 text-right tabular-nums">{{ $rateText($sm['rate']) }}</td><td class="px-3 py-2 text-right tabular-nums">{{ $tk($sm['bdt']) }}</td>
+                        </tr></tfoot>
+                    </table>
+                </div>
+            @endif
+        </section>
+
         <section x-show="tab === 'vendors'" x-cloak class="space-y-4">
             @can('marketing.create')
                 <div class="flex justify-end"><x-button type="button" size="sm" @click="$dispatch('open-modal', 'add-vendor')">+ {{ __('Add vendor') }}</x-button></div>

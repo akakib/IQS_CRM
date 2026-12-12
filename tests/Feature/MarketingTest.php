@@ -347,6 +347,49 @@ class MarketingTest extends TestCase
         $this->assertSame(50 * 125.0, $cost('2026-09-21'));
     }
 
+    /** Owner 2026-12-12: for any dates, dollars bought from several vendors at several rates, the taka, the average rate and what ads spent. */
+    public function test_the_summary_adds_up_dollars_bought_at_many_rates_for_the_dates_chosen(): void
+    {
+        $b = DB::table('ad_vendors')->insertGetId(['name' => 'T5 TEST Vendor B', 'is_active' => true]);
+        $c = DB::table('ad_vendors')->insertGetId(['name' => 'T5 TEST Vendor C', 'is_active' => true]);
+        $costs = app(AdCostService::class);
+        $buy = fn (int $v, float $usd, float $rate, string $d) => $costs->addLot(['vendor_id' => $v, 'purpose_id' => $this->purpose, 'purchased_on' => $d, 'usd' => $usd, 'rate' => $rate, 'due_date' => '2026-12-31'], $this->owner);
+        $buy($this->vendor, 100, 130, '2026-10-15'); // before the dates: left out of bought, but ads spend it first
+        $buy($this->vendor, 1000, 125, '2026-11-02');
+        $buy($this->vendor, 200, 126, '2026-11-30');
+        $buy($b, 500, 127, '2026-11-10');
+        $buy($c, 800, 126, '2026-11-01');
+        $buy($c, 100, 124, '2026-11-15');
+        $buy($c, 300, 128, '2026-11-20');
+        $buy($b, 999, 140, '2026-12-01'); // after the dates
+        $costs->saveSpend($this->account, '2026-11-20', ['spend_usd' => 150], 'manual');
+        $costs->saveSpend($this->account, '2026-12-01', ['spend_usd' => 10], 'manual');
+        $costs->rebuild();
+
+        $this->actingAs($this->owner)->get('/usd-lots?s_from=2026-11-01&s_to=2026-11-30')->assertOk()
+            ->assertSee('Summary')->assertSee('01 Nov 2026 to 30 Nov 2026')
+            // 2,900 dollars, 365,300 taka, 125.97 a dollar; 6 purchases at 6 rates.
+            ->assertSeeInOrder(['Dollars bought', '$2,900.00', '6 purchases', 'Taka paid for them', '৳365,300', 'Average rate', '৳125.97'])
+            // Ads spent 150: 100 of the October dollars at 130 and 50 of the first November ones (Vendor C, 1 Nov, 126).
+            ->assertSeeInOrder(['Spent on ads', '$150.00', '৳19,300', 'rate ৳128.67'])
+            // By vendor, most dollars first; a vendor with more than one rate says so.
+            ->assertSeeInOrder(['Dollar Bhai', '2 purchases', '$1,200.00', '৳125.17', 'average of 125.00 to 126.00', '৳150,200',
+                'T5 TEST Vendor C', '3 purchases', '$1,200.00', '৳126.33', 'average of 124.00 to 128.00', '৳151,600',
+                'T5 TEST Vendor B', '1 purchase', '$500.00', '৳127.00', '৳63,500', 'Total', '$2,900.00', '৳125.97', '৳365,300'])
+            ->assertDontSee('average of 127.00');
+
+        // Dates typed the wrong way round are turned round; a wrong date falls back to this month.
+        $this->get('/usd-lots?s_from=2026-11-30&s_to=2026-11-01')->assertSee('01 Nov 2026 to 30 Nov 2026')->assertSee('$2,900.00');
+        $this->get('/usd-lots?s_from=2026-11-31&s_to=junk')->assertOk()->assertSee(today()->startOfMonth()->format('d M Y').' to '.today()->format('d M Y'));
+        // One day: only that day's purchase; a day with nothing says so.
+        $this->get('/usd-lots?s_from=2026-11-15&s_to=2026-11-15')->assertSeeInOrder(['$100.00', '1 purchase', '৳12,400', '৳124.00']);
+        $this->get('/usd-lots?s_from=2026-11-16&s_to=2026-11-19')->assertSee('No dollars bought in these dates.')->assertSee('Average rate');
+        // Ad spend with no bought dollars behind it is said, not hidden.
+        $costs->saveSpend($this->account, '2026-11-21', ['spend_usd' => 5000], 'manual');
+        $costs->rebuild();
+        $this->get('/usd-lots?s_from=2026-11-01&s_to=2026-11-30')->assertSee('has no bought dollars behind it yet');
+    }
+
     public function test_spend_beyond_all_lots_is_flagged_unfunded(): void
     {
         $this->lot(10, 120, '2026-09-01');

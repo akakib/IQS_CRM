@@ -2,11 +2,16 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\ActivityLog;
 use App\Services\ActivityLogger;
 use App\Services\Marketing\AdCostService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
 /** Marketing > USD lots: dollars bought from vendors, what is left (FIFO) and what we still owe. */
@@ -95,11 +100,36 @@ class UsdLotController extends Controller
             'people' => DB::table('users')->pluck('name', 'id'),
             'trash' => DB::table('ad_dollar_trash as t')->leftJoin('ad_vendors as v', 'v.id', '=', 't.vendor_id')->leftJoin('users as u', 'u.id', '=', 't.deleted_by')
                 ->orderByDesc('t.id')->limit(200)->get(['t.*', 'v.name as vendor', 'u.name as by']),
-            'log' => \App\Models\ActivityLog::query()->where(fn ($q) => $q->where('action', 'like', 'usd_lot.%')->orWhere('action', 'like', 'vendor_payment.%')->orWhere('action', 'like', 'ad_vendor.%')->orWhere('action', 'like', 'dollar_purpose.%'))
+            'log' => ActivityLog::query()->where(fn ($q) => $q->where('action', 'like', 'usd_lot.%')->orWhere('action', 'like', 'vendor_payment.%')->orWhere('action', 'like', 'ad_vendor.%')->orWhere('action', 'like', 'dollar_purpose.%'))
                 ->with('actor:id,name')->orderByDesc('id')->paginate(30, ['*'], 'l_page')->withQueryString()->fragment('log'),
             'lotStatus' => $this->costs->lotStatuses(),
             'perPage' => $perPage,
+            'summary' => $this->summary($request),
         ]);
+    }
+
+    /**
+     * Summary tab (owner 2026-12-12): for any dates (this month unless chosen), the dollars bought, the taka they cost and
+     * the average rate, then the same by vendor; and the dollars ads spent in those dates with their taka (FIFO cost).
+     */
+    private function summary(Request $request): array
+    {
+        $day = fn ($v) => is_string($v) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $v) && strtotime($v) ? $v : null;
+        $from = $day($request->query('s_from')) ?? today()->startOfMonth()->toDateString();
+        $to = $day($request->query('s_to')) ?? today()->toDateString();
+        if ($from > $to) {
+            [$from, $to] = [$to, $from];
+        }
+        $vendors = DB::table('usd_lots as l')->join('ad_vendors as v', 'v.id', '=', 'l.vendor_id')->whereBetween('l.purchased_on', [$from, $to])
+            ->groupBy('l.vendor_id', 'v.name')->orderByDesc(DB::raw('SUM(l.usd)'))
+            ->selectRaw('l.vendor_id as id, v.name, COUNT(*) as n, SUM(l.usd) as usd, SUM(l.bdt_total) as bdt, MIN(l.rate) as low, MAX(l.rate) as high')->get();
+        $spent = DB::table('ad_spend_daily')->whereBetween('spend_date', [$from, $to])
+            ->selectRaw('COALESCE(SUM(spend_usd), 0) as usd, COALESCE(SUM(bdt_cost), 0) as bdt, COALESCE(SUM(unfunded_usd), 0) as unfunded')->first();
+        $rate = fn ($bdt, $usd) => (float) $usd > 0 ? round((float) $bdt / (float) $usd, 2) : null;
+
+        return ['from' => $from, 'to' => $to, 'vendors' => $vendors->each(fn ($v) => $v->rate = $rate($v->bdt, $v->usd)),
+            'usd' => (float) $vendors->sum('usd'), 'bdt' => (float) $vendors->sum('bdt'), 'n' => (int) $vendors->sum('n'), 'rate' => $rate($vendors->sum('bdt'), $vendors->sum('usd')),
+            'spent' => ['usd' => (float) $spent->usd, 'bdt' => (float) $spent->bdt, 'unfunded' => (float) $spent->unfunded, 'rate' => $rate($spent->bdt, $spent->usd)]];
     }
 
     /**
@@ -108,7 +138,7 @@ class UsdLotController extends Controller
      *
      * @return array<string, list<array<string, mixed>>>
      */
-    private function history(\Illuminate\Support\Collection $rows): array
+    private function history(Collection $rows): array
     {
         $lots = $rows->where('type', 'lot')->pluck('id')->all();
         $pays = $rows->where('type', '!=', 'lot')->pluck('id')->all();
@@ -116,7 +146,7 @@ class UsdLotController extends Controller
             return [];
         }
         $out = [];
-        $logs = \App\Models\ActivityLog::query()->with('actor:id,name')
+        $logs = ActivityLog::query()->with('actor:id,name')
             ->where(fn ($q) => $q->where(fn ($a) => $a->where('subject_type', 'usd_lot')->whereIn('subject_id', $lots ?: [0]))
                 ->orWhere(fn ($b) => $b->where('subject_type', 'vendor_payment')->whereIn('subject_id', $pays ?: [0])))
             ->orderBy('id')->get();
@@ -128,9 +158,9 @@ class UsdLotController extends Controller
     }
 
     /** One log row in plain words for the page: who, when, what, the changes and the reason. */
-    public static function logLine(\App\Models\ActivityLog $l): array
+    public static function logLine(ActivityLog $l): array
     {
-        $what = ['created' => __('Added'), 'updated' => __('Edited'), 'deleted' => __('Deleted'), 'restored' => __('Put back'), 'purged' => __('Deleted for good')][\Illuminate\Support\Str::after($l->action, '.')] ?? $l->action;
+        $what = ['created' => __('Added'), 'updated' => __('Edited'), 'deleted' => __('Deleted'), 'restored' => __('Put back'), 'purged' => __('Deleted for good')][Str::after($l->action, '.')] ?? $l->action;
         $names = ['purchased_on' => __('Date'), 'usd' => 'USD', 'rate' => __('Rate'), 'bdt_total' => __('Taka'), 'due_date' => __('Due date'), 'note' => __('Note'), 'amount_bdt' => __('Amount'),
             'paid_on' => __('Date'), 'payment_method_id' => __('Our account'), 'vendor_account_id' => __('Their account'), 'transaction_ref' => __('Transaction ID'), 'name' => __('Name'), 'phone' => __('Phone'),
             'opening_balance' => __('Old balance'), 'opening_on' => __('Balance date'), 'purpose_id' => __('Purpose'), 'type' => __('Type'), 'is_active' => __('In use')];
@@ -209,11 +239,11 @@ class UsdLotController extends Controller
             if (in_array($kind, self::MOBILE_KINDS, true)) {
                 $no = preg_replace('/\D/', '', $no);
                 if (! preg_match('/^01[3-9]\d{8}$/', $no)) {
-                    throw \Illuminate\Validation\ValidationException::withMessages(["accounts.$i.account_no" => __(':k number must be 11 digits, like 01712345678.', ['k' => self::ACCOUNT_KINDS[$kind]])]);
+                    throw ValidationException::withMessages(["accounts.$i.account_no" => __(':k number must be 11 digits, like 01712345678.', ['k' => self::ACCOUNT_KINDS[$kind]])]);
                 }
             }
             if ($kind === 'bank' && trim((string) ($a['bank_name'] ?? '')) === '') {
-                throw \Illuminate\Validation\ValidationException::withMessages(["accounts.$i.bank_name" => __('Write the bank name for the bank account.')]);
+                throw ValidationException::withMessages(["accounts.$i.bank_name" => __('Write the bank name for the bank account.')]);
             }
             $rows[] = ['id' => isset($a['id']) ? (int) $a['id'] : null, 'kind' => $kind, 'account_no' => $no,
                 'bank_name' => trim((string) ($a['bank_name'] ?? '')) ?: null, 'holder_name' => trim((string) ($a['holder_name'] ?? '')) ?: null,
@@ -272,7 +302,7 @@ class UsdLotController extends Controller
     {
         $data = $request->validate([
             'vendor_id' => ['required', 'integer', 'exists:ad_vendors,id'],
-            'purpose_id' => ['required', 'integer', \Illuminate\Validation\Rule::exists('dollar_purposes', 'id')->where('is_active', true)],
+            'purpose_id' => ['required', 'integer', Rule::exists('dollar_purposes', 'id')->where('is_active', true)],
             'purchased_on' => ['required', 'date', 'before_or_equal:today'],
             'usd' => ['required', 'numeric', 'min:1', 'max:1000000'],
             'rate' => ['required', 'numeric', 'min:50', 'max:500'],
@@ -326,7 +356,7 @@ class UsdLotController extends Controller
     /** A vendor's name or phone corrected. */
     public function updateVendor(Request $request, int $vendor): RedirectResponse
     {
-        $data = $request->validate(['name' => ['required', 'string', 'max:120', \Illuminate\Validation\Rule::unique('ad_vendors', 'name')->ignore($vendor)], 'phone' => ['nullable', 'regex:/^01[3-9]\d{8}$/']]);
+        $data = $request->validate(['name' => ['required', 'string', 'max:120', Rule::unique('ad_vendors', 'name')->ignore($vendor)], 'phone' => ['nullable', 'regex:/^01[3-9]\d{8}$/']]);
         $data += $this->opening($request);
         abort_unless(DB::table('ad_vendors')->where('id', $vendor)->exists(), 404);
         $accounts = $this->accountRows($request);
@@ -455,7 +485,7 @@ class UsdLotController extends Controller
     {
         try {
             $this->costs->trash('lot', $lot, $request->user());
-        } catch (\Illuminate\Validation\ValidationException $e) {
+        } catch (ValidationException $e) {
             return back()->with('error', collect($e->errors())->flatten()->first()); // used for ads already: said as a plain message
         }
 

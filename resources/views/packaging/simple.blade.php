@@ -143,6 +143,8 @@
                         <div x-show="open === {{ $o->id }}" x-cloak class="space-y-2 px-4 pb-3">
                             {{-- Who prepared the order (left) and when it was placed (right), owner 2026-11-29. --}}
                             <p class="flex justify-between gap-2 text-xs text-gray-500"><span>@if ($o->moderator ?? null){{ __('Prepared by') }} {{ $o->moderator }}@endif</span><span>{{ __('Placed') }} {{ \Illuminate\Support\Carbon::parse($o->created_at)->format('d M, g:i A') }}</span></p>
+                            {{-- The customer's note and the moderator's "For packer" note (owner 2026-12-13), as on the full page and the sheet. --}}
+                            @include('packaging._notes', ['o' => $o])
                             @foreach ($its as $i)
                                 <div class="flex items-center gap-3 rounded-xl border border-gray-200 px-2 py-1.5 text-sm text-gray-800"><x-product-thumb :src="$i->image_url" /><span class="min-w-0 flex-1">{{ $i->name_snapshot }}<span class="block"><b class="text-base text-gray-900">{{ $pack($i) }}</b> <span class="font-medium text-gray-600">· {{ $price($i) }}</span></span></span></div>
                             @endforeach
@@ -191,6 +193,7 @@
                         {{-- When the order was placed, top right (owner 2026-11-29), same words as the To pack list. --}}
                         <p class="shrink-0 text-right text-xs text-gray-500">{{ __('Placed') }}<br>{{ \Illuminate\Support\Carbon::parse($o->created_at)->format('d M, g:i A') }}</p>
                     </div>
+                    @if (trim((string) $o->customer_note) !== '' || trim((string) $o->packer_note) !== '')<div class="mt-3 space-y-2">@include('packaging._notes', ['o' => $o])</div>@endif
                     <div class="mt-3 flex flex-wrap gap-2">
                         @foreach ($its as $i)
                             <span class="flex w-full items-center gap-2 rounded-xl border border-gray-200 bg-white py-1 pl-1 pr-3 text-sm text-gray-800"><x-product-thumb :src="$i->image_url" /><span class="min-w-0 flex-1">{{ $i->name_snapshot }}<span class="block"><b class="text-base text-gray-900">{{ $pack($i) }}</b> <span class="font-medium text-gray-600">· {{ $price($i) }}</span></span></span></span>
@@ -204,7 +207,7 @@
                         @if (! $label || (! $printed && $label->printed_at))
                             <a href="{{ route('packaging.labels', ['orders' => $o->id]) }}" target="_blank" class="flex h-12 w-full items-center justify-center rounded-xl border-2 border-primary bg-white text-base font-semibold text-primary lg:w-auto lg:flex-1">{{ __('Print label') }}</a>
                         @else
-                            <button type="button" @click="pop = { no: @js($o->order_no), label: @js(strtoupper($label->barcode)), items: @js($popItems), url: @js(route('packaging.mark-done', $o->id)), repack: @js($repack), stale: @js($stale), what: @js($stale ? \Illuminate\Support\Str::before((string) ($changed[$o->id] ?? ''), ' · reason:') : ''), scanned: false, code: '' }; $nextTick(() => document.querySelector('#done-scan button[aria-label]')?.click())"
+                            <button type="button" @click="pop = { no: @js($o->order_no), label: @js(strtoupper($label->barcode)), items: @js($popItems), url: @js(route('packaging.mark-done', $o->id)), repack: @js($repack), stale: @js($stale), what: @js($stale ? \Illuminate\Support\Str::before((string) ($changed[$o->id] ?? ''), ' · reason:') : ''), note: @js(\App\Support\Phone::hideIn($o->customer_note)), packerNote: @js(\App\Support\Phone::hideIn($o->packer_note)), scanned: false, code: '' }; $nextTick(() => document.querySelector('#done-scan button[aria-label]')?.click())"
                                 @class(['lockable flex h-12 w-full items-center justify-center rounded-xl text-base font-semibold text-white lg:w-auto lg:flex-1', 'bg-red-600 hover:bg-red-700' => $repack, 'bg-primary hover:bg-primary-dark' => ! $repack])>
                                 {{-- Scan icon (owner 2026-11-29): Done opens the camera, the picture says so. --}}
                                 <svg class="mr-2 h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 8V5a1 1 0 011-1h3M16 4h3a1 1 0 011 1v3M20 16v3a1 1 0 01-1 1h-3M8 20H5a1 1 0 01-1-1v-3M8 9v6M11 9v6M14 9v6M17 9v6"/></svg>{{ $repack ? __('Repack done') : __('Packing Done') }}</button>
@@ -289,6 +292,8 @@
                         <p class="text-base font-semibold text-red-700">{{ __('This order was edited after the label was printed. Check every item.') }}</p>
                         <p x-show="pop.what" class="mt-1 text-sm text-red-800" x-text="pop.what"></p>
                     </div>
+                    <p x-show="pop.note" class="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-base font-medium text-amber-900">{{ __('Customer note') }}: <span x-text="pop.note"></span></p>
+                    <p x-show="pop.packerNote" class="mt-2 whitespace-pre-line rounded-xl bg-orange-50 px-3 py-2 text-base font-medium text-orange-900">{{ __('For packer') }}: <span x-text="pop.packerNote"></span></p>
                     <p class="mt-1 text-base font-medium text-gray-700">সব প্রোডাক্ট এই প্যাকেজে দেওয়া হয়েছে?</p>{{-- Bangla on purpose: the owner asked for the packer's two questions in Bangla (2026-11-28). --}}
                     <div class="mt-3 divide-y divide-gray-100 rounded-xl border border-gray-200">
                         <template x-for="(i, n) in pop.items" :key="n">

@@ -247,6 +247,26 @@ class PackagingTest extends TestCase
         $this->actingAs($this->desk)->get('/packaging')->assertSee('Repack')->assertSee('On hold')->assertSee('Mine');
     }
 
+    public function test_a_packer_sees_the_customer_note_and_the_for_packer_note_on_their_page_and_in_done(): void
+    {
+        $a = $this->booked('01811111111', [['variant_id' => $this->dates->id, 'qty' => 1]]);
+        $b = $this->booked('01822222222', [['variant_id' => $this->nuts->id, 'qty' => 1]]);
+        DB::table('orders')->where('id', $a->id)->update(['customer_note' => 'Gift wrap please, call 01712-345678', 'packer_note' => "Two separate packets\nNo bill inside"]);
+
+        // To pack: the notes inside the opened order, the phone hidden; an order without notes shows none.
+        $this->actingAs($this->packer)->get('/packaging?show=all')->assertOk()
+            ->assertSee('Customer note: Gift wrap please, call')->assertSee('For packer: Two separate packets', false)
+            ->assertDontSee('01712-345678')->assertSeeInOrder([$a->order_no, 'Customer note', $b->order_no]);
+        $this->assertSame(2, substr_count($this->get('/packaging?show=all')->getContent(), 'Customer note: ')); // the one order's, and the Done popup's (empty until a scan)
+
+        // Ongoing: on the card above the items, and in the Done popup after the scan.
+        $this->post(route('packaging.next-batch'));
+        $this->get(route('packaging.labels', ['orders' => $a->id.','.$b->id]));
+        $page = $this->get('/packaging?show=ongoing')->assertSee('Customer note: Gift wrap please, call')->assertSee('x-text="pop.note"', false)
+            ->assertSee('x-text="pop.packerNote"', false)->assertDontSee('01712-345678');
+        $this->assertStringContainsString('Gift wrap please, call', html_entity_decode($page->getContent()));
+    }
+
     public function test_a_sticker_has_the_full_address_the_district_by_name_and_no_phone(): void
     {
         $a = $this->booked('01811111111', [['variant_id' => $this->dates->id, 'qty' => 1]]);

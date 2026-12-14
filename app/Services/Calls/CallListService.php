@@ -294,6 +294,37 @@ class CallListService
         return ($recording ? $audio : $image)[$mime] ?? null;
     }
 
+    /**
+     * An order made after the call was saved as Ordered (owner 2026-12-14: callers saved the call first, then made the
+     * order a few minutes later, so the order was never counted): the same caller's latest call with this customer,
+     * saved as Ordered within the last two hours and with no order yet, gets it, and the order keeps the call in its history.
+     */
+    public function linkLater(Order $order, User $user): bool
+    {
+        if (! $order->customer_id) {
+            return false;
+        }
+        $since = now()->subHours(2);
+        $call = DB::table('customer_calls as cc')->join('call_list_items as i', 'i.id', '=', 'cc.call_list_item_id')
+            ->where('i.customer_id', $order->customer_id)->where('i.outcome', 'ordered')->whereNull('i.order_id')
+            ->where('cc.user_id', $user->id)->where('cc.ended_at', '>=', $since)->whereNull('cc.order_id')
+            ->orderByDesc('cc.id')->first(['cc.id', 'cc.call_list_item_id', 'cc.note', 'cc.satisfaction']);
+        if (! $call || DB::table('call_list_items')->where('order_id', $order->id)->exists()) {
+            return false;
+        }
+
+        return DB::transaction(function () use ($call, $order, $user) {
+            if (! DB::table('call_list_items')->where('id', $call->call_list_item_id)->whereNull('order_id')->update(['order_id' => $order->id, 'updated_at' => now()])) {
+                return false;
+            }
+            DB::table('customer_calls')->where('id', $call->id)->update(['order_id' => $order->id]);
+            app(OrderService::class)->note($order, 'call', __('Called from a call list').': '.$call->note, $user,
+                ['customer_call_id' => $call->id, 'call_outcome' => 'ordered', 'satisfaction' => $call->satisfaction]);
+
+            return true;
+        });
+    }
+
     /** An order made in the popup during this call: linked at once. Tells whether it was still this person's number. */
     public function linkOrder(int $itemId, int $orderId, User $user): bool
     {

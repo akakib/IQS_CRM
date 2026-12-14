@@ -155,6 +155,66 @@ class CallListTest extends TestCase
         $this->assertNotSame($item->id, $this->item($this->rakin, $list)->id);
     }
 
+    public function test_an_order_made_after_the_call_was_saved_as_ordered_is_linked_and_counted_on_the_calls_day(): void
+    {
+        (new CatalogSeeder)->run();
+        (new OrderConfigSeeder)->run();
+        OrderStatus::forget();
+        Product::factory()->withVariant(700)->create(['name' => 'Ajwa Dates']);
+        $orders = $this->role(['orders.create', 'orders.view', 'orders.edit'], [], 'Orders')->id;
+        $this->rakin->roles()->attach($orders);
+        $this->pranta->roles()->attach($orders);
+        $list = $this->makeList([$this->rakin, $this->pranta]);
+        $make = fn ($item) => $this->post(route('orders.store'), ['channel' => 'phone', 'ad_source' => 'organic', 'phone' => $item->phone, 'name' => $item->name, 'address_line' => 'Road 1',
+            'items' => [['variant_id' => ProductVariant::first()->id, 'qty' => 1]]]);
+
+        // Saved as Ordered first, the order made a few minutes after: linked, and the order keeps the call.
+        $this->actingAs($this->rakin)->get(route('calls.work', $list));
+        $a = $this->item($this->rakin, $list);
+        $this->post(route('calls.record', [$list, $a->id]), ['outcome' => 'ordered', 'satisfaction' => 100, 'note' => 'Wants two', 'proof' => $this->fakeFile('a.m4a', 10)])->assertSessionHasNoErrors();
+        $this->assertNull(DB::table('call_list_items')->find($a->id)->order_id);
+        $make($a);
+        $first = (int) DB::table('orders')->max('id');
+        $this->assertSame($first, DB::table('call_list_items')->find($a->id)->order_id);
+        $this->assertSame($first, DB::table('customer_calls')->where('call_list_item_id', $a->id)->value('order_id'));
+        $this->assertDatabaseHas('order_notes', ['order_id' => $first, 'note_type' => 'call']);
+        // A second order for the same customer is not linked again.
+        $make($a);
+        $this->assertSame(1, DB::table('call_list_items')->whereNotNull('order_id')->count());
+
+        // Not linked: another person's order, an order after two hours, a call saved as Talked.
+        $this->get(route('calls.work', $list));
+        $b = $this->item($this->rakin, $list);
+        $this->post(route('calls.record', [$list, $b->id]), ['outcome' => 'ordered', 'satisfaction' => 100, 'proof' => $this->fakeFile('b.m4a', 10)]);
+        $this->actingAs($this->pranta);
+        $make($b);
+        $this->assertNull(DB::table('call_list_items')->find($b->id)->order_id);
+        DB::table('customer_calls')->where('call_list_item_id', $b->id)->update(['ended_at' => now()->subHours(3)]);
+        $this->actingAs($this->rakin);
+        $make($b);
+        $this->assertNull(DB::table('call_list_items')->find($b->id)->order_id);
+        $this->get(route('calls.work', $list));
+        $c = $this->item($this->rakin, $list);
+        $this->post(route('calls.record', [$list, $c->id]), ['outcome' => 'answered', 'satisfaction' => 50, 'proof' => $this->fakeFile('c.m4a', 10)]);
+        $make($c);
+        $this->assertNull(DB::table('call_list_items')->find($c->id)->order_id);
+
+        // The Overview counts it on the call's day: all days 1, a week without that call 0, the call's day 1; Numbers agree.
+        $total = (float) DB::table('orders')->where('id', $first)->value('grand_total');
+        DB::table('customer_calls')->where('call_list_item_id', $a->id)->update(['started_at' => now()->subDays(10)]);
+        $all = $this->actingAs($this->owner)->get(route('calls.lists.show', $list))->assertOk()->viewData('overview');
+        $this->assertSame([1, $total], [$all['orders'], $all['sold']]);
+        $week = ['from' => now()->subDays(6)->toDateString(), 'to' => now()->toDateString()];
+        $res = $this->get(route('calls.lists.show', [$list] + $week));
+        $this->assertSame([0, 0.0], [$res->viewData('overview')['orders'], $res->viewData('overview')['sold']]);
+        $this->assertSame([], $this->get(route('calls.lists.show', [$list, 'tab' => 'numbers', 'flag' => 'ordered'] + $week))->viewData('numbers')->getCollection()->pluck('id')->all());
+        $day = ['from' => now()->subDays(10)->toDateString(), 'to' => now()->subDays(10)->toDateString()];
+        $res = $this->get(route('calls.lists.show', [$list] + $day));
+        $this->assertSame(1, $res->viewData('overview')['orders']);
+        $this->assertSame(1, (int) $res->viewData('overview')['people']->firstWhere('user_id', $this->rakin->id)->orders);
+        $this->assertSame([$a->id], $this->get(route('calls.lists.show', [$list, 'tab' => 'numbers', 'flag' => 'ordered'] + $day))->viewData('numbers')->getCollection()->pluck('id')->all());
+    }
+
     public function test_overview_by_dates_and_downloads_of_what_is_filtered(): void
     {
         $list = $this->makeList([$this->rakin]);

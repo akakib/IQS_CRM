@@ -188,6 +188,10 @@ class OrderController extends Controller
         $message = __('Order :no created.', ['no' => $order->order_no]);
         // Taken during a call from a call list: linked to that call, and the caller stays on the call.
         $linked = ! empty($data['call_item']) && app(CallListService::class)->linkOrder((int) $data['call_item'], $order->id, $request->user());
+        // Or made after the call was saved as Ordered: linked to that call all the same.
+        if (! $linked && empty($data['call_item'])) {
+            app(CallListService::class)->linkLater($order, $request->user());
+        }
         // Made from the New order popup (Communication): the page behind it goes to Order management.
         if ($request->boolean('embed')) {
             if (empty($data['call_item'])) {

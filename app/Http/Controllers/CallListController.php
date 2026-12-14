@@ -246,7 +246,8 @@ class CallListController extends Controller
             ->when($f['mood'] === 'unhappy', fn ($q) => $q->where('i.satisfaction', '<', 50))
             ->when($f['mood'] === 'okay', fn ($q) => $q->where('i.satisfaction', 50))
             ->when($f['mood'] === 'happy', fn ($q) => $q->where('i.satisfaction', '>', 50))
-            ->when($f['flag'] === 'ordered', fn ($q) => $q->whereNotNull('i.order_id'))
+            // Ordered: with a date range, only the orders got on a call in it (the Overview's number).
+            ->when($f['flag'] === 'ordered', fn ($q) => $ranged ? $q->whereIn('i.order_id', $this->callsInRange($list, $f)->whereNotNull('cc.order_id')->select('cc.order_id')) : $q->whereNotNull('i.order_id'))
             ->when($f['flag'] === 'earlier', fn ($q) => $q->whereExists(fn ($e) => $e->selectRaw('1')->from('customer_calls as cc')->whereColumn('cc.call_list_item_id', 'i.id')->where('cc.proof_old', true)))
             ->when($f['sort'] === 'recent', fn ($q) => $q->orderByRaw('i.attempts = 0')->orderByDesc('i.updated_at'))
             ->when($f['sort'] === 'name', fn ($q) => $q->orderBy('i.name'))
@@ -270,7 +271,8 @@ class CallListController extends Controller
                 .($f['from'] !== '' ? " AND c2.started_at >= '".$f['from']." 00:00:00'" : '').($f['to'] !== '' ? " AND c2.started_at <= '".$f['to']." 23:59:59'" : '').')')
             ->pluck('cc.satisfaction');
         $items = (clone $calls)->distinct()->pluck('cc.call_list_item_id');
-        $orders = DB::table('call_list_items as i')->join('orders as o', 'o.id', '=', 'i.order_id')->whereIn('i.id', $items);
+        // Orders counted on the day of the call that got them (owner 2026-12-14): a date range shows exactly the orders of its calls.
+        $orders = DB::table('orders as o')->whereIn('o.id', (clone $calls)->whereNotNull('cc.order_id')->select('cc.order_id'));
         $topics = [];
         foreach (DB::table('call_list_items')->whereIn('id', $items)->whereNotNull('topics')->pluck('topics') as $t) {
             foreach (json_decode((string) $t, true) ?: [] as $k => $v) {
@@ -278,7 +280,7 @@ class CallListController extends Controller
             }
         }
         $people = (clone $calls)->join('users as u', 'u.id', '=', 'cc.user_id')->groupBy('cc.user_id', 'u.name')
-            ->selectRaw("cc.user_id, u.name, COUNT(*) as calls, SUM(CASE WHEN cc.outcome = 'answered' THEN 1 ELSE 0 END) as talked, AVG(cc.satisfaction) as sat, COUNT(DISTINCT i.order_id) as orders")
+            ->selectRaw("cc.user_id, u.name, COUNT(*) as calls, SUM(CASE WHEN cc.outcome = 'answered' THEN 1 ELSE 0 END) as talked, AVG(cc.satisfaction) as sat, COUNT(DISTINCT cc.order_id) as orders")
             ->orderByDesc('calls')->get();
 
         return [

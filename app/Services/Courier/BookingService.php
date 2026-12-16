@@ -6,6 +6,8 @@ use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Models\User;
 use App\Services\Courier\Data\BookingRequest;
+use App\Services\NotificationService;
+use App\Services\Orders\DeskService;
 use App\Services\Orders\OrderService;
 use App\Services\Orders\OrderStateMachine;
 use Illuminate\Support\Facades\DB;
@@ -18,7 +20,7 @@ use Illuminate\Support\Facades\DB;
  */
 class BookingService
 {
-    public function __construct(private CourierManager $courier, private OrderStateMachine $machine, private OrderService $orders, private \App\Services\NotificationService $notifications) {}
+    public function __construct(private CourierManager $courier, private OrderStateMachine $machine, private OrderService $orders, private NotificationService $notifications) {}
 
     /**
      * @param  list<int>  $orderIds
@@ -34,6 +36,14 @@ class BookingService
         // Same trial: a fixed address instead of the customer's (empty: the real address).
         $testAddress = trim((string) settings('courier.test_address'));
         $result = ['booked' => [], 'failed' => [], 'kind' => []];
+        // An address the courier cannot take is not sent at all: it fails at once with what to do (addressProblem).
+        foreach ($orders as $no => $o) {
+            if ($problem = self::addressProblem($o)) {
+                $result['failed'][$no] = $problem;
+                $result['kind'][$no] = 'rejected';
+                $orders->forget($no);
+            }
+        }
 
         // The courier takes each invoice once: after a deleted parcel the order is booked as IQ10007-2.
         $invoices = $orders->mapWithKeys(fn (Order $o) => [$o->order_no => self::invoiceFor($o)]);
@@ -45,7 +55,7 @@ class BookingService
             // A mark ending in "_" joins the name (crm_Name); any other mark is followed by a space (T_CRM Name).
             recipientName: $prefix === '' ? $o->ship_name : (str_ends_with($prefix, '_') ? $prefix : $prefix.' ').$o->ship_name,
             recipientPhone: $o->ship_phone,
-            recipientAddress: $testAddress !== '' ? $testAddress : collect([$o->ship_address, $o->ship_thana, $o->ship_district])->filter()->join(', '),
+            recipientAddress: $testAddress !== '' ? $testAddress : self::addressFor($o),
             codAmount: (float) $o->cod_amount,
             note: trim((isset($takeBack[$o->id]) ? __('EXCHANGE: take the old item back from the customer.').' ' : '').($hotline ? __('Any problem: call :h', ['h' => $hotline]) : '')) ?: null,
         ))->values()->all();
@@ -120,11 +130,37 @@ class BookingService
         $this->notifications->send('courier_cancel_needed', __('Delete :no at the courier', ['no' => $order->order_no]),
             __('The courier created CN :cn while the order was moved to :s. Delete it in the courier panel and press "Deleted" on the order, or move the order on to packaging.', ['cn' => $cn, 's' => $status]), [
                 'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'priority' => 'urgent',
-                'user_ids' => array_values(array_unique(array_filter([$order->moderator_id, ...app(\App\Services\Orders\DeskService::class)->managerIds()]))),
+                'user_ids' => array_values(array_unique(array_filter([$order->moderator_id, ...app(DeskService::class)->managerIds()]))),
             ]);
     }
 
     /** The invoice sent to the courier: the order number, plus -2, -3 after a parcel was deleted at the courier. */
+    /**
+     * The longest address Steadfast takes, in bytes (a Bangla letter is 3). Past about 510 it answers only
+     * "HTTP 500 Server Error": IQ13400 on 2026-12-16 was refused three times at 520 and booked at once when
+     * shortened; the longest ever taken was 504.
+     */
+    public const MAX_ADDRESS_BYTES = 500;
+
+    /** The address as the courier gets it. */
+    public static function addressFor(Order $order): string
+    {
+        return collect([$order->ship_address, $order->ship_thana, $order->ship_district])->filter()->join(', ');
+    }
+
+    /** Why the courier cannot take this order's address, in words the moderator can act on; null when it is fine. */
+    public static function addressProblem(Order $order): ?string
+    {
+        if (trim((string) settings('courier.test_address')) !== '') {
+            return null; // the trial address goes out instead
+        }
+        $over = strlen(self::addressFor($order)) - self::MAX_ADDRESS_BYTES;
+
+        return $over > 0
+            ? __('The address is too long for the courier. Make it at least :n letters shorter in Edit order (the same thing is often written twice), then send it again.', ['n' => (int) ceil($over / 3)])
+            : null;
+    }
+
     public static function invoiceFor(Order $order): string
     {
         $deleted = DB::table('shipments')->where('order_id', $order->id)->whereNotNull('cancelled_at')->count();

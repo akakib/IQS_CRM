@@ -528,7 +528,7 @@ class DeskController extends Controller
                 break;
             default: // send
                 $this->desk->sendToPackaging($order, $user);
-                $message = __(':no sent to packaging. Booking the courier…', ['no' => $order->order_no]);
+                $message = __(':no: booking the courier. It goes to packaging when the booking is done.', ['no' => $order->order_no]);
         }
 
         // New orders first (owner 2026-12-12): done with a Call again order while a new one waits in Call, Call opens next.

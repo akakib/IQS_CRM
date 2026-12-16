@@ -718,6 +718,31 @@ class DeskTest extends TestCase
         $g = $confirmed();
         $machine->transition($g->fresh(), 'hold', $this->mahim, 'user', (int) DB::table('status_reasons')->where('reason_type', 'hold')->value('id'));
         $this->assertSame('none', $g->fresh()->booking_state);
+
+        // 9. An address the courier cannot take (IQ13400, 2026-12-16: 520 bytes, Steadfast said only "Server Error"):
+        // not sent, Booking failed at once with what to do; Send to packaging says it at the click and nothing is queued.
+        Cache::forget('fake-courier:fail');
+        $h = $confirmed();
+        DB::table('orders')->where('id', $h->id)->update(['ship_address' => str_repeat('ক', 170), 'ship_thana' => null, 'ship_district' => null, 'booking_state' => 'queued']);
+        $desk->runBookings([$h->id]);
+        $this->assertSame('failed', $h->fresh()->booking_state);
+        $this->assertSame(1, $h->fresh()->booking_attempts);
+        $this->assertStringContainsString('The address is too long for the courier. Make it at least 4 letters shorter', $h->fresh()->booking_error);
+        $this->assertSame(0, DB::table('shipments')->where('order_id', $h->id)->count());
+        try {
+            $desk->sendToPackaging($h->fresh(), $this->mahim);
+            $this->fail('Too long an address is refused at the click');
+        } catch (ValidationException $e) {
+            $this->assertStringContainsString('too long for the courier', $e->getMessage());
+        }
+        $this->assertSame('failed', $h->fresh()->booking_state);
+        // Shortened: it goes, and the note no longer says it is in packaging before the booking is done.
+        DB::table('orders')->where('id', $h->id)->update(['ship_address' => str_repeat('ক', 166)]);
+        $desk->sendToPackaging($h->fresh(), $this->mahim);
+        $this->assertDatabaseHas('order_notes', ['order_id' => $h->id, 'body' => 'Booking the courier ('.$this->mahim->name.'). It goes to packaging when the booking is done.']);
+        $desk->runBookings([$h->id]);
+        $this->assertSame(1, DB::table('shipments')->where('order_id', $h->id)->count());
+        $this->assertSame('ready_for_packaging', $this->key($h->fresh()));
     }
 
     public function test_booked_by_mistake_goes_back_to_call_and_never_gets_a_second_parcel(): void

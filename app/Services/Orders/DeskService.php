@@ -806,6 +806,10 @@ class DeskService
         if (OrderStatus::map()[$order->status_id]['key'] !== 'confirmed') {
             throw ValidationException::withMessages(['order' => __('Only a confirmed order can go to packaging.')]);
         }
+        // Said at the click, not after three tries (owner 2026-12-16).
+        if ($problem = BookingService::addressProblem($order)) {
+            throw ValidationException::withMessages(['order' => $problem]);
+        }
         // Only one click wins: the state must still be "not sent" (or "failed" for a retry) at the moment of the update.
         $queued = DB::table('orders')->where('id', $order->id)->whereIn('booking_state', ['none', 'failed'])->update([
             'booking_state' => 'queued', 'booking_attempts' => 0, 'booking_error' => null, 'book_after' => null, 'booking_claim' => null, 'booking_claimed_at' => null,
@@ -814,7 +818,7 @@ class DeskService
         if (! $queued) {
             return; // already on its way
         }
-        $this->orders->note($order, 'courier', __('Sent to packaging by :n. Booking the courier…', ['n' => $user->name]), $user);
+        $this->orders->note($order, 'courier', __('Booking the courier (:n). It goes to packaging when the booking is done.', ['n' => $user->name]), $user);
 
         $orderId = $order->id;
         $userId = $user->id;

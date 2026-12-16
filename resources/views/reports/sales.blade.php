@@ -37,7 +37,9 @@
         items: {{ \Illuminate\Support\Js::from($items) }},
         get max() { return Math.max(1, ...this.bars.map(b => b[this.metric])) },
         get top() { const k = this.itemMetric; return [...this.items].sort((a, b) => b[k] - a[k]).slice(0, 15) },
-        barText(b) { const v = b[this.metric]; return ! v ? '' : this.metric === 'money' ? (v >= 1000 ? (v / 1000).toFixed(@js($by === 'hour' ? 0 : 1)) + 'k' : Math.round(v)) : v },
+        {{-- Short numbers over the bars so they never run into each other (owner 2026-12-16): 229k, 2.2M, 676 kg, 56.3 kg; the exact amount is in the bar's popup. --}}
+        barText(b) { const v = b[this.metric]; if (! v) return ''; if (this.metric === 'money') return v >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : v >= 1000 ? Math.round(v / 1000) + 'k' : Math.round(v); if (this.metric === 'kg') return v >= 100 ? Math.round(v) : Math.round(v * 10) / 10; return v },
+        axisText: @js(['orders' => __('Orders'), 'money' => __('BDT'), 'kg' => __('kg')]),
         async show(params, title) {
             this.params = params; this.q = ''; this.page = 1; this.pages = 1;
             this.title = title; this.order = null; this.html = ''; this.pop = true;
@@ -244,16 +246,21 @@
                 @endforeach
             </div>
         </div>
-        <div class="flex h-52 items-end {{ $by === 'hour' ? 'gap-0.5' : 'gap-1.5 overflow-x-auto' }} border-b border-gray-200 pb-6 pt-2">
+        {{-- Every bar at least 2rem wide (a month 3.5rem) so its number fits; more bars than the screen holds scroll sideways. --}}
+        <div class="flex h-52 items-end gap-1.5 overflow-x-auto border-b border-gray-200 pb-6 pt-2">
             <template x-for="b in bars" :key="b.key">
-                <button type="button" @click="show({ day: b.key }, b.title)" :aria-label="b.title" class="group relative flex h-full {{ $by === 'hour' ? 'min-w-0' : 'min-w-[1.4rem]' }} flex-1 flex-col items-center justify-end">
-                    <span class="mb-0.5 text-[10px] tabular-nums text-gray-500" x-text="barText(b)"></span>
+                <button type="button" @click="show({ day: b.key }, b.title)" :aria-label="b.title" class="group relative flex h-full {{ $by === 'month' ? 'min-w-[3.5rem]' : 'min-w-[2rem]' }} flex-1 flex-col items-center justify-end">
+                    <span class="mb-0.5 whitespace-nowrap text-[11px] font-semibold tabular-nums text-gray-700" x-text="barText(b)"></span>
                     <span class="w-full max-w-9 rounded-t-md group-hover:ring-2 group-hover:ring-primary group-hover:ring-offset-1" :class="b[metric] ? 'bg-primary' : 'bg-gray-200'" :style="`height: ${Math.max(2, b[metric] / max * 150)}px`"></span>
                     <span class="absolute -bottom-5 whitespace-nowrap text-[10px] text-gray-500" x-text="b.label"></span>
                 </button>
             </template>
         </div>
-        <p class="mt-2 text-xs text-gray-500">{{ __('Tap a bar for its orders.') }}</p>
+        {{-- What the two axes are: Orders / BDT / kg against Hour / Day / Month (owner 2026-12-16). --}}
+        <p class="mt-2 flex items-center justify-between gap-2 text-xs">
+            <span class="font-semibold text-gray-900" x-text="axisText[metric] + ' vs ' + @js(['hour' => __('Hour'), 'month' => __('Month')][$by] ?? __('Day'))"></span>
+            <span class="text-gray-400">{{ __('Tap a bar for its orders') }}</span>
+        </p>
     </section>
     @endif
 

@@ -58,7 +58,7 @@ class SalesReportController extends Controller
             $key = $from.' '.sprintf('%02d', $h);
             $r = $found[$key] ?? null;
 
-            return ['key' => $key, 'label' => $h % 3 === 0 ? $hourName($h) : '', 'title' => $start->format('d M').', '.$hourName($h).' to '.$hourName(($h + 1) % 24),
+            return ['key' => $key, 'label' => $hourName($h), 'title' => $start->format('d M').', '.$hourName($h).' to '.$hourName(($h + 1) % 24),
                 'orders' => $r->orders ?? 0, 'money' => $r->money ?? 0, 'kg' => round(($r->grams ?? 0) / 1000, 2)];
         }) : collect(CarbonPeriod::create($from, $by === 'month' ? '1 month' : '1 day', $by === 'month' ? Carbon::parse($to)->startOfMonth() : $to))
             ->map(function ($d) use ($found, $by) {

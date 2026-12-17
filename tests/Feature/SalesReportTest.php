@@ -99,7 +99,8 @@ class SalesReportTest extends TestCase
         $this->get(route('sales-report.orders', ['channel' => 'whatsapp']))->assertOk()->assertSee('Steadfast: In review');
         // One day picked: the chart is by hour, and an hour's bar opens that hour's orders. More days: by day.
         // The line under the chart names its axes: Orders / BDT / kg vs Hour, Day or Month.
-        $this->get(route('sales-report.index', ['tab' => 'time']))->assertSee('Confirmed by hour')->assertDontSee('Confirmed by day')->assertSee("' vs ' + 'Hour'", false)->assertSee('Tap a bar for its orders');
+        $this->get(route('sales-report.index', ['tab' => 'time']))->assertSee('Confirmed by hour')->assertDontSee('Confirmed by day')->assertSee("' vs ' + 'Hour'", false)->assertSee('Tap a bar for its orders')
+            ->assertSee('label\u0022:\u00221am', false)->assertSee('label\u0022:\u002211pm', false); // every hour has its name under its bar (owner 2026-12-17)
         $this->get(route('sales-report.index', ['tab' => 'time', 'from' => today()->subDay()->toDateString(), 'to' => today()->toDateString()]))->assertSee('Confirmed by day')->assertSee('By day')->assertSee("' vs ' + 'Day'", false);
         $this->get(route('sales-report.orders', ['day' => today()->toDateString().' '.now()->format('H')]))->assertOk()->assertSee('3 orders');
         $this->get(route('sales-report.orders', ['day' => today()->toDateString().' '.now()->addHours(2)->format('H')]))->assertOk()->assertSee('No orders.');

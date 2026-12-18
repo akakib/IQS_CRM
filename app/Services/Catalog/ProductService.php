@@ -4,6 +4,10 @@ namespace App\Services\Catalog;
 
 use App\Models\Product;
 use App\Models\ProductVariant;
+use App\Models\User;
+use App\Services\NotificationService;
+use App\Services\Orders\AvailabilityEffects;
+use App\Support\Units;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -51,8 +55,8 @@ class ProductService
         $data = Arr::only($data, (new Product)->getFillable());
         if ($given) {
             // Only the packs the app knows, with an amount and what it is of; a row left empty is no pack.
-            $data['packs'] = collect((array) $data['packs'])->only(\App\Support\Units::PACKS)
-                ->filter(fn ($p) => is_array($p) && (float) ($p['qty'] ?? 0) > 0 && in_array($p['of'] ?? null, \App\Support\Units::PACK_OF, true))
+            $data['packs'] = collect((array) $data['packs'])->only(Units::PACKS)
+                ->filter(fn ($p) => is_array($p) && (float) ($p['qty'] ?? 0) > 0 && in_array($p['of'] ?? null, Units::PACK_OF, true))
                 ->map(fn ($p) => ['qty' => round((float) $p['qty'], 3), 'of' => $p['of']])->all() ?: null;
         }
         $data['slug'] = $this->uniqueSlug($data['slug'] ?? null ?: ($data['name'] ?? $product->name), $product->id);
@@ -109,7 +113,7 @@ class ProductService
             [$variant->size_qty, $variant->size_unit] = $row['size_unit'] !== 'none' && (float) ($row['size_qty'] ?? 0) > 0
                 ? [(float) $row['size_qty'], $row['size_unit']] : [null, 'pc'];
         } elseif (! $variant->exists || $variant->size_unit === null || $oldName !== $variant->name) {
-            [$variant->size_qty, $variant->size_unit] = \App\Support\Units::sizeFromName($variant->name === 'Default' ? null : $variant->name, $product->name) ?? [null, null];
+            [$variant->size_qty, $variant->size_unit] = Units::sizeFromName($variant->name === 'Default' ? null : $variant->name, $product->name) ?? [null, null];
         }
         // Made of another size of this product (a full box of 42 pieces): that size's stock is taken. Not of itself,
         // and not of a size that is itself made of another (one step only). Sent only by the product page.
@@ -178,9 +182,9 @@ class ProductService
                         'source' => $source, 'user_id' => $userId, 'note' => $note, 'created_at' => now(),
                     ]);
                     $this->sync->queue($variant->id, ['stock_status']);
-                    app(\App\Services\Orders\AvailabilityEffects::class)->changed($variant->id, $from, $status);
+                    app(AvailabilityEffects::class)->changed($variant->id, $from, $status);
                     $changed++;
-                    $names[] = trim(($variant->product?->name ?? '').($variant->name !== 'Default' ? ' · '.$variant->name : ''));
+                    $names[] = Units::itemName($variant->product?->name, $variant->name);
                 }
             }
         });
@@ -202,8 +206,8 @@ class ProductService
             default => $n === 1 ? __('Back in stock: :i', ['i' => $names[0]]) : __(':n items back in stock', ['n' => $n]),
         };
         $body = $n === 1 ? null : implode(', ', array_slice($names, 0, 5)).($n > 5 ? ' '.__('and :m more', ['m' => $n - 5]) : '');
-        app(\App\Services\NotificationService::class)->send('stock_changed', $title, $body, [
-            'user_ids' => \App\Models\User::where('is_active', true)->pluck('id')->all(),
+        app(NotificationService::class)->send('stock_changed', $title, $body, [
+            'user_ids' => User::where('is_active', true)->pluck('id')->all(),
             'except_user_ids' => array_filter([$userId]),
         ]);
     }

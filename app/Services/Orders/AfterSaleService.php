@@ -7,6 +7,7 @@ use App\Models\OrderStatus;
 use App\Models\User;
 use App\Services\Catalog\StockService;
 use App\Services\NotificationService;
+use App\Support\Units;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -471,7 +472,7 @@ class AfterSaleService
                 throw ValidationException::withMessages(['items' => __('A product added to the exchange no longer exists.')]);
             }
             if ($v->availability_status === 'out_of_stock') {
-                throw ValidationException::withMessages(['items' => __(':p is out of stock.', ['p' => $v->name.($v->variant !== 'Default' ? ' · '.$v->variant : '')])]);
+                throw ValidationException::withMessages(['items' => __(':p is out of stock.', ['p' => Units::itemName($v->name, $v->variant)])]);
             }
         }
 
@@ -501,7 +502,7 @@ class AfterSaleService
             $names = DB::table('product_variants as v')->join('products as p', 'p.id', '=', 'v.product_id')->whereIn('v.id', array_column($extra, 'variant_id'))
                 ->get(['v.id', 'p.name', 'v.name as variant'])->keyBy('id');
             $parts[] = __('plus, paid by the customer: :i', ['i' => collect($extra)->map(fn ($e) => ($n = $names[$e['variant_id']] ?? null)
-                ? $n->name.($n->variant !== 'Default' ? ' · '.$n->variant : '').' × '.((float) $e['qty'] + 0) : '?')->join(', ')]);
+                ? Units::itemName($n->name, $n->variant).' × '.((float) $e['qty'] + 0) : '?')->join(', ')]);
         }
 
         return implode(', ', $parts) ?: '-';

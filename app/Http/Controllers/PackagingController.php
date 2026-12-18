@@ -878,7 +878,7 @@ class PackagingController extends Controller
                     $first = clone $rows->first();
                     $asks = $rows->pluck('ask')->unique();
                     $only = $asks->count() === 1 ? $asks->first() : null;
-                    $first->title = $first->product.($only ? ' · '.$only : ($first->variant !== 'Default' && $asks->filter()->isEmpty() ? ' · '.$first->variant : ''));
+                    $first->title = $first->product.($only ? ' · '.$only : ($asks->filter()->isEmpty() && ($size = Units::sizeToShow($first->product, $first->variant)) !== null ? ' · '.$size : ''));
                     // Orders asking different amounts: each order says its own.
                     $first->order_no = $rows->map(fn ($r) => $r->order_no ? $r->order_no.(! $only && $r->ask ? ' ('.$r->ask.')' : '') : null)->filter()->unique()->join(', ') ?: null;
                     $first->reporter = $rows->pluck('reporter')->filter()->unique()->join(', ') ?: null;

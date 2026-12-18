@@ -219,7 +219,7 @@
                 <div class="flex items-center gap-3 border-b border-gray-100 py-2 last:border-0">
                     {!! $thumb($p->image_url) !!}
                     <span class="min-w-0 flex-1">
-                        <span class="block truncate text-sm font-medium text-gray-900">{{ $p->name }}{{ $p->variant !== 'Default' ? ' · '.$p->variant : '' }}</span>
+                        <span class="block truncate text-sm font-medium text-gray-900">{{ \App\Support\Units::itemName($p->name, $p->variant) }}</span>
                         <span class="block text-xs text-gray-500">{{ $p->oos_marked_at ? __('Out since :d', ['d' => $day($p->oos_marked_at)]) : '' }}</span>
                     </span>
                 </div>

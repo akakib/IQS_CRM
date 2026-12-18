@@ -626,7 +626,7 @@ class OrderService
 
             return [
                 'variant_id' => $v->id,
-                'name_snapshot' => $v->product->name.($v->name !== 'Default' ? ' · '.$v->name : ''),
+                'name_snapshot' => Units::itemName($v->product->name, $v->name),
                 'sku_snapshot' => $v->sku,
                 'unit' => $v->unit,
                 'qty' => $qty,

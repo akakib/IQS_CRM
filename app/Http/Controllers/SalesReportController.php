@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Services\Reports\SalesReport;
+use App\Support\Units;
 use App\Support\Xlsx;
 use Carbon\CarbonPeriod;
 use Illuminate\Http\Request;
@@ -189,7 +190,7 @@ class SalesReportController extends Controller
             if ($tab === 'items') {
                 return ['name' => __('Items'),
                     'cols' => [$col(__('Item'), 'text', 48), $col('SKU', 'text', 16), $col(__('Qty'), 'num', 8), $col(__('Amount'), 'amount'), $moneyCol],
-                    'rows' => $products->map(fn ($p) => [$p->product.($p->variant !== 'Default' ? ' · '.$p->variant : ''), $p->sku, (float) $p->qty, [(float) $p->grams, (float) $p->ml], (float) $p->money])->all(),
+                    'rows' => $products->map(fn ($p) => [Units::itemName($p->product, $p->variant), $p->sku, (float) $p->qty, [(float) $p->grams, (float) $p->ml], (float) $p->money])->all(),
                     'foot' => array_values(array_map(fn ($l) => [$l[0], '', $l[2] ? (float) $products->sum('qty') : '', $l[2] ? $weight : null, $l[1]], $lines)), 'note' => $note];
             }
             $cats = $this->sales->categories($products);

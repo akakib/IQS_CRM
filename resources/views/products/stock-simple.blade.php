@@ -49,7 +49,7 @@
                     @endif class="flex w-full items-center gap-3 px-3 py-2.5 text-left">
                     <x-product-thumb :src="$v->product?->image_url" size="lg" />
                     <div class="min-w-0 flex-1">
-                        <p class="text-base font-medium leading-snug text-gray-900">{{ $v->product->name ?? '-' }}@if ($v->name && $v->name !== 'Default') <b class="font-semibold">· {{ $v->name }}</b>@endif</p>
+                        <p class="text-base font-medium leading-snug text-gray-900">{{ $v->product->name ?? '-' }}@if ($shown = \App\Support\Units::sizeToShow($v->product->name ?? '', $v->name)) <b class="font-semibold">· {{ $shown }}</b>@endif</p>
                         @if ($v->availability_status === 'backorder')<span class="mt-0.5 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-sm font-semibold text-amber-800">{{ __('Pre-order') }}</span>@endif
                     </div>
                     @if (($price = $v->prices->first()?->effective()) !== null)<span class="shrink-0 text-base font-semibold tabular-nums text-gray-900">৳{{ number_format((float) $price, 0) }}</span>@endif

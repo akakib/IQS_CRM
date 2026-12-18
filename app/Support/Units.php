@@ -53,8 +53,7 @@ class Units
             $unit === 'ml', $unit === 'l' => [$amount * self::GRAMS_PER[$unit], 'ml'],
             $unit === 'pcs' => [$amount, 'pc'],
             $unit === 'dozen' => [$amount * 12, 'pc'],
-            in_array($unit, self::PACKS, true) && isset($packs[$unit]['qty'], $packs[$unit]['of']) && (float) $packs[$unit]['qty'] > 0 && in_array($packs[$unit]['of'], self::PACK_OF, true)
-                => self::inSmallUnit($amount * (float) $packs[$unit]['qty'], $packs[$unit]['of']),
+            in_array($unit, self::PACKS, true) && isset($packs[$unit]['qty'], $packs[$unit]['of']) && (float) $packs[$unit]['qty'] > 0 && in_array($packs[$unit]['of'], self::PACK_OF, true) => self::inSmallUnit($amount * (float) $packs[$unit]['qty'], $packs[$unit]['of']),
             in_array($unit, self::PACKS, true) => throw new \InvalidArgumentException(__('Say how much one :u of this product holds.', ['u' => self::CUSTOM[$unit]])),
             default => throw new \InvalidArgumentException(__('Pick a unit for the custom size.')),
         };
@@ -143,6 +142,33 @@ class Units
         }
 
         return null;
+    }
+
+    /**
+     * A product's name with its size, the size never written twice (owner 2026-12-18: "Kunafa Bar – 100g · 100g").
+     * The size is left off when the product name already says it: the same amount ("100g" in "Bar – 100 gm") or the
+     * same words ("Combo" in "Gift Combo", "5 Packs" in "Ramen – 5 Packs").
+     */
+    public static function itemName(?string $product, ?string $variant): string
+    {
+        $product = trim((string) $product);
+
+        return ($size = self::sizeToShow($product, $variant)) !== null ? $product.' · '.$size : $product;
+    }
+
+    /** The size to write after a product's name, or null when there is none or the name already says it. */
+    public static function sizeToShow(?string $product, ?string $variant): ?string
+    {
+        $variant = trim((string) $variant);
+        if ($variant === '' || $variant === 'Default') {
+            return null;
+        }
+        $product = (string) $product;
+        $sameWords = (bool) preg_match('/(?<![\p{L}\p{N}])'.preg_quote($variant, '/').'(?![\p{L}\p{N}])/iu', $product);
+        $onlyASize = (bool) preg_match('/^\d+(?:[.,]\d+)?\s*[\p{L}]+$/u', Phone::englishDigits($variant));
+        $sameSize = $onlyASize && ($size = self::sizeFromName($variant)) !== null && $size == self::sizeFromName($product);
+
+        return $sameWords || $sameSize ? null : $variant;
     }
 
     /** Grams and ml in the big unit once there is enough: "42.5 kg", "750 g", "3.6 L", "250 ml". */

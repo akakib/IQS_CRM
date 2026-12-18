@@ -7,8 +7,13 @@ use App\Models\Category;
 use App\Models\PriceList;
 use App\Models\Product;
 use App\Models\ProductVariant;
+use App\Models\VariantPrice;
 use App\Services\Catalog\ProductService;
+use App\Services\Catalog\WebsiteLinkGuard;
+use App\Services\Orders\AvailabilityEffects;
 use App\Support\Lists\ListState;
+use App\Support\ProductSearch;
+use App\Support\Units;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -37,12 +42,12 @@ class ProductController extends Controller
                 'variants' => fn ($v) => $v->select(['id', 'product_id', 'name', 'sku', 'availability_status', 'is_active']),
                 'variants.prices' => fn ($p) => $p->where('price_list_id', $onlineId)->select(['variant_id', 'price_list_id', 'regular_price', 'sale_price', 'sale_starts_at', 'sale_ends_at']),
             ])
-            ->when($q !== '', fn ($query) => $query->where(fn ($w) => $w->whereIn('id', \App\Support\ProductSearch::apply(ProductVariant::query()->select('product_id'), $q)))) // names, descriptions, words that mean the same
+            ->when($q !== '', fn ($query) => $query->where(fn ($w) => $w->whereIn('id', ProductSearch::apply(ProductVariant::query()->select('product_id'), $q)))) // names, descriptions, words that mean the same
             ->when($list->filter('category'), fn ($query, $id) => $query->where('category_id', $id))
             ->when($list->filter('status'), fn ($query, $s) => $query->where('status', $s))
             ->when($list->filter('availability'), fn ($query, $a) => $query->whereIn('id', ProductVariant::query()->select('product_id')->where('availability_status', $a)))
             // Searching with the default order: best match first (ProductSearch::rank), then by name.
-            ->when($q !== '' && $list->sort === 'name' && $list->dir === 'asc', fn ($query) => $query->orderByRaw(...\App\Support\ProductSearch::rank($q, 'products.name')))
+            ->when($q !== '' && $list->sort === 'name' && $list->dir === 'asc', fn ($query) => $query->orderByRaw(...ProductSearch::rank($q, 'products.name')))
             ->tap(fn ($query) => $list->applySort($query))
             ->paginate($list->perPage)
             ->withQueryString();
@@ -51,7 +56,7 @@ class ProductController extends Controller
         $openOrders = $request->user()->can('products.availability') && $products->isNotEmpty()
             ? DB::table('order_items')->join('orders', 'orders.id', '=', 'order_items.order_id')
                 ->whereIn('order_items.variant_id', $products->getCollection()->flatMap(fn ($p) => $p->variants)->pluck('id'))
-                ->join('order_statuses', 'order_statuses.id', '=', 'orders.status_id')->whereIn('order_statuses.system_key', \App\Services\Orders\AvailabilityEffects::OPEN)
+                ->join('order_statuses', 'order_statuses.id', '=', 'orders.status_id')->whereIn('order_statuses.system_key', AvailabilityEffects::OPEN)
                 ->groupBy('order_items.variant_id')->selectRaw('order_items.variant_id, COUNT(DISTINCT orders.id) as n')->pluck('n', 'variant_id')
             : collect();
 
@@ -94,7 +99,7 @@ class ProductController extends Controller
         // A variant removed in the form that is still on the website is refused, with the reason (WebsiteLinkGuard).
         $kept = collect($request->validated('variants'))->pluck('id')->filter()->map(fn ($id) => (int) $id);
         $removed = $product->variants()->pluck('id')->diff($kept);
-        if ($reasons = app(\App\Services\Catalog\WebsiteLinkGuard::class)->blockers($removed)) {
+        if ($reasons = app(WebsiteLinkGuard::class)->blockers($removed)) {
             return back()->withInput()->withErrors(['variants' => $reasons]);
         }
         $this->products->save($product, $request->validated(), $request->validated('variants'), $request->user()->id);
@@ -104,7 +109,7 @@ class ProductController extends Controller
 
     public function destroy(Product $product): RedirectResponse
     {
-        if ($reasons = app(\App\Services\Catalog\WebsiteLinkGuard::class)->blockers($product->variants()->pluck('id'))) {
+        if ($reasons = app(WebsiteLinkGuard::class)->blockers($product->variants()->pluck('id'))) {
             return back()->withErrors(['variants' => $reasons]);
         }
         DB::transaction(function () use ($product) {
@@ -128,17 +133,17 @@ class ProductController extends Controller
             ->join('products as p', 'p.id', '=', 'v.product_id')
             ->leftJoin('variant_prices as vp', fn ($j) => $j->on('vp.variant_id', '=', 'v.id')->where('vp.price_list_id', $onlineId))
             ->whereNull('v.deleted_at')->whereNull('p.deleted_at')->where('v.is_active', true)->where('p.status', '!=', 'archived')
-            ->when($q !== '', fn ($query) => $query->where(fn ($w) => \App\Support\ProductSearch::apply($w, $q, 'v.search_text', 'v.product_id')->orWhere('v.barcode', $q)))
+            ->when($q !== '', fn ($query) => $query->where(fn ($w) => ProductSearch::apply($w, $q, 'v.search_text', 'v.product_id')->orWhere('v.barcode', $q)))
             // What was typed, in the name, first; a match found only through a word that means the same, or in the description, after.
             ->orderByRaw('CASE WHEN v.sku = ? OR v.barcode = ? THEN 0 ELSE 1 END', [$q, $q])
-            ->when($q !== '', fn ($query) => $query->orderByRaw(...\App\Support\ProductSearch::rank($q, 'p.name')))
+            ->when($q !== '', fn ($query) => $query->orderByRaw(...ProductSearch::rank($q, 'p.name')))
             ->orderBy('p.name')
             ->limit(20)
             ->get(['v.id', 'v.sku', 'v.name as variant', 'v.unit', 'v.weight_g', 'v.size_qty', 'v.size_unit', 'p.packs', 'v.availability_status', 'p.name as product', 'p.image_url', 'vp.regular_price', 'vp.sale_price', 'vp.sale_starts_at', 'vp.sale_ends_at']);
 
         return response()->json($rows->map(fn ($r) => [
             'value' => $r->id,
-            'label' => $r->product.($r->variant !== 'Default' ? ' · '.$r->variant : ''),
+            'label' => Units::itemName($r->product, $r->variant),
             'image' => $r->image_url ?: null,
             'sub' => collect([
                 $r->sku,
@@ -147,7 +152,7 @@ class ProductController extends Controller
             ])->filter()->join(' · '),
             'sellable' => $r->availability_status !== 'out_of_stock',
             'availability' => $r->availability_status,
-            'price' => $r->regular_price === null ? null : (float) (new \App\Models\VariantPrice((array) $r))->effective(),
+            'price' => $r->regular_price === null ? null : (float) (new VariantPrice((array) $r))->effective(),
             'unit' => $r->unit,
             'weight_g' => (int) $r->weight_g,
             // For a custom size on the order form: the item's size and what a box, bag... of the product holds.
@@ -177,7 +182,7 @@ class ProductController extends Controller
         return [
             'product' => $product,
             'variants' => $variants,
-            'websiteLinks' => \App\Services\Catalog\WebsiteLinkGuard::labels(collect($variants)->pluck('id')),
+            'websiteLinks' => WebsiteLinkGuard::labels(collect($variants)->pluck('id')),
             'priceLists' => $lists,
             'categoryOptions' => Category::where('is_active', true)->orderBy('name')->pluck('name', 'id')->all(),
         ];

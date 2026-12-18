@@ -7,8 +7,12 @@ use App\Models\OrderStatus;
 use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\User;
+use App\Services\Catalog\ProductService;
+use App\Services\Catalog\StockService;
 use App\Services\Orders\OrderService;
 use App\Services\Orders\OrderStateMachine;
+use App\Services\PermissionService;
+use App\Services\Reports\SalesReport;
 use App\Support\Units;
 use Database\Seeders\CatalogSeeder;
 use Database\Seeders\CustomerSeeder;
@@ -16,6 +20,7 @@ use Database\Seeders\OrderConfigSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
 /**
@@ -52,7 +57,7 @@ class CustomSizeTest extends TestCase
         $this->agent->roles()->attach($role);
         // The second person may open anyone's order (a senior moderator), still without the right to approve prices.
         $this->second->roles()->attach($this->role(['orders.view' => 'all', 'orders.create', 'orders.edit'], [], 'Senior moderator')->id);
-        app(\App\Services\PermissionService::class)->bump();
+        app(PermissionService::class)->bump();
         Product::factory()->withVariant(500, ['sku' => 'DATE250', 'weight_g' => 260, 'size_qty' => 250, 'size_unit' => 'g', 'cost_price' => 300])->create(['name' => 'Dates 250g']);
         Product::factory()->withVariant(20, ['sku' => 'BISC', 'weight_g' => 50, 'size_unit' => 'pc', 'cost_price' => 12])->create(['name' => 'Biscuit']);
         Product::factory()->withVariant(300, ['sku' => 'OIL1L', 'weight_g' => 1000, 'size_qty' => 1000, 'size_unit' => 'ml'])->create(['name' => 'Oil 1 L']);
@@ -64,7 +69,7 @@ class CustomSizeTest extends TestCase
         [$this->dates, $this->biscuit, $this->oil, $this->loose] = array_map(fn ($s) => ProductVariant::firstWhere('sku', $s), ['DATE250', 'BISC', 'OIL1L', 'LOOSE']);
     }
 
-    private function store(array $items, ?User $as = null): \Illuminate\Testing\TestResponse
+    private function store(array $items, ?User $as = null): TestResponse
     {
         return $this->actingAs($as ?? $this->agent)->post('/orders', ['channel' => 'messenger', 'ad_source' => 'organic', 'phone' => '0171'.random_int(1000000, 9999999), 'name' => 'T5 TEST', 'address_line' => 'Road 1',
             'zone_id' => DB::table('delivery_zones')->where('system_key', 'inside_dhaka')->value('id'), 'items' => $items]);
@@ -134,6 +139,29 @@ class CustomSizeTest extends TestCase
         $this->assertSame('Dates 250g · Ajwa · 250 g (custom)', $this->line($this->last(), $this->dates)->name_snapshot);
     }
 
+    public function test_a_size_the_product_name_already_says_is_saved_once_and_old_lines_are_tidied(): void
+    {
+        // Owner 2026-12-18: "Kunafa Bar – 100g · 100g". A new order saves the name once.
+        DB::table('product_variants')->where('id', $this->dates->id)->update(['name' => '250 gm']);
+        $this->store([['variant_id' => $this->dates->id, 'qty' => 1]])->assertSessionHasNoErrors()->assertRedirect();
+        $new = $this->last();
+        $this->assertSame('Dates 250g', $this->line($new, $this->dates)->name_snapshot);
+
+        // Lines saved before: the size twice is tidied; a line whose product was renamed since, or a custom one, keeps its name.
+        $this->store([['variant_id' => $this->dates->id, 'qty' => 1]])->assertRedirect();
+        $twice = $this->last();
+        DB::table('order_items')->where('order_id', $twice->id)->update(['name_snapshot' => 'Dates 250g · 250 gm']);
+        DB::table('order_items')->where('order_id', $new->id)->update(['name_snapshot' => 'Old Dates 250g · 250 gm']);
+        (require database_path('migrations/2026_12_18_100000_tidy_item_names_with_size_twice.php'))->up();
+        $this->assertSame('Dates 250g', $this->line($twice, $this->dates)->name_snapshot);
+        $this->assertSame('Old Dates 250g · 250 gm', $this->line($new, $this->dates)->name_snapshot);
+
+        // A size the name does not say is still written.
+        DB::table('product_variants')->where('id', $this->biscuit->id)->update(['name' => '10pcs']);
+        $this->store([['variant_id' => $this->biscuit->id, 'qty' => 1]])->assertRedirect();
+        $this->assertSame('Biscuit · 10pcs', $this->line($this->last(), $this->biscuit)->name_snapshot);
+    }
+
     public function test_a_custom_line_adds_up_reports_and_stock(): void
     {
         $this->store([['variant_id' => $this->dates->id, 'qty' => 1, 'custom' => 1, 'custom_qty' => 3, 'custom_unit' => 'kg', 'custom_price' => 2000]])->assertSessionHasNoErrors()->assertRedirect();
@@ -147,14 +175,14 @@ class CustomSizeTest extends TestCase
 
         // Stock is counted in packs of 250 g: packing takes 12 of them; the report says 3 kg; cost is 12 packs' cost.
         DB::table('product_variants')->where('id', $this->dates->id)->update(['stock_qty' => 100]);
-        $stock = app(\App\Services\Catalog\StockService::class);
+        $stock = app(StockService::class);
         $this->assertSame([$this->dates->id => 12.0], array_map('floatval', $stock->itemsOf($o)));
         $stock->settleOrder($o, $stock->itemsOf($o), 'packed', $this->agent);
         $this->assertSame(88.0, (float) $this->dates->fresh()->stock_qty);
         $sm = app(OrderStateMachine::class);
         $sm->transition($o->fresh(), 'record_verified', null, 'rule');
         $sm->transition($o->fresh(), 'confirmed', $this->agent);
-        $s = app(\App\Services\Reports\SalesReport::class)->summary(today()->toDateString(), today()->toDateString())['confirmed'];
+        $s = app(SalesReport::class)->summary(today()->toDateString(), today()->toDateString())['confirmed'];
         $this->assertSame([1, 2000.0 + (float) $o->delivery_charge, 3000.0], [$s['orders'], (float) $s['money'], (float) $s['grams']]);
         $this->assertSame(300.0, (float) $this->line($o, $this->dates)->cost_price_snapshot); // per pack: 12 x 300 = 3,600 of cost
         $this->actingAs($this->owner())->get('/desk?order='.$o->id)->assertOk()->assertSee('3 kg (custom)')->assertSee('by Rasel');
@@ -282,7 +310,7 @@ class CustomSizeTest extends TestCase
     {
         $owner = $this->owner();
         $p = Product::find($this->biscuit->product_id);
-        $svc = app(\App\Services\Catalog\ProductService::class);
+        $svc = app(ProductService::class);
         // Only what makes sense is kept: a known pack, an amount above nothing, a known measure.
         $svc->saveProduct($p, ['name' => $p->name, 'packs' => ['box' => ['qty' => '24', 'of' => 'pcs'], 'carton' => ['qty' => '', 'of' => 'pcs'], 'bag' => ['qty' => 5, 'of' => 'stone'],
             'bucket' => ['qty' => 9, 'of' => 'pcs'], 'jar' => ['qty' => -1, 'of' => 'g'], 'bottle' => ['qty' => 0.5, 'of' => 'l']]], $owner->id);

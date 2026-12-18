@@ -8,6 +8,7 @@ use App\Services\Catalog\ProductService;
 use App\Services\NotificationService;
 use App\Services\Orders\AvailabilityEffects;
 use App\Services\Orders\OrderService;
+use App\Support\Units;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -46,7 +47,7 @@ class StockIssueService
         }
         $row = DB::table('product_variants as v')->join('products as p', 'p.id', '=', 'v.product_id')->where('v.id', $variantId)
             ->first(['p.name as product', 'v.name as variant']);
-        $name = $row ? $row->product.($row->variant !== 'Default' ? ' · '.$row->variant : '') : null;
+        $name = $row ? Units::itemName($row->product, $row->variant) : null;
         $label = $name ?? '#'.$variantId;
         $this->notifications->send('stock_issue_reported', $orderId || $batchId ? __('Item not found: :i', ['i' => $label]) : __('Stock out request: :i', ['i' => $label]),
             trim(($by ? __('Reported by :n', ['n' => $by->name]) : '').' '.($note ?? '')), [
@@ -222,6 +223,6 @@ class StockIssueService
     {
         $row = DB::table('product_variants as v')->join('products as p', 'p.id', '=', 'v.product_id')->where('v.id', $variantId)->first(['p.name as product', 'v.name as variant']);
 
-        return $row ? $row->product.($row->variant !== 'Default' ? ' · '.$row->variant : '') : '#'.$variantId;
+        return $row ? Units::itemName($row->product, $row->variant) : '#'.$variantId;
     }
 }

@@ -541,7 +541,7 @@ class OrderController extends Controller
         // amount and price boxes under it are the one place that says what was sold.
         $line = fn ($i) => [
             'variant_id' => $i->variant_id, 'label' => ! $i->custom_unit ? $i->name_snapshot : ($i->variant?->product
-                ? $i->variant->product->name.($i->variant->name !== 'Default' ? ' · '.$i->variant->name : '') // the listed size, left out of a custom line's name
+                ? Units::itemName($i->variant->product->name, $i->variant->name) // the listed size, left out of a custom line's name
                 : preg_replace('/ · [^·]+ \(custom\)$/u', '', $i->name_snapshot)),
             'image' => $images[$i->variant_id] ?? null, 'sub' => $i->sku_snapshot, 'price' => $i->custom_unit ? (float) ($custom((int) $i->variant_id)['list'] ?? $i->unit_price) : (float) $i->unit_price,
             'unit' => $i->unit, 'weight_g' => (int) ($i->variant?->weight_g ?? 0), 'qty' => (float) $i->qty, 'line_discount' => $i->custom_unit ? 0.0 : (float) $i->line_discount,

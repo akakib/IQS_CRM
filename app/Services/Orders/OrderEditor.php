@@ -5,6 +5,7 @@ namespace App\Services\Orders;
 use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Models\User;
+use App\Services\Catalog\PreorderLimit;
 use App\Services\Courier\BookingService;
 use App\Services\NotificationService;
 use App\Services\Points\PointHooks;
@@ -135,6 +136,10 @@ class OrderEditor
         $frozen = DB::table('order_items')->where('order_id', $order->id)->whereNotNull('cost_price_snapshot')->pluck('cost_price_snapshot', 'variant_id');
         $itemsKey = fn ($rows) => collect($rows)->map(fn ($i) => (((array) $i)['variant_id'] ?? '').'x'.(float) (((array) $i)['qty'] ?? 0))->sort()->values()->implode(',');
         $oldItems = $itemsKey(DB::table('order_items')->where('order_id', $order->id)->get(['variant_id', 'qty']));
+        // What the lines put on a pre-order limit stays with the item on the new lines, as far as its qty still goes;
+        // the rest is given back (PreorderLimit). Read before the old lines go.
+        $counted = DB::table('order_items')->where('order_id', $order->id)->where('backorder_qty', '>', 0)->groupBy('variant_id')
+            ->selectRaw('variant_id, SUM(backorder_qty) as q')->pluck('q', 'variant_id');
         DB::table('order_items')->where('order_id', $order->id)->delete();
         $items = $p['items'];
         if ($order->confirmed_at) {
@@ -142,6 +147,13 @@ class OrderEditor
             $items = array_map(fn ($i) => $i + ['cost_price_snapshot' => $frozen[$i['variant_id'] ?? 0] ?? $today[$i['variant_id'] ?? 0] ?? null], $items);
         }
         $order->items()->createMany($items);
+        if ($counted->isNotEmpty()) {
+            $first = DB::table('order_items')->where('order_id', $order->id)->whereIn('variant_id', $counted->keys())->orderBy('id')->get(['id', 'variant_id'])->unique('variant_id');
+            foreach ($first as $line) {
+                DB::table('order_items')->where('id', $line->id)->update(['backorder_qty' => $counted[$line->variant_id]]);
+            }
+            app(PreorderLimit::class)->giveBack($order, collect($items)->groupBy('variant_id')->map(fn ($r) => (float) $r->sum('qty'))->all());
+        }
         // Items changed: an admin's "send without stock" was for the old items, so it (and a request still open) ends.
         if ($oldItems !== $itemsKey($items) && ($order->stock_waived_at || $order->stock_waiver_requested_at)) {
             $order->forceFill(['stock_waived_at' => null, 'stock_waived_by' => null, 'stock_waiver_requested_at' => null, 'stock_waiver_requested_by' => null, 'stock_waiver_note' => null]);

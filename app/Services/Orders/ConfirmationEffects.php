@@ -27,7 +27,7 @@ class ConfirmationEffects
         DB::statement('UPDATE order_items SET cost_price_snapshot = (SELECT cost_price FROM product_variants WHERE product_variants.id = order_items.variant_id) WHERE order_id = ?', [$order->id]);
 
         $items = DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
-            ->where('i.order_id', $order->id)->get(['i.variant_id', 'i.qty', 'i.name_snapshot', 'v.availability_status', 'v.backorder_limit_qty', 'v.backorder_taken_qty']);
+            ->where('i.order_id', $order->id)->get(['i.id', 'i.variant_id', 'i.qty', 'i.backorder_qty', 'i.name_snapshot', 'v.availability_status', 'v.backorder_limit_qty', 'v.backorder_taken_qty']);
 
         $out = $items->where('availability_status', 'out_of_stock');
         $pre = $items->where('availability_status', 'backorder');
@@ -40,7 +40,14 @@ class ConfirmationEffects
 
         if ($pre->isNotEmpty()) {
             foreach ($pre as $line) {
-                $taken = (float) $line->backorder_taken_qty + (float) $line->qty;
+                // A line counts once, however often its order is confirmed (held and confirmed again): only what it
+                // has not put on the count yet, remembered on the line so a cancel gives it back (PreorderLimit).
+                $add = round((float) $line->qty - (float) ($line->backorder_qty ?? 0), 3);
+                if ($add <= 0) {
+                    continue;
+                }
+                DB::table('order_items')->where('id', $line->id)->update(['backorder_qty' => (float) $line->qty]);
+                $taken = (float) DB::table('product_variants')->where('id', $line->variant_id)->lockForUpdate()->value('backorder_taken_qty') + $add;
                 $update = ['backorder_taken_qty' => $taken];
                 if ($line->backorder_limit_qty !== null && $taken >= (float) $line->backorder_limit_qty) {
                     $update['availability_status'] = 'out_of_stock';

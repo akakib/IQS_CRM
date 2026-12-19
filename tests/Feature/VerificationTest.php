@@ -319,6 +319,67 @@ class VerificationTest extends TestCase
         $this->assertSame('out_of_stock', $this->variant->availability_status); // limit reached
     }
 
+    public function test_a_cancelled_pre_order_gives_its_qty_back_and_the_item_is_a_pre_order_again(): void
+    {
+        $this->variant->update(['availability_status' => 'backorder', 'backorder_limit_qty' => 3]);
+        $owner = $this->owner();
+        $a = $this->order('01712345678', 2);
+        app(OrderStateMachine::class)->transition($a, 'confirmed', $owner);
+        $b = $this->order('01812345678', 1);
+        app(OrderStateMachine::class)->transition($b, 'confirmed', $owner);
+        $this->variant->refresh();
+        $this->assertSame('3.000', $this->variant->backorder_taken_qty);
+        $this->assertSame('out_of_stock', $this->variant->availability_status); // limit reached
+
+        $cancel = (int) DB::table('status_reasons')->where('reason_type', 'cancel')->value('id');
+        app(OrderStateMachine::class)->transition($a->fresh(), 'cancelled', $owner, 'user', $cancel);
+
+        $this->variant->refresh();
+        $this->assertSame('1.000', $this->variant->backorder_taken_qty);
+        $this->assertSame('backorder', $this->variant->availability_status); // room again, on the website too
+        $this->assertNull(DB::table('order_items')->where('order_id', $a->id)->value('backorder_qty'));
+        $this->assertTrue(DB::table('order_notes')->where('order_id', $a->id)->where('body', 'like', 'Given back to the pre-order limit%')->exists());
+
+        // Cancelled twice over (opened again and cancelled): nothing more is given back.
+        app(\App\Services\Catalog\PreorderLimit::class)->giveBack($a->fresh());
+        $this->assertSame('1.000', $this->variant->fresh()->backorder_taken_qty);
+    }
+
+    public function test_a_pre_order_line_counts_once_and_an_edit_gives_back_what_was_taken_off(): void
+    {
+        $this->variant->update(['availability_status' => 'backorder', 'backorder_limit_qty' => 10]);
+        $owner = $this->owner();
+        $order = $this->order('01712345678', 4);
+        app(OrderStateMachine::class)->transition($order, 'confirmed', $owner);
+        $this->assertSame('hold', $this->key($order->fresh()));
+        // Held and confirmed again (an admin let it go): the line is not counted twice.
+        app(OrderStateMachine::class)->transition($order->fresh(), 'confirmed', $owner);
+        $this->assertSame('hold', $this->key($order->fresh()));
+        $this->assertSame('4.000', $this->variant->fresh()->backorder_taken_qty);
+
+        $reason = (int) DB::table('status_reasons')->where('reason_type', 'amendment')->value('id');
+        app(\App\Services\Orders\OrderEditor::class)->request($order->fresh(), ['items' => [['variant_id' => $this->variant->id, 'qty' => 1]]], $reason, $owner, $order->fresh()->lock_version);
+        $this->assertSame('1.000', $this->variant->fresh()->backorder_taken_qty);
+        $this->assertEquals(1.0, (float) DB::table('order_items')->where('order_id', $order->id)->value('backorder_qty'));
+    }
+
+    public function test_an_item_no_longer_a_pre_order_forgets_what_lines_took(): void
+    {
+        $this->variant->update(['availability_status' => 'backorder', 'backorder_limit_qty' => 10]);
+        $owner = $this->owner();
+        $order = $this->order('01712345678', 2);
+        app(OrderStateMachine::class)->transition($order, 'confirmed', $owner);
+
+        app(\App\Services\Catalog\ProductService::class)->setAvailability([$this->variant->id], 'in_stock', $owner->id);
+        $this->assertSame('0.000', $this->variant->fresh()->backorder_taken_qty);
+        $this->assertNull(DB::table('order_items')->where('order_id', $order->id)->value('backorder_qty'));
+
+        // A new pre-order later: cancelling the old order takes nothing off the new count.
+        $this->variant->update(['availability_status' => 'backorder', 'backorder_taken_qty' => 5]);
+        app(\App\Services\Catalog\PreorderLimit::class)->giveBack($order->fresh());
+        $this->assertSame('5.000', $this->variant->fresh()->backorder_taken_qty);
+    }
+
     public function test_rules_screen_adds_a_rule_and_tests_an_order(): void
     {
         $order = $this->order('01712345678');

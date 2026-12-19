@@ -112,6 +112,12 @@ class AppServiceProvider extends ServiceProvider
         // Side effects of status changes (each module subscribes here).
         OrderStateMachine::resetListeners();
         OrderStateMachine::listen(fn ($order, $from, $to) => app(ConfirmationEffects::class)->handle($order, $from, $to));
+        // Cancelled: what its pre-order lines took from the item's limit is free for another customer.
+        OrderStateMachine::listen(function ($order, $from, $to) {
+            if ($to['key'] === 'cancelled') {
+                app(\App\Services\Catalog\PreorderLimit::class)->giveBack($order);
+            }
+        });
         OrderStateMachine::listen(function ($order, $from, $to) {
             if (in_array($to['key'], ['record_verified', 'confirmed', 'delivered'], true)) {
                 app(TrackingService::class)->handle($order, $to['key']);

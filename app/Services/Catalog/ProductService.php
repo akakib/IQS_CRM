@@ -176,6 +176,9 @@ class ProductService
                     'backorder_taken_qty' => $status === 'backorder' ? $variant->backorder_taken_qty : 0,
                 ]);
 
+                if ($status !== 'backorder') {
+                    app(PreorderLimit::class)->forget($variant->id); // its count went back to 0 above
+                }
                 if ($from !== $status) {
                     DB::table('availability_events')->insert([
                         'variant_id' => $variant->id, 'from_status' => $from, 'to_status' => $status,

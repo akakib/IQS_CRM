@@ -27,12 +27,7 @@ class ConfirmationEffects
         DB::statement('UPDATE order_items SET cost_price_snapshot = (SELECT cost_price FROM product_variants WHERE product_variants.id = order_items.variant_id) WHERE order_id = ?', [$order->id]);
 
         $items = DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
-            ->where('i.order_id', $order->id)->get(['i.id', 'i.variant_id', 'i.qty', 'i.backorder_qty', 'i.name_snapshot', 'v.availability_status', 'v.backorder_limit_qty', 'v.backorder_taken_qty']);
-
-        // Stock arrived for this order (StockArrival): it goes on, though the item still waits for everyone else.
-        if ($order->stock_waived_at && $order->stock_waiver_note === StockArrival::NOTE) {
-            return;
-        }
+            ->where('i.order_id', $order->id)->whereNull('i.stock_arrived_at')->get(['i.id', 'i.variant_id', 'i.qty', 'i.backorder_qty', 'i.name_snapshot', 'v.availability_status', 'v.backorder_limit_qty', 'v.backorder_taken_qty']);
 
         $out = $items->where('availability_status', 'out_of_stock');
         $pre = $items->where('availability_status', 'backorder');

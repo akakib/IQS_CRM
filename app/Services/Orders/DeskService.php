@@ -134,7 +134,7 @@ class DeskService
         return DB::table('order_items as i')->join('orders', 'orders.id', '=', 'i.order_id')
             ->join('product_variants as v', 'v.id', '=', 'i.variant_id')->join('products as p', 'p.id', '=', 'v.product_id')
             ->tap($scope)->where('orders.status_id', OrderStatus::idFor('hold'))->whereIn('orders.hold_reason_id', $this->stockWaitReasonIds())
-            ->whereIn('v.availability_status', ['backorder', 'out_of_stock'])
+            ->whereIn('v.availability_status', ['backorder', 'out_of_stock'])->whereNull('i.stock_arrived_at')
             ->groupBy('p.id', 'p.name', 'p.image_url')
             ->selectRaw('p.id, p.name, p.image_url, COUNT(DISTINCT orders.id) as orders, COALESCE(SUM(i.weight_g), 0) as grams, SUM(i.qty) as qty,
                 COALESCE(SUM(CASE WHEN v.availability_status = \'out_of_stock\' THEN i.weight_g END), 0) as out_grams, SUM(CASE WHEN v.availability_status = \'out_of_stock\' THEN 1 ELSE 0 END) as out_lines,
@@ -1037,7 +1037,7 @@ class DeskService
         if ($late->isNotEmpty()) {
             DB::table('orders')->whereIn('id', $late)->update(['hold_date_notified_at' => now()]);
             $items = DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')->join('products as p', 'p.id', '=', 'v.product_id')
-                ->whereIn('i.order_id', $late)->whereIn('v.availability_status', ['backorder', 'out_of_stock'])->distinct()->orderBy('p.name')->pluck('p.name');
+                ->whereIn('i.order_id', $late)->whereIn('v.availability_status', ['backorder', 'out_of_stock'])->whereNull('i.stock_arrived_at')->distinct()->orderBy('p.name')->pluck('p.name');
             $this->notifications->send('hold_date_reached', __('Pre-order date passed: :p', ['p' => $items->take(3)->join(', ').($items->count() > 3 ? ' +'.($items->count() - 3) : '')]),
                 __('The stock did not come by the date the customers were told (:n orders). Set a new expected date on the item; its orders stay in Pre-order.', ['n' => $late->count()]), [
                     'link' => route('desk.index', ['tab' => 'preorder']), 'user_ids' => $this->managerIds(),
@@ -1051,7 +1051,7 @@ class DeskService
         if ($undated->isNotEmpty()) {
             DB::table('orders')->whereIn('id', $undated)->update(['hold_date_notified_at' => now()]);
             $items = DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')->join('products as p', 'p.id', '=', 'v.product_id')
-                ->whereIn('i.order_id', $undated)->whereIn('v.availability_status', ['backorder', 'out_of_stock'])->distinct()->orderBy('p.name')->pluck('p.name');
+                ->whereIn('i.order_id', $undated)->whereIn('v.availability_status', ['backorder', 'out_of_stock'])->whereNull('i.stock_arrived_at')->distinct()->orderBy('p.name')->pluck('p.name');
             $this->notifications->send('hold_date_reached', __('Stock out, no date for 3 days: :p', ['p' => $items->take(3)->join(', ').($items->count() > 3 ? ' +'.($items->count() - 3) : '')]),
                 __(':n orders wait with no date. Set an expected date on the item, or have the customers offered a substitute or a cancel.', ['n' => $undated->count()]), [
                     'link' => route('desk.index', ['tab' => 'preorder']), 'user_ids' => $this->managerIds(),

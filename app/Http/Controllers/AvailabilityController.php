@@ -76,7 +76,7 @@ class AvailabilityController extends Controller
             if ($data['status'] === 'in_stock') {
                 $waiting = DB::table('orders as o')->join('order_items as i', 'i.order_id', '=', 'o.id')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
                     ->where('o.status_id', OrderStatus::idFor('hold'))->whereIn('o.hold_reason_id', app(DeskService::class)->stockWaitReasonIds())->whereNull('o.stock_waived_at')
-                    ->whereIn('v.id', $data['ids'])->where('v.availability_status', 'backorder')->distinct()->count('o.id');
+                    ->whereIn('v.id', $data['ids'])->whereNull('i.stock_arrived_at')->where('v.availability_status', 'backorder')->distinct()->count('o.id');
                 if ($waiting) {
                     throw ValidationException::withMessages(['status' => trans_choice(':count order waits for this item. Use Stock arrived (Order management > Pre-order > pick the item), so the stock goes to the right customers.|:count orders wait for this item. Use Stock arrived (Order management > Pre-order > pick the item), so the stock goes to the right customers.', $waiting, ['count' => $waiting])]);
                 }

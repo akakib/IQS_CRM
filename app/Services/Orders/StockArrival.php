@@ -14,16 +14,15 @@ use Illuminate\Validation\ValidationException;
  * Stock arrived (owner 2026-12-20): a manager says how much of a product came, picks who gets it (first come by
  * default, a smaller order that still fits is next) and lets those orders go. The rest keep waiting in Pre-order.
  *
- * An order that gets the stock is marked so (stock_waived_at, note "Stock arrived"): it goes on although the item is
- * still Pre-order or Out of stock for everyone else. Under 7 days old it goes straight to booking; older, the
+ * The lines that get the stock are marked so (order_items.stock_arrived_at): they no longer wait, although the item is
+ * still Pre-order or Out of stock for everyone else. An order that still waits for another item keeps what came and
+ * stays in Pre-order until that one comes too. Under 7 days old it goes straight to booking; older, the
  * customer is called first (the stock stays kept for it). A booked parcel a packer set aside goes back to packing.
  * What they had put on the pre-order limit is given back. A counted item gets the arrived amount on its shelf count.
  * When nobody waits any more and some is left, the item is In stock again.
  */
 class StockArrival
 {
-    public const NOTE = 'Stock arrived';
-
     public const CALL_AFTER_DAYS = 7;
 
     public function __construct(
@@ -42,12 +41,12 @@ class StockArrival
         $hold = OrderStatus::idFor('hold');
         $setAside = (int) DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', 'item_not_found')->value('id');
         $lines = DB::table('order_items as i')->join('orders as o', 'o.id', '=', 'i.order_id')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
-            ->where('o.status_id', $hold)->whereNull('o.stock_waived_at')->whereIn('v.availability_status', ['backorder', 'out_of_stock'])
+            ->where('o.status_id', $hold)->whereNull('i.stock_arrived_at')->whereIn('v.availability_status', ['backorder', 'out_of_stock'])
             ->where(fn ($w) => $w->whereIn('o.hold_reason_id', $this->desk->stockWaitReasonIds())
                 ->orWhere(fn ($b) => $b->where('o.hold_reason_id', $setAside)->whereNotNull('o.packaging_sent_at')->whereNotNull('o.active_shipment_id')))
             ->whereIn('o.id', DB::table('order_items as x')->join('product_variants as xv', 'xv.id', '=', 'x.variant_id')->where('xv.product_id', $productId)->select('x.order_id'))
             ->get(['o.id', 'o.order_no', 'o.ship_name', 'o.grand_total', 'o.created_at', 'o.hold_reason_id', 'o.hold_expected_date', 'o.active_shipment_id',
-                'v.product_id', 'v.id as variant_id', 'i.weight_g', 'i.qty', 'i.name_snapshot']);
+                'v.product_id', 'v.id as variant_id', 'i.id as line_id', 'i.weight_g', 'i.qty', 'i.name_snapshot']);
 
         $mine = $lines->where('product_id', $productId);
         $unit = $mine->isNotEmpty() && $mine->every(fn ($l) => (float) $l->weight_g > 0) ? 'kg' : 'pcs';
@@ -61,8 +60,9 @@ class StockArrival
                 'created_at' => \Illuminate\Support\Carbon::parse($o->created_at), 'days' => (int) now()->diffInDays($o->created_at, true),
                 'need' => round($unit === 'kg' ? $here->sum(fn ($l) => (float) $l->weight_g) / 1000 : $here->sum(fn ($l) => (float) $l->qty), 3),
                 'variants' => $here->pluck('variant_id')->unique()->values()->all(),
+                'lines' => $here->pluck('line_id')->map(fn ($id) => (int) $id)->all(),
                 'kind' => (int) $o->hold_reason_id === $setAside ? 'booked' : ((int) $o->hold_reason_id === $pre ? 'pre' : 'out'),
-                // Waits for another item too: this stock alone cannot send it.
+                // Waits for another item too: this stock is kept for it, but it goes only when that one comes.
                 'also' => $ls->where('product_id', '!=', $productId)->pluck('name_snapshot')->unique()->values()->all(),
             ];
         })->filter(fn ($r) => $r->need > 0)->values();
@@ -92,9 +92,6 @@ class StockArrival
             if ($gone) {
                 throw ValidationException::withMessages(['orders' => __('Some ticked orders are not waiting any more (someone changed them). Open Stock arrived again.')]);
             }
-            if ($blocked = $chosen->filter(fn ($r) => $r->also)->pluck('order_no')->all()) {
-                throw ValidationException::withMessages(['orders' => __(':o also wait for another item that is not here: leave them unticked.', ['o' => implode(', ', $blocked)])]);
-            }
             if ($chosen->isEmpty()) {
                 throw ValidationException::withMessages(['orders' => __('Tick at least one order.')]);
             }
@@ -103,12 +100,20 @@ class StockArrival
                 throw ValidationException::withMessages(['qty' => __('The ticked orders need :n :u, only :a :u came.', ['n' => $need + 0, 'a' => $arrived + 0, 'u' => $unit])]);
             }
 
-            $out = ['released' => [], 'called' => [], 'kept' => [], 'unit' => $unit];
+            $out = ['released' => [], 'called' => [], 'kept' => [], 'waits' => [], 'unit' => $unit];
             foreach ($chosen as $row) {
                 $order = Order::whereKey($row->id)->lockForUpdate()->first();
-                $this->giveBackLimit($order->id, $productId);
-                $order->forceFill(['stock_waived_at' => now(), 'stock_waived_by' => $by->id, 'stock_waiver_note' => self::NOTE, 'hold_expected_date' => null])->save();
+                $this->giveBackLimit($row->lines);
+                DB::table('order_items')->whereIn('id', $row->lines)->update(['stock_arrived_at' => now()]);
                 $this->orders->note($order, 'system', __('Stock arrived: :q :u kept for this order. By :n.', ['q' => $row->need + 0, 'u' => $unit, 'n' => $by->name]), $by);
+                if ($row->also) {
+                    // Still waits for another item: stays in Pre-order with what came kept, goes when that one comes.
+                    $this->orders->note($order, 'system', __('Still waits for :i, then it goes.', ['i' => implode(', ', $row->also)]), null);
+                    $out['waits'][] = $order->order_no;
+
+                    continue;
+                }
+                $order->forceFill(['hold_expected_date' => null])->save();
                 $where = $this->letGo($order, $row);
                 $out[$where][] = $order->order_no;
             }
@@ -166,11 +171,10 @@ class StockArrival
         }
     }
 
-    /** The order no longer waits: what its lines of this product put on the pre-order limit is given back. */
-    private function giveBackLimit(int $orderId, int $productId): void
+    /** These lines no longer wait: what they put on the pre-order limit is given back. */
+    private function giveBackLimit(array $lineIds): void
     {
-        foreach (DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')->where('i.order_id', $orderId)
-            ->where('v.product_id', $productId)->where('i.backorder_qty', '>', 0)->get(['i.id', 'i.variant_id', 'i.backorder_qty']) as $l) {
+        foreach (DB::table('order_items')->whereIn('id', $lineIds)->where('backorder_qty', '>', 0)->get(['id', 'variant_id', 'backorder_qty']) as $l) {
             $taken = (float) DB::table('product_variants')->where('id', $l->variant_id)->lockForUpdate()->value('backorder_taken_qty');
             DB::table('product_variants')->where('id', $l->variant_id)->update(['backorder_taken_qty' => max(0, round($taken - (float) $l->backorder_qty, 3))]);
             DB::table('order_items')->where('id', $l->id)->update(['backorder_qty' => null]);
@@ -200,5 +204,41 @@ class StockArrival
             'variant_id' => $shelf->id, 'qty_change' => round($add, 3), 'qty_after' => $after, 'reason' => 'adjust',
             'user_id' => $by->id, 'note' => __('Stock arrived'), 'created_at' => now(),
         ]);
+    }
+
+    /**
+     * The expected date of these items changed: the orders waiting for them take the new date (the latest of what
+     * they wait for), the "date passed" mark and notice start again, and each moderator is told once which of their
+     * customers to tell (owner 2026-12-19).
+     *
+     * @param  list<int>  $variantIds
+     */
+    public function retime(array $variantIds, ?int $userId): void
+    {
+        if (! collect(OrderStatus::map())->contains(fn ($st) => $st['key'] === 'hold')) {
+            return; // no order flow set up (a catalogue-only install): nothing waits
+        }
+        $orders = DB::table('order_items as i')->join('orders as o', 'o.id', '=', 'i.order_id')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
+            ->where('o.status_id', OrderStatus::idFor('hold'))->whereIn('o.hold_reason_id', $this->desk->stockWaitReasonIds())
+            ->whereNull('i.stock_arrived_at')->whereIn('v.availability_status', ['backorder', 'out_of_stock'])
+            ->whereIn('o.id', DB::table('order_items')->whereIn('variant_id', $variantIds)->whereNull('stock_arrived_at')->select('order_id'))
+            ->groupBy('o.id', 'o.order_no', 'o.moderator_id', 'o.hold_expected_date')
+            ->selectRaw('o.id, o.order_no, o.moderator_id, o.hold_expected_date as was, MAX(v.expected_restock_date) as date')->get()
+            ->filter(fn ($o) => $o->date && $o->date !== $o->was);
+        if ($orders->isEmpty()) {
+            return;
+        }
+        foreach ($orders as $o) {
+            DB::table('orders')->where('id', $o->id)->update(['hold_expected_date' => $o->date, 'hold_date_notified_at' => null]);
+        }
+        foreach ($orders->whereNotNull('moderator_id')->groupBy('moderator_id') as $mod => $mine) {
+            if ((int) $mod === (int) $userId) {
+                continue;
+            }
+            app(\App\Services\NotificationService::class)->send('hold_date_reached', __('New expected date for :n of your pre-orders', ['n' => $mine->count()]),
+                __('Tell the customers: :o', ['o' => $mine->map(fn ($o) => $o->order_no.' '.\Illuminate\Support\Carbon::parse($o->date)->format('d M'))->take(10)->join(', ').($mine->count() > 10 ? ' +'.($mine->count() - 10) : '')]), [
+                    'link' => route('desk.index', ['tab' => 'preorder']), 'user_ids' => [(int) $mod], 'only' => true,
+                ]);
+        }
     }
 }

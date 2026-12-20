@@ -206,9 +206,9 @@ class DeskController extends Controller
         if ($pre) {
             $keep += array_filter(['psort' => $psort === 'oldest' ? null : $psort, 'product' => $preProduct]);
         }
-        $waitingSql = "SELECT COALESCE(SUM(wi.weight_g), 0) FROM order_items wi JOIN product_variants wv ON wv.id = wi.variant_id WHERE wi.order_id = orders.id AND wv.availability_status IN ('backorder', 'out_of_stock')";
+        $waitingSql = "SELECT COALESCE(SUM(wi.weight_g), 0) FROM order_items wi JOIN product_variants wv ON wv.id = wi.variant_id WHERE wi.order_id = orders.id AND wi.stock_arrived_at IS NULL AND wv.availability_status IN ('backorder', 'out_of_stock')";
         $productOf = fn ($q) => $q->whereExists(fn ($e) => $e->from('order_items as fi')->join('product_variants as fv', 'fv.id', '=', 'fi.variant_id')
-            ->whereColumn('fi.order_id', 'orders.id')->where('fv.product_id', $preProduct)->whereIn('fv.availability_status', ['backorder', 'out_of_stock']));
+            ->whereColumn('fi.order_id', 'orders.id')->whereNull('fi.stock_arrived_at')->where('fv.product_id', $preProduct)->whereIn('fv.availability_status', ['backorder', 'out_of_stock']));
         $preCards = $pre ? $this->desk->preorderCards($scope) : collect();
         // Stock arrived (manager): who waits for the product picked on a card, only when one is picked.
         $arrival = $pre && $preProduct && $user->can('orders.approve') ? app(\App\Services\Orders\StockArrival::class)->waiting($preProduct) : null;
@@ -465,6 +465,7 @@ class DeskController extends Controller
             $out['released'] ? __(':n to booking', ['n' => count($out['released'])]) : null,
             $out['called'] ? __(':n to Call first (waited 7 days or more)', ['n' => count($out['called'])]) : null,
             $out['kept'] ? __(':n stay on hold (see their notes): :o', ['n' => count($out['kept']), 'o' => implode(', ', $out['kept'])]) : null,
+            $out['waits'] ? __(':n kept, still waiting for another item: :o', ['n' => count($out['waits']), 'o' => implode(', ', $out['waits'])]) : null,
         ]);
 
         return redirect()->route('desk.index', ['tab' => 'preorder', 'product' => $product])->with('success', __('Stock arrived: :p. :l', [

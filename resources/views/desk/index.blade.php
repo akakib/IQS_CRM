@@ -319,8 +319,8 @@
                                 <ul class="mt-3 min-h-0 flex-1 divide-y divide-gray-100 overflow-y-auto rounded-lg border border-gray-200 text-sm">
                                     @foreach ($arr as $r)
                                         <li>
-                                            <label @class(['flex items-start gap-2.5 px-3 py-2', 'cursor-pointer hover:bg-gray-50' => ! $r->also, 'opacity-60' => $r->also])>
-                                                <input type="checkbox" name="orders[]" value="{{ $r->id }}" :checked="ticked.includes({{ $r->id }})" @change="flip({{ $r->id }})" @disabled($r->also) class="mt-0.5 rounded border-gray-300 text-primary focus:ring-primary">
+                                            <label class="flex cursor-pointer items-start gap-2.5 px-3 py-2 hover:bg-gray-50">
+                                                <input type="checkbox" name="orders[]" value="{{ $r->id }}" :checked="ticked.includes({{ $r->id }})" @change="flip({{ $r->id }})" class="mt-0.5 rounded border-gray-300 text-primary focus:ring-primary">
                                                 <span class="min-w-0 flex-1">
                                                     <span class="flex justify-between gap-2"><span class="truncate font-medium">{{ $r->order_no }} · {{ $r->name }}</span><span class="shrink-0 font-semibold">{{ rtrim(rtrim(number_format($r->need, 3, '.', ''), '0'), '.') }} {{ $unitLabel }}</span></span>
                                                     <span class="block text-xs text-gray-500">
@@ -328,7 +328,7 @@
                                                         · {{ trans_choice('{0} today|{1} 1 day|[2,*] :n days', $r->days, ['n' => $r->days]) }} · ৳{{ number_format($r->total) }}
                                                         @if ($r->days >= \App\Services\Orders\StockArrival::CALL_AFTER_DAYS && $r->kind !== 'booked') · <span class="text-orange-700">{{ __('call first') }}</span>@endif
                                                     </span>
-                                                    @if ($r->also)<span class="block text-xs font-medium text-red-700">{{ __('Also waits for: :i', ['i' => implode(', ', $r->also)]) }}</span>@endif
+                                                    @if ($r->also)<span class="block text-xs font-medium text-red-700">{{ __('Also waits for: :i. Ticked, this stays kept for it and it goes when that comes.', ['i' => implode(', ', $r->also)]) }}</span>@endif
                                                 </span>
                                             </label>
                                         </li>

@@ -32,8 +32,9 @@ class AvailabilityEffects
 
         $reasonKey = $to === 'backorder' ? 'awaiting_stock' : 'stock_out';
         $reasonId = DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', $reasonKey)->value('id');
+        // A line that already got its stock (Stock arrived) is not touched: that stock is here, kept for it.
         $orders = Order::whereIn('status_id', OrderStatus::idsFor(self::OPEN))
-            ->whereIn('id', DB::table('order_items')->select('order_id')->where('variant_id', $variantId))
+            ->whereIn('id', DB::table('order_items')->select('order_id')->where('variant_id', $variantId)->whereNull('stock_arrived_at'))
             ->orderBy('id')->get();
 
         foreach ($orders as $order) {
@@ -68,7 +69,7 @@ class AvailabilityEffects
         $released = [];
         foreach ($orders as $order) {
             $blocked = DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
-                ->where('i.order_id', $order->id)->whereIn('v.availability_status', ['out_of_stock', 'backorder'])->exists();
+                ->where('i.order_id', $order->id)->whereNull('i.stock_arrived_at')->whereIn('v.availability_status', ['out_of_stock', 'backorder'])->exists();
             if ($blocked) {
                 continue;
             }

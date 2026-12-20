@@ -61,9 +61,9 @@ class SplitDelivery
     {
         return DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
             ->where('i.order_id', $order->id)->orderBy('i.id')
-            ->get(['i.id', 'i.name_snapshot', 'i.qty', 'i.line_total', 'v.availability_status'])
+            ->get(['i.id', 'i.name_snapshot', 'i.qty', 'i.line_total', 'i.stock_arrived_at', 'v.availability_status'])
             ->map(function ($l) {
-                $l->waits = in_array($l->availability_status, ['out_of_stock', 'backorder'], true);
+                $l->waits = ! $l->stock_arrived_at && in_array($l->availability_status, ['out_of_stock', 'backorder'], true);
                 $l->free = (float) $l->line_total <= 0;
 
                 return $l;

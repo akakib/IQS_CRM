@@ -135,4 +135,61 @@ class PreorderTabTest extends TestCase
         $this->assertContains(OrderStatus::map()[$b->fresh()->status_id]['key'], ['confirmed', 'ready_for_packaging']); // on to booking
         $this->assertSame('in_stock', $this->dates->fresh()->availability_status);
     }
+
+    public function test_an_order_waiting_for_two_items_keeps_what_came_and_goes_when_the_other_comes(): void
+    {
+        Product::factory()->withVariant(900, ['sku' => 'T5TEST-FIG', 'weight_g' => 1000, 'cost_price' => 700])->create(['name' => 'T5 TEST Fig']);
+        $fig = ProductVariant::firstWhere('sku', 'T5TEST-FIG');
+        $fig->update(['availability_status' => 'backorder', 'backorder_limit_qty' => 100]);
+        $order = app(OrderService::class)->create([
+            'channel' => 'messenger', 'phone' => '01712345679', 'name' => 'T5 TEST Buyer', 'address_line' => 'Road 1', 'thana' => 'Mirpur',
+            'zone_id' => DB::table('delivery_zones')->where('system_key', 'inside_dhaka')->value('id'),
+            'items' => [['variant_id' => $this->dates->id, 'qty' => 2], ['variant_id' => $fig->id, 'qty' => 1]],
+        ], $this->owner());
+        app(OrderStateMachine::class)->transition($order->fresh(), 'record_verified', null, 'system');
+        app(OrderStateMachine::class)->transition($order->fresh(), 'confirmed', null, 'system');
+        $this->actingAs($this->owner());
+
+        // Dates came: kept for it, it still waits for the fig, in Pre-order, and the dates card no longer counts it.
+        $this->post('/desk/stock-arrived/'.$this->dates->product_id, ['qty' => 2, 'orders' => [$order->id]])->assertSessionHasNoErrors();
+        $this->assertSame('hold', OrderStatus::map()[$order->fresh()->status_id]['key']);
+        $this->assertSame(['T5 TEST Fig'], collect($this->get('/desk?tab=preorder')->viewData('preCards'))->pluck('name')->all());
+        $this->assertSame('0.000', $this->dates->fresh()->backorder_taken_qty);
+        $this->assertTrue(app(StockArrival::class)->waiting($this->dates->product_id)['rows']->isEmpty());
+
+        // The fig came: nothing else waits, it goes.
+        $this->post('/desk/stock-arrived/'.$fig->product_id, ['qty' => 1, 'orders' => [$order->id]])->assertSessionHasNoErrors();
+        $this->assertContains(OrderStatus::map()[$order->fresh()->status_id]['key'], ['confirmed', 'ready_for_packaging']);
+
+        // Dates going out of stock later does not hold it again: its dates are here.
+        app(\App\Services\Catalog\ProductService::class)->setAvailability([$this->dates->id], 'out_of_stock', $this->owner()->id);
+        $this->assertNotSame('hold', OrderStatus::map()[$order->fresh()->status_id]['key']);
+    }
+
+    public function test_a_new_item_date_moves_the_waiting_orders_and_tells_their_moderator_once(): void
+    {
+        $order = $this->preorder('01712345671', 2);
+        $mod = \App\Models\User::factory()->create(['name' => 'T5 TEST Mod']);
+        DB::table('orders')->where('id', $order->id)->update(['moderator_id' => $mod->id, 'hold_expected_date' => today()->subDay(), 'hold_date_notified_at' => now()]);
+
+        $date = today()->addDays(9)->toDateString();
+        app(\App\Services\Catalog\ProductService::class)->setAvailability([$this->dates->id], 'backorder', $this->owner()->id, $date);
+
+        $order->refresh();
+        $this->assertSame($date, $order->hold_expected_date->toDateString());
+        $this->assertNull($order->hold_date_notified_at); // a passed new date is told again
+        $this->assertSame(1, DB::table('app_notifications')->where('user_id', $mod->id)->where('title', 'like', 'New expected date%')->count());
+    }
+
+    public function test_the_parts_of_an_order_sent_in_parts_are_no_duplicates(): void
+    {
+        $order = $this->preorder('01712345671', 2);
+        $rest = app(OrderService::class)->create([
+            'channel' => 'messenger', 'phone' => '01712345671', 'name' => 'T5 TEST Buyer', 'address_line' => 'Road 1', 'thana' => 'Mirpur',
+            'zone_id' => DB::table('delivery_zones')->where('system_key', 'inside_dhaka')->value('id'),
+            'items' => [['variant_id' => $this->dates->id, 'qty' => 1]], 'split_of_id' => $order->id,
+        ], $this->owner());
+        $this->assertNull(app(OrderService::class)->openDuplicate($order->fresh()));
+        $this->assertNull(app(OrderService::class)->openDuplicate($rest->fresh()));
+    }
 }

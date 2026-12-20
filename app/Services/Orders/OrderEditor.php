@@ -140,6 +140,9 @@ class OrderEditor
         // the rest is given back (PreorderLimit). Read before the old lines go.
         $counted = DB::table('order_items')->where('order_id', $order->id)->where('backorder_qty', '>', 0)->groupBy('variant_id')
             ->selectRaw('variant_id, SUM(backorder_qty) as q')->pluck('q', 'variant_id');
+        // Stock that arrived for a line stays with the item on the new lines, as far as the new qty is no more than it.
+        $arrived = DB::table('order_items')->where('order_id', $order->id)->whereNotNull('stock_arrived_at')->groupBy('variant_id')
+            ->selectRaw('variant_id, SUM(qty) as q, MAX(stock_arrived_at) as at')->get()->keyBy('variant_id');
         DB::table('order_items')->where('order_id', $order->id)->delete();
         $items = $p['items'];
         if ($order->confirmed_at) {
@@ -147,6 +150,12 @@ class OrderEditor
             $items = array_map(fn ($i) => $i + ['cost_price_snapshot' => $frozen[$i['variant_id'] ?? 0] ?? $today[$i['variant_id'] ?? 0] ?? null], $items);
         }
         $order->items()->createMany($items);
+        foreach ($arrived as $variantId => $a) {
+            $newQty = (float) collect($items)->where('variant_id', $variantId)->sum('qty');
+            if ($newQty > 0 && $newQty <= (float) $a->q + 0.0001) {
+                DB::table('order_items')->where('order_id', $order->id)->where('variant_id', $variantId)->update(['stock_arrived_at' => $a->at]);
+            }
+        }
         if ($counted->isNotEmpty()) {
             $first = DB::table('order_items')->where('order_id', $order->id)->whereIn('variant_id', $counted->keys())->orderBy('id')->get(['id', 'variant_id'])->unique('variant_id');
             foreach ($first as $line) {

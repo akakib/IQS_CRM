@@ -323,7 +323,7 @@ class SalesReportController extends Controller
             ->whereRaw('x.created_at >= COALESCE((SELECT MAX(e.created_at) FROM order_events e WHERE e.order_id = x.order_id AND e.to_status_id = ?), x.created_at)', [OrderStatus::idFor('hold')])
             ->get(['x.order_id', DB::raw('COALESCE(i.name_snapshot, p.name) as item')])->groupBy('order_id');
         $short = $hold->isEmpty() ? collect() : DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
-            ->whereIn('i.order_id', $hold->pluck('id'))->whereIn('v.availability_status', ['out_of_stock', 'backorder'])->orderBy('i.id')
+            ->whereIn('i.order_id', $hold->pluck('id'))->whereIn('v.availability_status', ['out_of_stock', 'backorder'])->whereNull('i.stock_arrived_at')->orderBy('i.id')
             ->get(['i.order_id', 'i.name_snapshot as item'])->groupBy('order_id');
         $hold->each(function ($o) use ($reported, $short) {
             $items = ($reported[$o->id] ?? $short[$o->id] ?? collect())->pluck('item')->unique()->join(', ');

@@ -191,6 +191,10 @@ class ProductService
                 }
             }
         });
+        // A new expected date for an item that orders wait for: their date moves too (owner 2026-12-19).
+        if ($expectedDate && $status !== 'in_stock') {
+            app(\App\Services\Orders\StockArrival::class)->retime($variantIds, $userId);
+        }
         $this->tellEveryone($status, $names, $userId);
 
         return $changed;

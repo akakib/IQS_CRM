@@ -440,14 +440,14 @@ class OrderService
     public function stockIssues(Order $order): array
     {
         return DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
-            ->where('i.order_id', $order->id)->whereIn('v.availability_status', ['out_of_stock', 'backorder'])
+            ->where('i.order_id', $order->id)->whereIn('v.availability_status', ['out_of_stock', 'backorder'])->whereNull('i.stock_arrived_at')
             ->pluck('v.availability_status', 'i.name_snapshot')->all();
     }
 
     /** One SQL condition for lists (orange flag): the order has an item that is out of stock or pre-order. */
     public static function stockIssueSql(string $alias = 'orders'): string
     {
-        return "EXISTS (SELECT 1 FROM order_items si JOIN product_variants sv ON sv.id = si.variant_id WHERE si.order_id = {$alias}.id AND sv.availability_status IN ('out_of_stock', 'backorder'))";
+        return "EXISTS (SELECT 1 FROM order_items si JOIN product_variants sv ON sv.id = si.variant_id WHERE si.order_id = {$alias}.id AND si.stock_arrived_at IS NULL AND sv.availability_status IN ('out_of_stock', 'backorder'))";
     }
 
     public function requestStockWaiver(Order $order, User $by, string $why): void
@@ -530,8 +530,11 @@ class OrderService
     public function openDuplicateOf(int $customerId, ?int $exceptOrderId = null): ?object
     {
         $open = array_keys(array_filter(OrderStatus::map(), fn ($s) => ! $s['final'] && $s['key'] !== 'cancelled'));
+        // The parts of one order sent in parts (split_of_id) are one order, never each other's duplicate.
+        $root = $exceptOrderId ? (DB::table('orders')->where('id', $exceptOrderId)->value('split_of_id') ?: $exceptOrderId) : null;
 
         return DB::table('orders')->where('customer_id', $customerId)->when($exceptOrderId, fn ($q, $id) => $q->where('id', '!=', $id))
+            ->when($root, fn ($q) => $q->where('id', '!=', $root)->where(fn ($w) => $w->whereNull('split_of_id')->orWhere('split_of_id', '!=', $root)))
             ->where('created_at', '>=', now()->subHours((int) settings('orders.duplicate_window_hours')))
             ->whereIn('status_id', $open)->orderByDesc('id')->first(['id', 'order_no', 'created_at']);
     }

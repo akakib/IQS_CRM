@@ -9,6 +9,7 @@ use App\Models\ProductVariant;
 use App\Services\Orders\DeskService;
 use App\Services\Orders\OrderService;
 use App\Services\Orders\OrderStages;
+use App\Services\Orders\StockArrival;
 use App\Services\Orders\OrderStateMachine;
 use Database\Seeders\CatalogSeeder;
 use Database\Seeders\ConfirmationSeeder;
@@ -81,5 +82,56 @@ class PreorderTabTest extends TestCase
         app(DeskService::class)->followUpHolds();
         $this->assertSame(1, DB::table('app_notifications')->where('title', 'like', 'Pre-order date passed%')->distinct()->count('title'));
         $this->assertFalse(DB::table('app_notifications')->where('title', 'like', 'Hold date reached%')->exists());
+    }
+
+    public function test_a_stock_out_hold_waits_in_pre_order_too(): void
+    {
+        $order = $this->preorder('01712345671', 2);
+        $this->dates->update(['availability_status' => 'out_of_stock']);
+        DB::table('orders')->where('id', $order->id)->update(['hold_reason_id' => DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', 'stock_out')->value('id')]);
+
+        $this->actingAs($this->owner());
+        $this->get('/desk?tab=preorder')->assertSee($order->order_no)->assertSee('2 kg stock out');
+        $this->assertSame(0, $this->get('/desk?tab=hold')->viewData('list')->count());
+        $this->assertSame('preorder', OrderStages::holdTab($order->id));
+    }
+
+    public function test_stock_arrived_goes_to_the_ticked_orders_and_the_rest_keep_waiting(): void
+    {
+        $a = $this->preorder('01712345671', 3);
+        $b = $this->preorder('01712345672', 4);
+        $c = $this->preorder('01712345673', 2);
+        DB::table('orders')->where('id', $a->id)->update(['created_at' => now()->subDays(9)]); // waited long: call first
+        $this->assertSame('9.000', $this->dates->fresh()->backorder_taken_qty);
+
+        $this->actingAs($this->owner());
+        $waiting = app(StockArrival::class)->waiting($this->dates->product_id);
+        $this->assertSame('kg', $waiting['unit']);
+        $this->assertCount(3, $waiting['rows']);
+        $this->get('/desk?tab=preorder&product='.$this->dates->product_id)->assertSee('Stock arrived');
+
+        // 5 kg came: a (3) and c (2) fit, b (4) waits.
+        $this->post('/desk/stock-arrived/'.$this->dates->product_id, ['qty' => 5, 'orders' => [$a->id, $c->id]])->assertSessionHasNoErrors();
+        $this->assertSame('record_verified', OrderStatus::map()[$a->fresh()->status_id]['key']); // over 7 days: call first
+        $this->assertContains(OrderStatus::map()[$c->fresh()->status_id]['key'], ['confirmed', 'ready_for_packaging']); // on to booking
+        $this->assertSame('hold', OrderStatus::map()[$b->fresh()->status_id]['key']);
+        $this->assertSame('4.000', $this->dates->fresh()->backorder_taken_qty); // given back for a and c
+        $this->assertSame('backorder', $this->dates->fresh()->availability_status); // b still waits
+
+        // The one called first can be confirmed by a moderator without the stock guard, and is not held again.
+        app(OrderStateMachine::class)->transition($a->fresh(), 'confirmed', $this->owner(), 'user');
+        $this->assertContains(OrderStatus::map()[$a->fresh()->status_id]['key'], ['confirmed', 'ready_for_packaging']); // on to booking
+
+        // More ticked than came: refused, nothing moves.
+        $this->post('/desk/stock-arrived/'.$this->dates->product_id, ['qty' => 3, 'orders' => [$b->id]])->assertSessionHasErrors('qty');
+        $this->assertSame('hold', OrderStatus::map()[$b->fresh()->status_id]['key']);
+
+        // A bare In stock is refused while someone waits.
+        $this->post('/products/availability', ['ids' => [$this->dates->id], 'status' => 'in_stock'])->assertSessionHasErrors('status');
+
+        // Enough for the last one, some left: In stock again.
+        $this->post('/desk/stock-arrived/'.$this->dates->product_id, ['qty' => 10, 'orders' => [$b->id]])->assertSessionHasNoErrors();
+        $this->assertContains(OrderStatus::map()[$b->fresh()->status_id]['key'], ['confirmed', 'ready_for_packaging']); // on to booking
+        $this->assertSame('in_stock', $this->dates->fresh()->availability_status);
     }
 }

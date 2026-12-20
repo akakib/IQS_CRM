@@ -12,6 +12,10 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use App\Models\OrderStatus;
+use App\Services\Orders\DeskService;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
 /**
@@ -66,6 +70,17 @@ class AvailabilityController extends Controller
             $results = array_count_values(array_map(fn ($id) => $issues->askOut((int) $id, $user, $data['note'] ?? null, $date), $data['ids']));
             $message = $this->outMessage($results);
         } else {
+            // Pre-order orders wait for it: In stock here would let them all go at once, more than may have come. The
+            // stock goes to them through Stock arrived, which asks how much came (owner 2026-12-20). An Out of stock
+            // item stays one tap back In stock (packers, owner 2026-12-06): its waiting orders go first come.
+            if ($data['status'] === 'in_stock') {
+                $waiting = DB::table('orders as o')->join('order_items as i', 'i.order_id', '=', 'o.id')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
+                    ->where('o.status_id', OrderStatus::idFor('hold'))->whereIn('o.hold_reason_id', app(DeskService::class)->stockWaitReasonIds())->whereNull('o.stock_waived_at')
+                    ->whereIn('v.id', $data['ids'])->where('v.availability_status', 'backorder')->distinct()->count('o.id');
+                if ($waiting) {
+                    throw ValidationException::withMessages(['status' => trans_choice(':count order waits for this item. Use Stock arrived (Order management > Pre-order > pick the item), so the stock goes to the right customers.|:count orders wait for this item. Use Stock arrived (Order management > Pre-order > pick the item), so the stock goes to the right customers.', $waiting, ['count' => $waiting])]);
+                }
+            }
             $changed = $products->setAvailability($data['ids'], $data['status'], $user->id, $date, $data['note'] ?? null);
             if ($data['status'] === 'in_stock') {
                 app(StockIssueService::class)->cancelAsks($data['ids'], $user);

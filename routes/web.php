@@ -176,6 +176,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/desk/notice/{order}', [DeskController::class, 'fromNotice'])->whereNumber('order')->name('desk.notice');
     Route::get('/desk/pulse', [DeskController::class, 'pulse'])->middleware('can:orders.take')->name('desk.pulse');
     Route::post('/desk/{order}/act', [DeskController::class, 'act'])->middleware('can:orders.edit')->name('desk.act');
+    Route::post('/desk/stock-arrived/{product}', [DeskController::class, 'stockArrived'])->whereNumber('product')->middleware('can:orders.approve')->name('desk.stock-arrived');
     Route::post('/desk/{order}/extend', [DeskController::class, 'extend'])->middleware('can:orders.edit')->name('desk.extend');
 
     Route::get('/desk/control', [TeamController::class, 'control'])->middleware('can:orders.reassign')->name('desk.control');

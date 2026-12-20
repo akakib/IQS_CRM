@@ -273,7 +273,7 @@
                             <x-product-thumb :src="$c->image_url" size="md" />
                             <span class="min-w-0">
                                 <span class="block truncate text-sm font-semibold text-gray-800">{{ $c->name }}</span>
-                                <span class="block text-xs text-gray-600">{{ trans_choice('{1} 1 order|[2,*] :n orders', $c->orders, ['n' => $c->orders]) }} · {{ $c->grams > 0 ? $kg($c->grams).' kg' : $num($c->qty).' '.__('pcs') }}</span>
+                                <span class="block text-xs text-gray-600">{{ trans_choice('{1} 1 order|[2,*] :n orders', $c->orders, ['n' => $c->orders]) }} · {{ $c->grams > 0 ? $kg($c->grams).' kg' : $num($c->qty).' '.__('pcs') }}@if ($c->out_lines > 0)<span class="text-red-700"> ({{ $c->out_grams > 0 ? __(':k kg stock out', ['k' => $kg($c->out_grams)]) : __('stock out') }})</span>@endif</span>
                                 <span @class(['block text-xs', 'font-semibold text-red-700' => $passed, 'text-gray-500' => ! $passed])>
                                     {{ $c->expected ? ($passed ? __('Date passed: :d', ['d' => Carbon::parse($c->expected)->format('d M')]) : __('Expected :d', ['d' => Carbon::parse($c->expected)->format('d M')])) : __('No date set') }}</span>
                             </span>
@@ -289,6 +289,67 @@
                 @endforeach
                 @if ($preProduct)
                     <a href="{{ $url(['tab' => 'preorder', 'product' => null, 'page' => null, 'order' => null]) }}" class="inline-flex h-[30px] items-center rounded-full border border-gray-300 bg-white px-3 font-medium text-gray-700 hover:bg-gray-50">{{ __('Clear') }}</a>
+                @endif
+                @if ($arrival && $arrival['rows']->isNotEmpty())
+                    @php
+                        // Booked parcels a packer set aside first (the courier has them), then the order picked above.
+                        $arr = $arrival['rows']->sortBy(fn ($r) => [$r->kind === 'booked' ? 0 : 1, match ($psort) {
+                            'least' => $r->need, 'most' => -$r->need, 'money' => -$r->total, default => $r->created_at->timestamp }])->values();
+                        $unitLabel = $arrival['unit'] === 'kg' ? 'kg' : __('pcs');
+                    @endphp
+                    <span x-data="{ open: false }" class="ml-auto">
+                        <button type="button" @click="open = true" class="inline-flex h-8 items-center rounded-lg bg-primary px-3 text-xs font-semibold text-white hover:bg-primary-dark">{{ __('Stock arrived') }}</button>
+                        <template x-teleport="body">
+                        <div x-show="open" x-cloak @keydown.escape.window="open = false" class="fixed inset-0 z-[90] flex items-center justify-center px-3 text-gray-800">
+                            <div class="absolute inset-0 bg-black/40" @click="open = false"></div>
+                            <form method="POST" action="{{ route('desk.stock-arrived', $preProduct) }}" class="relative flex max-h-[90vh] w-full max-w-lg flex-col rounded-xl bg-white p-5 shadow-xl"
+                                x-data="{ qty: '', ticked: [], rows: @js($arr->map(fn ($r) => ['id' => $r->id, 'need' => $r->need, 'blocked' => (bool) $r->also])),
+                                    get sum() { return this.rows.filter(r => this.ticked.includes(r.id)).reduce((a, r) => a + r.need, 0) },
+                                    get waitN() { return this.rows.length - this.ticked.length },
+                                    get over() { return this.sum > (+this.qty || 0) + 0.0001 },
+                                    fill() { let left = +this.qty || 0; this.ticked = []; for (const r of this.rows) { if (! r.blocked && r.need <= left + 0.0001) { this.ticked.push(r.id); left -= r.need } } },
+                                    flip(id) { this.ticked = this.ticked.includes(id) ? this.ticked.filter(x => x !== id) : [...this.ticked, id] },
+                                    n(v) { return (Math.round(v * 1000) / 1000).toLocaleString('en-IN') } }">
+                                @csrf
+                                <h3 class="text-sm font-semibold">{{ __('Stock arrived: :p', ['p' => $preCards->firstWhere('id', $preProduct)?->name]) }}</h3>
+                                <label class="mt-3 block text-xs font-medium text-gray-600">{{ __('How much came? (:u)', ['u' => $unitLabel]) }}
+                                    <input type="number" name="qty" x-model="qty" @input="fill()" min="0.001" step="any" required class="mt-1 h-[30px] w-36 rounded-lg border border-gray-300 px-2 text-sm focus:border-primary focus:outline-none">
+                                </label>
+                                <p class="mt-1 text-xs text-gray-500">{{ __('Ticked by itself in the order picked (:o); a smaller order that still fits is next. Change the ticks if you like.', ['o' => ['oldest' => __('first come'), 'least' => __('least first'), 'most' => __('most first'), 'money' => __('biggest ৳ first')][$psort]]) }}</p>
+                                <ul class="mt-3 min-h-0 flex-1 divide-y divide-gray-100 overflow-y-auto rounded-lg border border-gray-200 text-sm">
+                                    @foreach ($arr as $r)
+                                        <li>
+                                            <label @class(['flex items-start gap-2.5 px-3 py-2', 'cursor-pointer hover:bg-gray-50' => ! $r->also, 'opacity-60' => $r->also])>
+                                                <input type="checkbox" name="orders[]" value="{{ $r->id }}" :checked="ticked.includes({{ $r->id }})" @change="flip({{ $r->id }})" @disabled($r->also) class="mt-0.5 rounded border-gray-300 text-primary focus:ring-primary">
+                                                <span class="min-w-0 flex-1">
+                                                    <span class="flex justify-between gap-2"><span class="truncate font-medium">{{ $r->order_no }} · {{ $r->name }}</span><span class="shrink-0 font-semibold">{{ rtrim(rtrim(number_format($r->need, 3, '.', ''), '0'), '.') }} {{ $unitLabel }}</span></span>
+                                                    <span class="block text-xs text-gray-500">
+                                                        <span @class(['font-medium', 'text-purple-700' => $r->kind === 'booked', 'text-amber-700' => $r->kind === 'pre', 'text-red-700' => $r->kind === 'out'])>{{ ['booked' => __('Booked, set aside'), 'pre' => __('Pre-order'), 'out' => __('Stock out')][$r->kind] }}</span>
+                                                        · {{ trans_choice('{0} today|{1} 1 day|[2,*] :n days', $r->days, ['n' => $r->days]) }} · ৳{{ number_format($r->total) }}
+                                                        @if ($r->days >= \App\Services\Orders\StockArrival::CALL_AFTER_DAYS && $r->kind !== 'booked') · <span class="text-orange-700">{{ __('call first') }}</span>@endif
+                                                    </span>
+                                                    @if ($r->also)<span class="block text-xs font-medium text-red-700">{{ __('Also waits for: :i', ['i' => implode(', ', $r->also)]) }}</span>@endif
+                                                </span>
+                                            </label>
+                                        </li>
+                                    @endforeach
+                                </ul>
+                                <p class="mt-3 rounded-lg bg-gray-50 px-3 py-2 text-sm" :class="over && 'bg-red-50 text-red-800'">
+                                    <span x-text="@js(__('Ticked')) + ' ' + n(sum) + ' ' + @js(__('of')) + ' ' + n(+qty || 0) + ' ' + @js($unitLabel)"></span>
+                                    · <span x-text="ticked.length + ' ' + @js(__('go'))"></span> · <span x-text="waitN + ' ' + @js(__('wait'))"></span>
+                                </p>
+                                <p x-show="over" x-cloak class="mt-1 text-xs font-medium text-red-700">{{ __('The ticked orders need more than what came.') }}</p>
+                                <p class="mt-2 text-xs text-gray-500">{{ __('Ticked orders under 7 days old go to booking, older ones to Call first (the stock is kept for them). The others stay here.') }}</p>
+                                <div class="mt-4 flex justify-end gap-2">
+                                    <button type="button" @click="open = false" class="h-8 rounded-lg border border-gray-300 px-4 text-sm text-gray-600 hover:bg-gray-50">{{ __('Cancel') }}</button>
+                                    <button :disabled="over || ! ticked.length || ! (+qty > 0)" class="h-8 rounded-lg bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-dark disabled:opacity-50">{{ __('Release') }}</button>
+                                </div>
+                            </form>
+                        </div>
+                        </template>
+                    </span>
+                @elseif ($tab === 'preorder' && ! $preProduct && auth()->user()->can('orders.approve') && $preCards->isNotEmpty())
+                    <span class="ml-auto text-xs text-gray-500">{{ __('Stock came? Pick the item above.') }}</span>
                 @endif
             </div>
         </div>
@@ -417,8 +478,8 @@
                         <span class="shrink-0 text-right">
                             @if ($found)
                                 {{-- Found by a search: which stage the order is in. --}}
-                                @if ((int) $row->hold_reason_id === $preReason && $statuses[$row->status_id]['key'] === 'hold')
-                                    <x-badge color="amber">{{ __('Pre-order') }}</x-badge>
+                                @if (in_array((int) $row->hold_reason_id, $waitReasons, true) && $statuses[$row->status_id]['key'] === 'hold')
+                                    <x-badge :color="(int) $row->hold_reason_id === $preReason ? 'amber' : 'red'">{{ (int) $row->hold_reason_id === $preReason ? __('Pre-order') : __('Stock out') }}</x-badge>
                                 @else
                                     <x-badge :color="$statuses[$row->status_id]['color']">{{ __($statuses[$row->status_id]['name']) }}</x-badge>
                                 @endif
@@ -448,6 +509,12 @@
                                 </span>
                             @else
                                 <span class="text-xs text-gray-400">{{ $age($row->assigned_at ?? $row->created_at) }}</span>
+                            @endif
+                            @if ($tab === 'preorder')
+                                {{-- Why it waits: a pre-order, or stock out; held for stock while the items are here: say so (Resume it). --}}
+                                @if (! $row->stock_issue)<span class="mt-0.5 block text-[11px] font-semibold text-green-700">{{ __('Items in stock now') }}</span>
+                                @elseif ((int) $row->hold_reason_id === $preReason)<span class="mt-0.5 block text-[11px] font-medium text-amber-700">{{ __('Pre-order') }}</span>
+                                @else<span class="mt-0.5 block text-[11px] font-medium text-red-700">{{ __('Stock out') }}</span>@endif
                             @endif
                             @if ($row->stock_issue && ! in_array($tab, ['packaging', 'preorder'], true))<span class="mt-0.5 block text-[11px] font-medium text-orange-700">{{ __('Stock out') }}</span>@endif
                             @if ($row->no_response_count && $tab !== 'packaging')<span class="mt-0.5 block text-[11px] text-amber-700">{{ __('Try :n', ['n' => $row->no_response_count + 1]) }}</span>@endif

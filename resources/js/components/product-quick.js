@@ -33,7 +33,8 @@ export default ({ url, canStock }) => ({
         body.append('status', status);
         try {
             const r = await fetch(url, { method: 'POST', body, headers: { Accept: 'application/json' } });
-            if (!r.ok) throw new Error();
+            // Refused (e.g. a pre-order item with orders waiting): the server's reason is shown, not a connection error.
+            if (!r.ok) throw new Error((await r.json().catch(() => ({}))).message || '');
             const d = await r.json();
             // Out of stock needs two managers: the status shown is what the server says now, and the reason is told.
             v.status = d.statuses?.[v.id] ?? status;
@@ -41,7 +42,7 @@ export default ({ url, canStock }) => ({
             else this.saved = true;
             this.changed = true;
         } catch (e) {
-            this.error = 'Could not save. Check the connection and try again.';
+            this.error = e.message || 'Could not save. Check the connection and try again.';
         } finally {
             this.busy = false;
         }

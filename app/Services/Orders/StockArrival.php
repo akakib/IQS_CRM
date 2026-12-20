@@ -1,0 +1,204 @@
+<?php
+
+namespace App\Services\Orders;
+
+use App\Models\Order;
+use App\Models\OrderStatus;
+use App\Models\User;
+use App\Services\Catalog\ProductService;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * Stock arrived (owner 2026-12-20): a manager says how much of a product came, picks who gets it (first come by
+ * default, a smaller order that still fits is next) and lets those orders go. The rest keep waiting in Pre-order.
+ *
+ * An order that gets the stock is marked so (stock_waived_at, note "Stock arrived"): it goes on although the item is
+ * still Pre-order or Out of stock for everyone else. Under 7 days old it goes straight to booking; older, the
+ * customer is called first (the stock stays kept for it). A booked parcel a packer set aside goes back to packing.
+ * What they had put on the pre-order limit is given back. A counted item gets the arrived amount on its shelf count.
+ * When nobody waits any more and some is left, the item is In stock again.
+ */
+class StockArrival
+{
+    public const NOTE = 'Stock arrived';
+
+    public const CALL_AFTER_DAYS = 7;
+
+    public function __construct(
+        private OrderStateMachine $machine,
+        private OrderService $orders,
+        private DeskService $desk,
+    ) {}
+
+    /**
+     * Who waits for this product, with how much each needs of it (grams when every line has a weight, else pieces).
+     *
+     * @return array{unit: string, rows: Collection}
+     */
+    public function waiting(int $productId): array
+    {
+        $hold = OrderStatus::idFor('hold');
+        $setAside = (int) DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', 'item_not_found')->value('id');
+        $lines = DB::table('order_items as i')->join('orders as o', 'o.id', '=', 'i.order_id')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
+            ->where('o.status_id', $hold)->whereNull('o.stock_waived_at')->whereIn('v.availability_status', ['backorder', 'out_of_stock'])
+            ->where(fn ($w) => $w->whereIn('o.hold_reason_id', $this->desk->stockWaitReasonIds())
+                ->orWhere(fn ($b) => $b->where('o.hold_reason_id', $setAside)->whereNotNull('o.packaging_sent_at')->whereNotNull('o.active_shipment_id')))
+            ->whereIn('o.id', DB::table('order_items as x')->join('product_variants as xv', 'xv.id', '=', 'x.variant_id')->where('xv.product_id', $productId)->select('x.order_id'))
+            ->get(['o.id', 'o.order_no', 'o.ship_name', 'o.grand_total', 'o.created_at', 'o.hold_reason_id', 'o.hold_expected_date', 'o.active_shipment_id',
+                'v.product_id', 'v.id as variant_id', 'i.weight_g', 'i.qty', 'i.name_snapshot']);
+
+        $mine = $lines->where('product_id', $productId);
+        $unit = $mine->isNotEmpty() && $mine->every(fn ($l) => (float) $l->weight_g > 0) ? 'kg' : 'pcs';
+        $pre = $this->desk->preorderReasonId();
+        $rows = $lines->groupBy('id')->map(function ($ls) use ($productId, $unit, $pre, $setAside) {
+            $o = $ls->first();
+            $here = $ls->where('product_id', $productId);
+
+            return (object) [
+                'id' => (int) $o->id, 'order_no' => $o->order_no, 'name' => $o->ship_name, 'total' => (float) $o->grand_total,
+                'created_at' => $o->created_at, 'days' => (int) now()->diffInDays($o->created_at, true),
+                'need' => round($unit === 'kg' ? $here->sum(fn ($l) => (float) $l->weight_g) / 1000 : $here->sum(fn ($l) => (float) $l->qty), 3),
+                'variants' => $here->pluck('variant_id')->unique()->values()->all(),
+                'kind' => (int) $o->hold_reason_id === $setAside ? 'booked' : ((int) $o->hold_reason_id === $pre ? 'pre' : 'out'),
+                // Waits for another item too: this stock alone cannot send it.
+                'also' => $ls->where('product_id', '!=', $productId)->pluck('name_snapshot')->unique()->values()->all(),
+            ];
+        })->filter(fn ($r) => $r->need > 0)->values();
+
+        return ['unit' => $unit, 'rows' => $rows];
+    }
+
+    /**
+     * Let the chosen orders go with the stock that came.
+     *
+     * @param  array<int>  $orderIds
+     * @return array{released: list<string>, called: list<string>, kept: list<string>, left: float, unit: string, in_stock: bool}
+     */
+    public function release(int $productId, float $arrived, array $orderIds, User $by): array
+    {
+        if ($arrived <= 0) {
+            throw ValidationException::withMessages(['qty' => __('Write how much came.')]);
+        }
+
+        return DB::transaction(function () use ($productId, $arrived, $orderIds, $by) {
+            // One person at a time per product: a second Stock arrived waits here, then sees what is left.
+            DB::table('products')->where('id', $productId)->lockForUpdate()->first();
+            ['unit' => $unit, 'rows' => $rows] = $this->waiting($productId);
+            $orderIds = array_map('intval', $orderIds);
+            $chosen = $rows->whereIn('id', $orderIds);
+            $gone = array_diff($orderIds, $chosen->pluck('id')->all());
+            if ($gone) {
+                throw ValidationException::withMessages(['orders' => __('Some ticked orders are not waiting any more (someone changed them). Open Stock arrived again.')]);
+            }
+            if ($blocked = $chosen->filter(fn ($r) => $r->also)->pluck('order_no')->all()) {
+                throw ValidationException::withMessages(['orders' => __(':o also wait for another item that is not here: leave them unticked.', ['o' => implode(', ', $blocked)])]);
+            }
+            if ($chosen->isEmpty()) {
+                throw ValidationException::withMessages(['orders' => __('Tick at least one order.')]);
+            }
+            $need = round($chosen->sum('need'), 3);
+            if ($need > $arrived + 0.001) {
+                throw ValidationException::withMessages(['qty' => __('The ticked orders need :n :u, only :a :u came.', ['n' => $need + 0, 'a' => $arrived + 0, 'u' => $unit])]);
+            }
+
+            $out = ['released' => [], 'called' => [], 'kept' => [], 'unit' => $unit];
+            foreach ($chosen as $row) {
+                $order = Order::whereKey($row->id)->lockForUpdate()->first();
+                $this->giveBackLimit($order->id, $productId);
+                $order->forceFill(['stock_waived_at' => now(), 'stock_waived_by' => $by->id, 'stock_waiver_note' => self::NOTE, 'hold_expected_date' => null])->save();
+                $this->orders->note($order, 'system', __('Stock arrived: :q :u kept for this order. By :n.', ['q' => $row->need + 0, 'u' => $unit, 'n' => $by->name]), $by);
+                $where = $this->letGo($order, $row);
+                $out[$where][] = $order->order_no;
+            }
+
+            $this->addToShelf($productId, $rows, $arrived, $unit, $by);
+            $left = round($arrived - $need, 3);
+            $still = $rows->whereNotIn('id', $chosen->pluck('id'));
+            $out['in_stock'] = false;
+            if ($still->isEmpty() && $left > 0) {
+                $ids = collect($rows->pluck('variants')->flatten())->unique()->values()->all();
+                app(ProductService::class)->setAvailability($ids, 'in_stock', $by->id, null, __('Stock arrived: :l :u left after the waiting orders', ['l' => $left + 0, 'u' => $unit]));
+                $out['in_stock'] = true;
+            }
+            $out['left'] = $left;
+
+            DB::table('restock_releases')->insert([
+                'variant_id' => $rows->first()->variants[0] ?? null, 'qty_arrived' => $arrived, 'released_order_ids' => json_encode($chosen->pluck('id')->values()),
+                'remaining_waiting_qty' => round($still->sum('need'), 3), 'user_id' => $by->id, 'created_at' => now(),
+            ]);
+
+            return $out;
+        });
+    }
+
+    /** @return string released (to booking or packing), called (to Call first) or kept (on hold, a reason in its notes) */
+    private function letGo(Order $order, object $row): string
+    {
+        try {
+            if ($row->kind === 'booked') {
+                $this->machine->transition($order, 'ready_for_packaging', null, 'system', null, __('Stock arrived: back to packing.'));
+                DB::table('stock_issue_reports')->where('order_id', $order->id)->where('status', 'open')->update(['status' => 'dismissed', 'resolved_at' => now()]);
+                DB::table('orders')->where('id', $order->id)->update(['stock_issue_flag' => false]);
+
+                return 'released';
+            }
+            if ($row->days >= self::CALL_AFTER_DAYS) {
+                $this->machine->transition($order, 'record_verified', null, 'system', null, __('Stock arrived after :d days: call the customer before it is booked. The stock is kept for this order.', ['d' => $row->days]));
+
+                return 'called';
+            }
+            if ($this->orders->hasUncheckedAdvance($order)) {
+                // Waits only for the payment check now, then goes to booking by itself.
+                $order->forceFill(['hold_reason_id' => $this->desk->advanceReasonId()])->save();
+                $this->orders->note($order, 'system', __('Stock arrived. Waiting for the payment check, then booking.'), null);
+
+                return 'kept';
+            }
+            $this->machine->transition($order, 'confirmed', null, 'system', null, __('Stock arrived: released.'));
+
+            return 'released';
+        } catch (ValidationException $e) {
+            $this->orders->note($order, 'system', __('Stock arrived, but the order stays on hold: :e', ['e' => collect($e->errors())->flatten()->first()]), null);
+
+            return 'kept';
+        }
+    }
+
+    /** The order no longer waits: what its lines of this product put on the pre-order limit is given back. */
+    private function giveBackLimit(int $orderId, int $productId): void
+    {
+        foreach (DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')->where('i.order_id', $orderId)
+            ->where('v.product_id', $productId)->where('i.backorder_qty', '>', 0)->get(['i.id', 'i.variant_id', 'i.backorder_qty']) as $l) {
+            $taken = (float) DB::table('product_variants')->where('id', $l->variant_id)->lockForUpdate()->value('backorder_taken_qty');
+            DB::table('product_variants')->where('id', $l->variant_id)->update(['backorder_taken_qty' => max(0, round($taken - (float) $l->backorder_qty, 3))]);
+            DB::table('order_items')->where('id', $l->id)->update(['backorder_qty' => null]);
+        }
+    }
+
+    /** A counted item (one shelf for every waiting size) gets what came on its count; packing takes it away again. */
+    private function addToShelf(int $productId, Collection $rows, float $arrived, string $unit, User $by): void
+    {
+        $ids = collect($rows->pluck('variants')->flatten())->unique()->values();
+        $shelves = DB::table('product_variants')->whereIn('id', $ids)->get(['id', 'stock_qty', 'stock_of_variant_id', 'weight_g'])
+            ->map(fn ($v) => $v->stock_of_variant_id ?: $v->id)->unique();
+        if ($shelves->count() !== 1) {
+            return;
+        }
+        $shelf = DB::table('product_variants')->where('id', $shelves->first())->lockForUpdate()->first(['id', 'stock_qty', 'weight_g']);
+        if (! $shelf || $shelf->stock_qty === null) {
+            return;
+        }
+        $add = $unit === 'kg' ? ((float) $shelf->weight_g > 0 ? $arrived * 1000 / (float) $shelf->weight_g : 0) : $arrived;
+        if ($add <= 0) {
+            return;
+        }
+        $after = round((float) $shelf->stock_qty + $add, 3);
+        DB::table('product_variants')->where('id', $shelf->id)->update(['stock_qty' => $after]);
+        DB::table('stock_movements')->insert([
+            'variant_id' => $shelf->id, 'qty_change' => round($add, 3), 'qty_after' => $after, 'reason' => 'adjust',
+            'user_id' => $by->id, 'note' => __('Stock arrived'), 'created_at' => now(),
+        ]);
+    }
+}

@@ -189,7 +189,9 @@ class AdvanceHoldTest extends TestCase
         $stock = (int) DB::table('status_reasons')->where('system_key', 'stock_out')->value('id');
         $this->post("/desk/{$order->id}/act", ['action' => 'hold', 'reason_id' => $stock, 'lock_version' => $order->fresh()->lock_version])->assertSessionHasNoErrors();
         $this->assertSame('hold', $this->key($order));
-        $this->get('/desk?tab=hold')->assertSee($order->order_no);
+        // Waiting for stock sits with the pre-orders (owner 2026-12-20), not in On hold.
+        $this->get('/desk?tab=preorder')->assertSee($order->order_no)->assertSee('Stock out');
+        $this->get('/desk?tab=hold')->assertDontSee($order->order_no);
 
         // Back to Call, ask an admin; once allowed, it can be confirmed.
         $this->post("/desk/{$order->id}/act", ['action' => 'resume', 'lock_version' => $order->fresh()->lock_version])->assertSessionHasNoErrors();

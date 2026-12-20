@@ -33,9 +33,9 @@
                     this.busy = true; this.error = '';
                     try {
                         const r = await fetch(@js(route('products.availability.update')), { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content }, body: JSON.stringify({ ids, status: this.pick.out ? 'in_stock' : 'out_of_stock', flash: true }) });
-                        if (!r.ok) throw 0;
+                        if (!r.ok) throw ((await r.json().catch(() => ({}))).message || 0);
                         location.reload();
-                    } catch (e) { this.error = @js(__('Not saved. Try again.')); this.busy = false; }
+                    } catch (e) { this.error = typeof e === 'string' ? e : @js(__('Not saved. Try again.')); this.busy = false; }
                 },
             }">
             @foreach ($variants as $v)

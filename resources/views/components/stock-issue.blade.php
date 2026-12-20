@@ -34,7 +34,7 @@
             @endforeach
         </div>
         @if ($order->stock_waived_at)
-            <p class="mt-1 font-medium">{{ __('An admin allowed it without stock: it may be confirmed.') }}</p>
+            <p class="mt-1 font-medium">{{ $order->stock_waiver_note === \App\Services\Orders\StockArrival::NOTE ? __('Stock arrived for this order: it may be confirmed.') : __('An admin allowed it without stock: it may be confirmed.') }}</p>
         @else
             @if ($order->stock_waiver_requested_at)
                 <p class="mt-2 rounded-lg bg-white px-3 py-2">{{ __('Asked an admin to send it without stock: ":w"', ['w' => $order->stock_waiver_note]) }} · {{ $order->stock_waiver_requested_at->diffForHumans() }}</p>

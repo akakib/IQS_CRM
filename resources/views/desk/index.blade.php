@@ -582,6 +582,7 @@
                             <div class="mt-4 space-y-1 rounded-lg bg-gray-50 px-4 py-3 text-sm text-gray-700 max-sm:hidden">{!! $guideHtml !!}</div>
                         @endif
                         <x-stock-issue :order="$order" :short="$stockShort" :edit="$canEdit" class="!mb-0 mt-3 max-sm:hidden" />
+                        <x-split-parts :order="$order" class="mt-3" />
 
                         <div class="mt-4 grid gap-3 max-sm:mt-3 sm:grid-cols-2 2xl:grid-cols-3">
                             <div class="min-w-0 rounded-lg border border-gray-200 sm:col-span-2 sm:p-4 2xl:col-span-1 max-sm:rounded-xl max-sm:bg-white max-sm:p-4">

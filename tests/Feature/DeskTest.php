@@ -1289,7 +1289,7 @@ class DeskTest extends TestCase
         // and the orders in hand (2: active + uncalled advance holds), the first-open mark (1), the Chat button (1: has a channel?)
         // + the stock hold reasons (1: Hold needs no date for stock) and the open order's stock check (1: orange box)
         // + what the customer already paid, with the TrxID (1)
-        $this->assertLessThanOrEqual(29, count(DB::getQueryLog())); // 26 + the order page's parts now shown here: payments, payment methods, changes waiting for a yes
+        $this->assertLessThanOrEqual(30, count(DB::getQueryLog())); // 26 + the order page's parts now shown here: payments, payment methods, changes waiting for a yes; + the parts of an order sent in parts (1)
         DB::disableQueryLog();
 
         $this->get('/desk/control')->assertForbidden();

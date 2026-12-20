@@ -23,12 +23,16 @@ class SplitDelivery
         private OrderStateMachine $machine,
     ) {}
 
+    /** Shown nowhere: there is simply nothing to split (all here, or nothing paid here). */
+    public const NOTHING = ['Every item on this order is in stock.', 'No item on this order is in stock yet.'];
+
     /** Why this order cannot be split now, or null. */
     public function refusal(Order $order): ?string
     {
         $key = OrderStatus::map()[$order->status_id]['key'] ?? null;
-        if (! in_array($key, ['hold', 'confirmed'], true)) {
-            return __('Only a confirmed order or one on hold can send part now.');
+        // From Verify and Call too (owner 2026-12-20): the customer says "send what is here" in the call.
+        if (! in_array($key, ['new', 'record_verified', 'no_answer', 'hold', 'confirmed'], true)) {
+            return __('Only an order not sent yet can send part now.');
         }
         if ($order->active_shipment_id) {
             return __('This order is booked at the courier already.');
@@ -36,23 +40,23 @@ class SplitDelivery
         if ($order->exchange_of_id) {
             return __('An exchange order goes as one parcel.');
         }
-        // The first part goes on to booking: an advance not checked yet would give the courier a wrong COD.
-        if ($this->orders->hasUncheckedAdvance($order)) {
-            return __('An advance on this order waits for its check: check it first (Payments to check), then send part now.');
+        // Still waiting for the advance it needs: that comes first, for the whole order.
+        $advanceHold = $key === 'hold' && (int) $order->hold_reason_id === app(DeskService::class)->advanceReasonId();
+        if (($advanceHold && ! $this->machine->advanceSettled($order)) || $this->machine->advanceOwed($order)) {
+            return __('This order waits for its advance (৳:a) first.', ['a' => number_format((float) $order->advance_required)]);
         }
         $lines = $this->lines($order);
-        $waiting = $lines->filter(fn ($l) => $l->waits);
-        if ($waiting->isEmpty()) {
+        if ($lines->where('waits', true)->isEmpty()) {
             return __('Every item on this order is in stock.');
         }
-        if ($waiting->count() === $lines->count()) {
+        // Something paid must be here to send now: a free gift alone is no parcel.
+        if ($lines->where('waits', false)->where('free', false)->isEmpty()) {
             return __('No item on this order is in stock yet.');
         }
 
         return null;
     }
 
-    /** The lines and whether each one waits for stock. */
     public function lines(Order $order)
     {
         return DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
@@ -60,22 +64,31 @@ class SplitDelivery
             ->get(['i.id', 'i.name_snapshot', 'i.qty', 'i.line_total', 'v.availability_status'])
             ->map(function ($l) {
                 $l->waits = in_array($l->availability_status, ['out_of_stock', 'backorder'], true);
+                $l->free = (float) $l->line_total <= 0;
 
                 return $l;
             });
     }
 
-    /** @return Order the rest order */
-    public function split(Order $order, User $by, float $restDelivery = 0.0): Order
+    /**
+     * @param  array<int>  $laterIds  lines that are here but the customer takes later, with the waiting ones
+     * @return Order the rest order
+     */
+    public function split(Order $order, User $by, float $restDelivery = 0.0, array $laterIds = []): Order
     {
-        return DB::transaction(function () use ($order, $by, $restDelivery) {
+        return DB::transaction(function () use ($order, $by, $restDelivery, $laterIds) {
             $order = Order::whereKey($order->id)->lockForUpdate()->firstOrFail();
             if ($why = $this->refusal($order)) {
                 throw ValidationException::withMessages(['split' => $why]);
             }
             $restDelivery = round(max(0, $restDelivery), 2);
             $lines = $this->lines($order);
-            $moveIds = $lines->where('waits', true)->pluck('id')->all();
+            $laterIds = array_map('intval', $laterIds);
+            // Waiting lines always wait; a paid line that is here waits too when the customer chose so. Free stays.
+            $moveIds = $lines->filter(fn ($l) => $l->waits || (! $l->free && in_array((int) $l->id, $laterIds, true)))->pluck('id')->all();
+            if ($lines->whereNotIn('id', $moveIds)->where('free', false)->isEmpty()) {
+                throw ValidationException::withMessages(['split' => __('Keep at least one item to send now.')]);
+            }
             $root = $order->split_of_id ?: $order->id;
 
             // The order-wide discount (not a line's own) shared by what each part's lines cost.
@@ -117,13 +130,19 @@ class SplitDelivery
             DB::table('order_versions')->where('order_id', $rest->id)->delete();
             $this->orders->snapshot($rest->refresh(), 1, $by->id);
 
+            // An advance not checked yet stays on this parcel and is checked there; more than this parcel: check first.
+            $pending = (float) DB::table('order_payments')->where('order_id', $order->id)->where('payment_type', 'advance')
+                ->where('status', 'pending_verification')->where('counts_now', false)->sum('amount');
+            if ($pending > 0 && (float) $order->refresh()->advance_verified + $pending > (float) $order->grand_total + 0.001) {
+                throw ValidationException::withMessages(['split' => __('Check the advance first (Payments to check): it is more than the parcel that goes now.')]);
+            }
             $this->moveExtraAdvance($order, $rest, $by);
 
             $restNames = $lines->whereIn('id', $moveIds)->pluck('name_snapshot')->join(', ');
             $version = (int) $order->current_version + 1;
             $order->forceFill(['current_version' => $version])->save();
             $this->orders->snapshot($order->refresh(), $version, $by->id);
-            $this->orders->note($order, 'system', __('Sent the items in stock now. The rest (:i) moved to :no, delivery ৳:d. By :n.', [
+            $this->orders->note($order, 'system', __('Customer takes these now. The rest (:i) moved to :no, delivery ৳:d. By :n.', [
                 'i' => $restNames, 'no' => $rest->order_no, 'd' => number_format($restDelivery), 'n' => $by->name]), $by);
             $this->orders->note($rest, 'system', __('Rest of :no: waits for :i, goes by itself when it comes, no call needed.', [
                 'no' => $order->order_no, 'i' => $restNames]), $by);
@@ -131,13 +150,44 @@ class SplitDelivery
             // The rest waits for its stock (ConfirmationEffects puts it on hold); the first part goes on.
             $this->machine->transition($rest->refresh(), 'record_verified', $by, 'system', null, __('Rest of :no', ['no' => $order->order_no]));
             $this->machine->transition($rest->refresh(), 'confirmed', $by, 'system', null, __('Rest of :no: confirmed with the first order.', ['no' => $order->order_no]));
-            $order->refresh();
-            if ((OrderStatus::map()[$order->status_id]['key'] ?? null) === 'hold') {
-                $this->machine->transition($order, $this->orders->resumeTarget($order), null, 'system', null, __('Items in stock sent now, the rest is on :no.', ['no' => $rest->order_no]));
-            }
+            $this->confirmFirst($order->refresh(), $by, __('Customer takes the items here now, the rest on :no.', ['no' => $rest->order_no]));
 
             return $rest->refresh();
         });
+    }
+
+    /**
+     * "Confirm and send": the person talked to the customer, so the part that goes now is confirmed as the Desk's
+     * Confirm does (website order: the call is noted; an advance not checked yet: it waits on hold for the check,
+     * then goes to booking by itself).
+     */
+    private function confirmFirst(Order $order, User $by, string $note): void
+    {
+        $key = OrderStatus::map()[$order->status_id]['key'] ?? null;
+        if ($key === 'confirmed') {
+            return;
+        }
+        if ($this->orders->hasUncheckedAdvance($order) && $key === 'hold') {
+            // Already on hold: it now waits only for the payment check (that check lets it go to booking).
+            $this->orders->note($order, 'call', __('Called: customer confirmed. Waiting for the payment check to go on.').' · '.$note, $by, ['outcome' => 'confirmed']);
+            $order->forceFill(['hold_reason_id' => app(DeskService::class)->advanceReasonId(), 'hold_expected_date' => null,
+                'hold_note' => __('Customer confirmed. Waiting for the payment check.'), 'hold_note_by' => $by->id, 'hold_note_at' => now()])->save();
+
+            return;
+        }
+        if ($key === 'new') {
+            $this->machine->transition($order, 'record_verified', $by, 'user', null, $note);
+            $order->refresh();
+        }
+        if ($this->orders->hasUncheckedAdvance($order)) {
+            $this->orders->parkForPaymentCheck($order, $by, $note);
+
+            return;
+        }
+        if ($order->channel === 'web') {
+            $this->orders->note($order, 'call', __('Called: customer confirmed').' · '.$note, $by, ['outcome' => 'confirmed']);
+        }
+        $this->machine->transition($order, 'confirmed', $by, 'user', null, $note);
     }
 
     /** Totals from the lines the order has now. */

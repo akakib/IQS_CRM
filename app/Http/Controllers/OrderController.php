@@ -490,10 +490,10 @@ class OrderController extends Controller
     public function split(Order $order, Request $request): RedirectResponse
     {
         $this->authorizeWork($order, $request->user());
-        $data = $request->validate(['rest_delivery' => ['nullable', 'numeric', 'min:0', 'max:2000']]);
-        $rest = app(\App\Services\Orders\SplitDelivery::class)->split($order, $request->user(), (float) ($data['rest_delivery'] ?? 0));
+        $data = $request->validate(['rest_delivery' => ['nullable', 'numeric', 'min:0', 'max:2000'], 'later' => ['nullable', 'array'], 'later.*' => ['integer']]);
+        $rest = app(\App\Services\Orders\SplitDelivery::class)->split($order, $request->user(), (float) ($data['rest_delivery'] ?? 0), $data['later'] ?? []);
 
-        return back()->with('success', __(':no goes on with the items in stock. The rest waits on :rest.', ['no' => $order->order_no, 'rest' => $rest->order_no]));
+        return back()->with('success', __(':no is confirmed with the items that go now. The rest waits on :rest.', ['no' => $order->order_no, 'rest' => $rest->order_no]));
     }
 
     public function decideStockWaiver(Order $order, Request $request): RedirectResponse

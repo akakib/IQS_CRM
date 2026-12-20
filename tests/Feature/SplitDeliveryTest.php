@@ -152,4 +152,78 @@ class SplitDeliveryTest extends TestCase
         $this->assertSame('No item on this order is in stock yet.', app(SplitDelivery::class)->refusal($rest));
         $this->assertTrue(DB::table('order_notes')->where('order_id', $order->id)->where('body', 'like', '%'.$rest->order_no.'%')->exists());
     }
+
+    /** A website order in the Call tab (not confirmed yet): nuts, cashew and dates, as the customer ordered. */
+    private function callOrder(array $more = []): Order
+    {
+        Product::factory()->withVariant(900, ['sku' => 'T5TEST-CASHEW', 'weight_g' => 500, 'cost_price' => 700])->create(['name' => 'T5 TEST Cashew']);
+        $order = app(OrderService::class)->create([
+            'channel' => 'web', 'phone' => '01712345679', 'name' => 'T5 TEST Buyer', 'address_line' => 'Road 2', 'thana' => 'Mirpur',
+            'zone_id' => DB::table('delivery_zones')->where('system_key', 'inside_dhaka')->value('id'),
+            'items' => array_merge([['variant_id' => $this->nuts->id, 'qty' => 1], ['variant_id' => ProductVariant::firstWhere('sku', 'T5TEST-CASHEW')->id, 'qty' => 1],
+                ['variant_id' => $this->dates->id, 'qty' => 2]], $more),
+        ], $this->owner());
+        app(OrderStateMachine::class)->transition($order->fresh(), 'record_verified', $this->owner(), 'system');
+        $this->assertSame('record_verified', $this->key($order));
+
+        return $order->fresh();
+    }
+
+    public function test_from_the_call_the_customer_takes_some_now_and_the_rest_later_with_a_charge(): void
+    {
+        $order = $this->callOrder();
+        $cashew = DB::table('order_items')->where('order_id', $order->id)->where('variant_id', ProductVariant::firstWhere('sku', 'T5TEST-CASHEW')->id)->value('id');
+
+        $rest = app(SplitDelivery::class)->split($order, $this->owner(), 130, [$cashew]);
+
+        $this->assertSame('confirmed', $this->key($order)); // Confirm and send: no second call
+        $this->assertTrue(DB::table('order_notes')->where('order_id', $order->id)->where('note_type', 'call')->exists());
+        $this->assertSame([$this->nuts->id], DB::table('order_items')->where('order_id', $order->id)->pluck('variant_id')->all());
+        $this->assertEqualsCanonicalizing([ProductVariant::firstWhere('sku', 'T5TEST-CASHEW')->id, $this->dates->id], DB::table('order_items')->where('order_id', $rest->id)->pluck('variant_id')->all());
+        $this->assertEquals(130.0, (float) $rest->delivery_charge);
+        $this->assertSame('hold', $this->key($rest));
+        $this->assertSame('2.000', $this->dates->fresh()->backorder_taken_qty); // counted when the rest was confirmed
+    }
+
+    public function test_a_free_gift_is_no_parcel_and_one_paid_item_must_go_now(): void
+    {
+        $order = $this->callOrder();
+        DB::table('order_items')->where('order_id', $order->id)->where('variant_id', '<>', $this->dates->id)->update(['unit_price' => 0, 'line_total' => 0]);
+        $this->assertSame(__('No item on this order is in stock yet.'), app(SplitDelivery::class)->refusal($order->fresh()));
+
+        $order = $this->heldOrder();
+        $nutsLine = DB::table('order_items')->where('order_id', $order->id)->where('variant_id', $this->nuts->id)->value('id');
+        try {
+            app(SplitDelivery::class)->split($order, $this->owner(), 0, [$nutsLine]);
+            $this->fail('Split with nothing paid going now');
+        } catch (ValidationException $e) {
+            $this->assertStringContainsString('Keep at least one item', $e->getMessage());
+        }
+        $this->assertNull(Order::where('split_of_id', $order->id)->first());
+    }
+
+    public function test_an_advance_not_checked_yet_stays_on_the_parcel_now_and_too_much_waits_for_the_check(): void
+    {
+        $pending = fn (Order $o, float $a) => DB::table('order_payments')->insert([
+            'order_id' => $o->id, 'payment_type' => 'advance', 'method_id' => DB::table('payment_methods')->value('id'), 'amount' => $a,
+            'status' => 'pending_verification', 'counts_now' => false, 'received_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $order = $this->callOrder();
+        $pending($order, 130);
+        $rest = app(SplitDelivery::class)->split($order, $this->owner());
+        $order->refresh();
+        $this->assertSame('hold', $this->key($order)); // waits for the check, then goes to booking by itself
+        $this->assertSame(app(\App\Services\Orders\DeskService::class)->advanceReasonId(), (int) $order->hold_reason_id);
+        $this->assertSame('hold', $this->key($rest));
+
+        $big = $this->heldOrder();
+        $pending($big, 2000);
+        try {
+            app(SplitDelivery::class)->split($big, $this->owner());
+            $this->fail('Split with an unchecked advance bigger than the parcel now');
+        } catch (ValidationException $e) {
+            $this->assertStringContainsString('Check the advance first', $e->getMessage());
+        }
+        $this->assertNull(Order::where('split_of_id', $big->id)->first());
+    }
 }

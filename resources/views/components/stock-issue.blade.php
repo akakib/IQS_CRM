@@ -72,6 +72,8 @@
             @endunless
         @endif
         @if ($splitLines)
+            {{-- On the body: a panel of the Desk would otherwise hold the fixed popup inside it. --}}
+            <template x-teleport="body">
             <div x-show="split" x-cloak @keydown.escape.window="split = false" class="fixed inset-0 z-[90] flex items-center justify-center px-4 text-gray-800">
                 <div class="absolute inset-0 bg-black/40" @click="split = false"></div>
                 <form method="POST" action="{{ route('orders.split', $order) }}" class="relative w-full max-w-md rounded-xl bg-white p-5 shadow-xl">
@@ -99,6 +101,7 @@
                     </div>
                 </form>
             </div>
+            </template>
         @endif
     </div>
 @endif

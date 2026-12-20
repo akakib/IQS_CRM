@@ -36,7 +36,7 @@ use Illuminate\View\View;
  */
 class DeskController extends Controller
 {
-    public const TABS = ['verify', 'call', 'again', 'hold', 'send', 'packaging'];
+    public const TABS = ['verify', 'call', 'again', 'hold', 'preorder', 'send', 'packaging'];
 
     private const PER_PAGE = 10; // a short list, then Prev / Next
 
@@ -53,7 +53,8 @@ class DeskController extends Controller
     private const CALL_TAB = '(status_id = ? OR ('.self::ADVANCE_CALL.' AND NOT '.self::CALLED.'))';
 
     /** Any other hold with a date that has come (the customer's wait, the stock): time to call (owner 2026-12-12). Binds: hold, tomorrow, advance reason. */
-    private const DATED_HOLD = '(status_id = ? AND hold_expected_date IS NOT NULL AND hold_expected_date < ? AND COALESCE(hold_reason_id, 0) <> ?)';
+    /** A pre-order whose date passed is not a call either: it stays in Pre-order, marked, and a manager sets a new date. Binds: hold, tomorrow, advance reason, pre-order reason. */
+    private const DATED_HOLD = '(status_id = ? AND hold_expected_date IS NOT NULL AND hold_expected_date < ? AND COALESCE(hold_reason_id, 0) NOT IN (?, ?))';
 
     /** Call again: called before (No response, a called advance hold) or a hold whose date came. Binds: no answer, hold, advance reason, tomorrow, then DATED_HOLD's. */
     private const AGAIN_TAB = '(status_id = ? OR ('.self::ADVANCE_CALL.' AND '.self::CALLED.') OR '.self::DATED_HOLD.')';
@@ -77,6 +78,7 @@ class DeskController extends Controller
         // An advance hold the customer said they will pay by a date (owner 2026-12-07): On hold until that day, then
         // back in Call to ring them. It was left in Call, looking like work not done.
         $tomorrow = today()->addDay()->toDateString();
+        $preReason = $this->desk->preorderReasonId();
         // tab => [SQL condition, bindings]. Written once, used for the counts and for the list.
         $where = [
             'verify' => ['status_id = ?', [$s('new')]],
@@ -86,8 +88,10 @@ class DeskController extends Controller
             // advance. Every later call (No response come back, a called advance hold) is in Call again, so the
             // returning ones never bury a new order.
             'call' => [self::CALL_TAB, [$s('record_verified'), $s('hold'), $advanceReason, $tomorrow]],
-            'again' => [self::AGAIN_TAB, [$s('no_answer'), $s('hold'), $advanceReason, $tomorrow, $s('hold'), $tomorrow, $advanceReason]],
-            'hold' => ['(status_id = ? AND (NOT (COALESCE(hold_reason_id, 0) = ? AND advance_waived_at IS NULL) OR advance_waiver_requested_at IS NOT NULL OR hold_expected_date >= ? OR EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0)) AND NOT '.self::DATED_HOLD.')', [$s('hold'), $advanceReason, $tomorrow, $s('hold'), $tomorrow, $advanceReason]],
+            'again' => [self::AGAIN_TAB, [$s('no_answer'), $s('hold'), $advanceReason, $tomorrow, $s('hold'), $tomorrow, $advanceReason, $preReason]],
+            'hold' => ['(status_id = ? AND COALESCE(hold_reason_id, 0) <> ? AND (NOT (COALESCE(hold_reason_id, 0) = ? AND advance_waived_at IS NULL) OR advance_waiver_requested_at IS NOT NULL OR hold_expected_date >= ? OR EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0)) AND NOT '.self::DATED_HOLD.')', [$s('hold'), $preReason, $advanceReason, $tomorrow, $s('hold'), $tomorrow, $advanceReason, $preReason]],
+            // Waiting for a pre-order item (owner 2026-12-19): its own tab, out of On hold, so each order is in one tab.
+            'preorder' => ['(status_id = ? AND hold_reason_id = ?)', [$s('hold'), $preReason]],
             'send' => ["(status_id = ? AND booking_state IN ('none', 'failed'))", [$s('confirmed')]], // Booking failed (shown only when there is one)
             'packaging' => ["((status_id = ? AND booking_state = 'queued') OR status_id IN (?, ?, ?))", [$s('confirmed'), ...$packaging]],
         ];
@@ -193,11 +197,30 @@ class DeskController extends Controller
             : ($toTimed ? ($timed->status_id === $s('new') ? 'verify' : 'call') : (collect(self::TABS)->first(fn ($t) => ($t === 'again' ? $counts['again_due'] : $counts[$t]) > 0) ?? 'call')));
         $counts['found'] = array_sum(array_intersect_key($counts, $where));
 
+        // Pre-order (owner 2026-12-19): first come, first served by default; sorted by the kg waiting or the money when
+        // the stock that came does not cover everyone; a date that passed is always on top. A product card filters the list.
+        $pre = $tab === 'preorder' && ! $found;
+        $psort = $pre && in_array($request->query('psort'), ['most', 'least', 'money'], true) ? (string) $request->query('psort') : 'oldest';
+        $preProduct = $pre && ctype_digit((string) $request->query('product')) ? (int) $request->query('product') : null;
+        if ($pre) {
+            $keep += array_filter(['psort' => $psort === 'oldest' ? null : $psort, 'product' => $preProduct]);
+        }
+        $waitingSql = "SELECT COALESCE(SUM(wi.weight_g), 0) FROM order_items wi JOIN product_variants wv ON wv.id = wi.variant_id WHERE wi.order_id = orders.id AND wv.availability_status IN ('backorder', 'out_of_stock')";
+        $productOf = fn ($q) => $q->whereExists(fn ($e) => $e->from('order_items as fi')->join('product_variants as fv', 'fv.id', '=', 'fi.variant_id')
+            ->whereColumn('fi.order_id', 'orders.id')->where('fv.product_id', $preProduct)->whereIn('fv.availability_status', ['backorder', 'out_of_stock']));
+        $preCards = $pre ? $this->desk->preorderCards($scope) : collect();
+
         $this->desk->bookDue(); // a booking whose own request died, or a retry that is due, is sent after this page
         $page = max(1, (int) $request->query('page', 1));
         $rows = DB::table('orders')->leftJoin('users as pk', 'pk.id', '=', 'orders.packer_id')->leftJoin('users as md', 'md.id', '=', 'orders.moderator_id')
             ->tap($scope)
             ->when($found, fn ($q) => $q->where(fn ($w) => collect($where)->each(fn ($c) => $w->orWhereRaw($c[0], $c[1]))), fn ($q) => $q->whereRaw($where[$tab][0], $where[$tab][1]))
+            ->when($preProduct, $productOf)
+            ->when($pre && ! $biggest, fn ($q) => $q->orderByRaw('CASE WHEN hold_expected_date IS NOT NULL AND hold_expected_date < ? THEN 0 ELSE 1 END', [today()->toDateString()])
+                ->when($psort === 'most', fn ($q) => $q->orderByRaw("($waitingSql) DESC"))
+                ->when($psort === 'least', fn ($q) => $q->orderByRaw("($waitingSql) ASC"))
+                ->when($psort === 'money', fn ($q) => $q->orderByDesc('orders.grand_total'))
+                ->orderBy('orders.created_at'))
             // Open work: the running timer, then new orders before returned No response calls and advance calls
             // (owner 2026-12-06: a new order comes first), the oldest first inside each. Ended orders: the newest change first.
             ->when($biggest, fn ($q) => $q->orderByDesc('orders.grand_total')->orderByDesc('orders.id'),
@@ -211,8 +234,10 @@ class DeskController extends Controller
             ->forPage($page, self::PER_PAGE)
             ->get(['orders.id', 'order_no', 'external_ref', 'ship_name', 'ship_thana', 'ship_district', 'grand_total', 'channel', 'status_id', 'orders.created_at', 'assigned_at',
                 'action_due_at', 'next_call_at', 'hold_expected_date', 'no_response_count', 'booking_state', 'advance_waiver_requested_at', DB::raw('EXISTS (SELECT 1 FROM order_payments pc WHERE pc.order_id = orders.id AND pc.payment_type = \'advance\' AND pc.status = \'pending_verification\' AND pc.counts_now = 0) as waiting_check'), DB::raw(OrderService::stockIssueSql('orders').' as stock_issue'), 'is_duplicate_flag', 'duplicate_of_no', 'duplicate_items', 'duplicate_address', 'packer_id', 'packed_at',
-                'pk.name as packer_name', 'pk.photo_path as packer_photo', 'orders.moderator_id', 'md.name as moderator_name', 'orders.updated_at', 'orders.imported_at']);
-        $list = new LengthAwarePaginator($rows, $counts[$tab], self::PER_PAGE, $page, ['path' => route('desk.index'), 'query' => ($found ? [] : ['tab' => $tab]) + $keep]);
+                'pk.name as packer_name', 'pk.photo_path as packer_photo', 'orders.moderator_id', 'md.name as moderator_name', 'orders.updated_at', 'orders.imported_at', 'orders.hold_reason_id',
+                DB::raw(($pre ? "($waitingSql)" : '0').' as waiting_g')]);
+        $total = $preProduct ? DB::table('orders')->tap($scope)->whereRaw($where[$tab][0], $where[$tab][1])->tap($productOf)->count() : $counts[$tab];
+        $list = new LengthAwarePaginator($rows, $total, self::PER_PAGE, $page, ['path' => route('desk.index'), 'query' => ($found ? [] : ['tab' => $tab]) + $keep]);
 
         // One at a time: with more than one order in hand, only the one to work now opens; the rest wait their turn.
         // (With the countdown on, the running timer already keeps one order at a time.)
@@ -297,6 +322,7 @@ class DeskController extends Controller
                 'reasons' => StatusReason::options('reassign'),
                 'holder' => $order->moderator_id ? DB::table('users')->where('id', $order->moderator_id)->first(['id', 'name', 'photo_path']) : null,
             ] : null,
+            'preCards' => $preCards, 'psort' => $psort, 'preProduct' => $preProduct, 'preReason' => $preReason,
             'stockOutReasonId' => ($reasons['hold'] ?? collect())->firstWhere('system_key', 'stock_out')?->id,
             'reasons' => ['hold' => ($reasons['hold'] ?? collect())->pluck('label_en', 'id')->all(), 'cancel' => ($reasons['cancel'] ?? collect())->pluck('label_en', 'id')->all()],
             // Hold reasons that are the customer's own story need a written note (same list as the server check).

@@ -111,15 +111,44 @@ class DeskService
             && $order->hold_reason_id && (int) $order->hold_reason_id === (int) $this->advanceReasonId();
     }
 
+    /** The hold reason of an order waiting for a pre-order item (its own Pre-order tab). Kept for the request. */
+    public function preorderReasonId(): int
+    {
+        return (int) ($this->holdReasonIds()['awaiting_stock'] ?? 0);
+    }
+
+    /**
+     * The Pre-order tab's cards: one per product still waiting, how many orders, how much (kg, or pieces for an item
+     * with no weight) and the expected date. $scope is the Desk's own (whose orders, search, filters). One query.
+     */
+    public function preorderCards(callable $scope): \Illuminate\Support\Collection
+    {
+        return DB::table('order_items as i')->join('orders', 'orders.id', '=', 'i.order_id')
+            ->join('product_variants as v', 'v.id', '=', 'i.variant_id')->join('products as p', 'p.id', '=', 'v.product_id')
+            ->tap($scope)->where('orders.status_id', OrderStatus::idFor('hold'))->where('orders.hold_reason_id', $this->preorderReasonId())
+            ->whereIn('v.availability_status', ['backorder', 'out_of_stock'])
+            ->groupBy('p.id', 'p.name', 'p.image_url')
+            ->selectRaw('p.id, p.name, p.image_url, COUNT(DISTINCT orders.id) as orders, COALESCE(SUM(i.weight_g), 0) as grams, SUM(i.qty) as qty,
+                SUM(CASE WHEN COALESCE(i.weight_g, 0) = 0 THEN 1 ELSE 0 END) as unweighed, MAX(v.expected_restock_date) as expected,
+                MAX(v.backorder_limit_qty) as limit_qty, MAX(v.backorder_taken_qty) as taken_qty')
+            ->orderByRaw('MIN(orders.created_at)')->get();
+    }
+
     public function advanceReasonId(): ?int
     {
-        // Asked many times per request (tabs, pulse, follow-ups); never changes. Kept for the request.
+        return (int) ($this->holdReasonIds()['advance_wait'] ?? 0);
+    }
+
+    /** The two hold reasons the Desk sorts by, read once for the request (tabs, pulse, follow-ups ask many times). */
+    private function holdReasonIds(): array
+    {
         $app = app();
-        if (! $app->bound('desk.advance-reason-id')) {
-            $app->instance('desk.advance-reason-id', (int) DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', 'advance_wait')->value('id'));
+        if (! $app->bound('desk.hold-reason-ids')) {
+            $app->instance('desk.hold-reason-ids', DB::table('status_reasons')->where('reason_type', 'hold')
+                ->whereIn('system_key', ['advance_wait', 'awaiting_stock'])->pluck('id', 'system_key')->map(fn ($id) => (int) $id)->all());
         }
 
-        return $app->make('desk.advance-reason-id');
+        return $app->make('desk.hold-reason-ids');
     }
 
     /**
@@ -991,7 +1020,24 @@ class DeskService
         $hold = OrderStatus::idFor('hold');
         $out = ['dated' => 0, 'reminded' => 0, 'cancelled' => 0];
 
+        // A pre-order whose expected date passed (owner 2026-12-20): no call, the stock is not here. The managers are
+        // told once, one notice for all, to set a new date on the item; the orders stay in Pre-order, marked.
+        $pre = $this->preorderReasonId();
+        $late = DB::table('orders')->where('status_id', $hold)->where('hold_reason_id', $pre)->whereNotNull('hold_expected_date')
+            ->where('hold_expected_date', '<', today())->whereNull('hold_date_notified_at')->limit(500)->pluck('id');
+        if ($late->isNotEmpty()) {
+            DB::table('orders')->whereIn('id', $late)->update(['hold_date_notified_at' => now()]);
+            $items = DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')->join('products as p', 'p.id', '=', 'v.product_id')
+                ->whereIn('i.order_id', $late)->whereIn('v.availability_status', ['backorder', 'out_of_stock'])->distinct()->orderBy('p.name')->pluck('p.name');
+            $this->notifications->send('hold_date_reached', __('Pre-order date passed: :p', ['p' => $items->take(3)->join(', ').($items->count() > 3 ? ' +'.($items->count() - 3) : '')]),
+                __('The stock did not come by the date the customers were told (:n orders). Set a new expected date on the item; its orders stay in Pre-order.', ['n' => $late->count()]), [
+                    'link' => route('desk.index', ['tab' => 'preorder']), 'user_ids' => $this->managerIds(),
+                ]);
+            $out['dated'] += $late->count();
+        }
+
         foreach (DB::table('orders')->where('status_id', $hold)->whereNotNull('hold_expected_date')->where('hold_expected_date', '<=', today())
+            ->where(fn ($q) => $q->whereNull('hold_reason_id')->orWhere('hold_reason_id', '<>', $pre))
             ->whereNull('hold_date_notified_at')->limit(100)->get(['id', 'order_no', 'moderator_id', 'hold_expected_date']) as $o) {
             DB::table('orders')->where('id', $o->id)->update(['hold_date_notified_at' => now()]);
             $this->notifications->send('hold_date_reached', __('Hold date reached: :no', ['no' => $o->order_no]),

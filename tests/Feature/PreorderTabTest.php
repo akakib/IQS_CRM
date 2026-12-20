@@ -1,0 +1,85 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Order;
+use App\Models\OrderStatus;
+use App\Models\Product;
+use App\Models\ProductVariant;
+use App\Services\Orders\DeskService;
+use App\Services\Orders\OrderService;
+use App\Services\Orders\OrderStages;
+use App\Services\Orders\OrderStateMachine;
+use Database\Seeders\CatalogSeeder;
+use Database\Seeders\ConfirmationSeeder;
+use Database\Seeders\CustomerSeeder;
+use Database\Seeders\OrderConfigSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Tests\TestCase;
+
+class PreorderTabTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private ProductVariant $dates;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        (new CatalogSeeder)->run();
+        (new CustomerSeeder)->run();
+        (new OrderConfigSeeder)->run();
+        (new ConfirmationSeeder)->run();
+        Artisan::call('notifications:sync');
+        OrderStatus::forget();
+        Product::factory()->withVariant(800, ['sku' => 'T5TEST-DATE', 'weight_g' => 1000, 'cost_price' => 600])->create(['name' => 'T5 TEST Dates']);
+        $this->dates = ProductVariant::firstWhere('sku', 'T5TEST-DATE');
+        $this->dates->update(['availability_status' => 'backorder', 'backorder_limit_qty' => 100, 'expected_restock_date' => today()->addDays(5)]);
+    }
+
+    private function preorder(string $phone, float $qty): Order
+    {
+        $order = app(OrderService::class)->create([
+            'channel' => 'messenger', 'phone' => $phone, 'name' => 'T5 TEST Buyer', 'address_line' => 'Road 1', 'thana' => 'Mirpur',
+            'zone_id' => DB::table('delivery_zones')->where('system_key', 'inside_dhaka')->value('id'),
+            'items' => [['variant_id' => $this->dates->id, 'qty' => $qty]],
+        ], $this->owner());
+        app(OrderStateMachine::class)->transition($order->fresh(), 'record_verified', null, 'system');
+        app(OrderStateMachine::class)->transition($order->fresh(), 'confirmed', null, 'system');
+
+        return $order->fresh();
+    }
+
+    public function test_a_pre_order_has_its_own_tab_and_is_not_on_hold(): void
+    {
+        $small = $this->preorder('01712345671', 2);
+        $big = $this->preorder('01712345672', 5);
+
+        $this->actingAs($this->owner());
+        $page = $this->get('/desk?tab=preorder')->assertOk()->assertSee('Pre-order')->assertSee('T5 TEST Dates')->assertSee('7 kg');
+        $this->assertSame([$small->id, $big->id], $page->viewData('list')->pluck('id')->all()); // first come, first served
+        $this->assertSame([$big->id, $small->id], $this->get('/desk?tab=preorder&psort=most')->viewData('list')->pluck('id')->all());
+        $this->assertSame(0, $this->get('/desk?tab=hold')->viewData('list')->count());
+        $this->assertSame('preorder', OrderStages::holdTab($small->id));
+        // A search says Pre-order, not Hold.
+        $this->get('/desk?q='.$small->order_no)->assertSee('Pre-order');
+    }
+
+    public function test_a_passed_date_stays_in_pre_order_on_top_and_the_managers_are_told_once(): void
+    {
+        $first = $this->preorder('01712345671', 2);
+        $late = $this->preorder('01712345672', 3);
+        DB::table('orders')->where('id', $late->id)->update(['hold_expected_date' => today()->subDays(2)]);
+
+        $this->actingAs($this->owner());
+        $this->assertSame([$late->id, $first->id], $this->get('/desk?tab=preorder')->viewData('list')->pluck('id')->all());
+        $this->assertSame(0, $this->get('/desk?tab=again')->viewData('list')->count()); // not a call
+
+        app(DeskService::class)->followUpHolds();
+        app(DeskService::class)->followUpHolds();
+        $this->assertSame(1, DB::table('app_notifications')->where('title', 'like', 'Pre-order date passed%')->distinct()->count('title'));
+        $this->assertFalse(DB::table('app_notifications')->where('title', 'like', 'Hold date reached%')->exists());
+    }
+}

@@ -2,7 +2,7 @@
     use Illuminate\Support\Carbon;
     use Illuminate\Support\Js;
 
-    $tabLabels = ['verify' => __('Verify'), 'call' => __('Call'), 'again' => __('Call again'), 'hold' => __('On hold'), 'send' => __('Booking failed'), 'packaging' => __('Packaging')]
+    $tabLabels = ['verify' => __('Verify'), 'call' => __('Call'), 'again' => __('Call again'), 'hold' => __('On hold'), 'preorder' => __('Pre-order'), 'send' => __('Booking failed'), 'packaging' => __('Packaging')]
         + ['courier' => __('With courier'), 'delivered' => __('Delivered'), 'returned' => __('Returned'), 'cancelled' => __('Cancelled')];
     $found = $tab === 'found'; // a search across every stage: one list, each row with its stage
     // Every link on the page keeps the search, the dates and the filters.
@@ -257,6 +257,43 @@
     @endunless
 
 
+    @if ($tab === 'preorder' && ! $embed)
+        {{-- Pre-order (owner 2026-12-19): what is waiting, per product, then the orders in the order they get the stock. --}}
+        @php
+            $kg = fn ($g) => rtrim(rtrim(number_format((float) $g / 1000, 2, '.', ','), '0'), '.');
+            $num = fn ($n) => rtrim(rtrim(number_format((float) $n, 2, '.', ','), '0'), '.');
+        @endphp
+        <div @class(['mb-3', 'hidden lg:block' => $showDetailOnPhone])>
+            @if ($preCards->isNotEmpty())
+                <div class="flex gap-2 overflow-x-auto pb-1">
+                    @foreach ($preCards as $c)
+                        @php $passed = $c->expected && Carbon::parse($c->expected)->lt(today()); $on = $preProduct === (int) $c->id; @endphp
+                        <a href="{{ $url(['tab' => 'preorder', 'product' => $on ? null : $c->id, 'page' => null, 'order' => null]) }}"
+                            @class(['flex w-60 shrink-0 gap-2.5 rounded-xl border bg-white p-3 hover:border-primary', 'border-primary ring-2 ring-primary/20' => $on, 'border-gray-200' => ! $on])>
+                            <x-product-thumb :src="$c->image_url" size="md" />
+                            <span class="min-w-0">
+                                <span class="block truncate text-sm font-semibold text-gray-800">{{ $c->name }}</span>
+                                <span class="block text-xs text-gray-600">{{ trans_choice('{1} 1 order|[2,*] :n orders', $c->orders, ['n' => $c->orders]) }} · {{ $c->grams > 0 ? $kg($c->grams).' kg' : $num($c->qty).' '.__('pcs') }}</span>
+                                <span @class(['block text-xs', 'font-semibold text-red-700' => $passed, 'text-gray-500' => ! $passed])>
+                                    {{ $c->expected ? ($passed ? __('Date passed: :d', ['d' => Carbon::parse($c->expected)->format('d M')]) : __('Expected :d', ['d' => Carbon::parse($c->expected)->format('d M')])) : __('No date set') }}</span>
+                            </span>
+                        </a>
+                    @endforeach
+                </div>
+            @endif
+            <div class="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+                <span class="text-gray-500">{{ __('Who gets the stock first:') }}</span>
+                @foreach (['oldest' => __('First come'), 'least' => __('Least kg'), 'most' => __('Most kg'), 'money' => __('Biggest ৳')] as $k => $label)
+                    <a href="{{ $url(['tab' => 'preorder', 'psort' => $k === 'oldest' ? null : $k, 'page' => null, 'order' => null]) }}"
+                        @class(['inline-flex h-[30px] items-center rounded-full border px-3 font-medium', 'border-primary bg-primary text-white' => $psort === $k, 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50' => $psort !== $k])>{{ $label }}</a>
+                @endforeach
+                @if ($preProduct)
+                    <a href="{{ $url(['tab' => 'preorder', 'product' => null, 'page' => null, 'order' => null]) }}" class="inline-flex h-[30px] items-center rounded-full border border-gray-300 bg-white px-3 font-medium text-gray-700 hover:bg-gray-50">{{ __('Clear') }}</a>
+                @endif
+            </div>
+        </div>
+    @endif
+
     @if ($notYours ?? null)
         <div class="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{{ __(':no is no longer yours: it was finished or given to someone else.', ['no' => $notYours]) }}</div>
     @endif
@@ -340,7 +377,7 @@
             <div id="desk-list" class="overflow-hidden rounded-xl border border-gray-200 bg-white">
                 @php $biggest = ($keep['sort'] ?? null) === 'biggest'; @endphp
                 <div class="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-2.5">
-                    <p class="min-w-0 truncate text-[11px] font-semibold uppercase tracking-wide text-gray-500">{{ $found ? trans_choice('{1} 1 order found|[2,*] :n orders found', max(1, $list->total()), ['n' => $list->total()]) : $tabLabels[$tab] }} · {{ $biggest ? __('biggest first') : ($found || in_array($tab, ['delivered', 'returned', 'cancelled'], true) ? __('newest first') : ($tab === 'again' ? __('due first') : __('oldest first'))) }}@if ($everyone) · {{ __('everyone') }}@endif</p>
+                    <p class="min-w-0 truncate text-[11px] font-semibold uppercase tracking-wide text-gray-500">{{ $found ? trans_choice('{1} 1 order found|[2,*] :n orders found', max(1, $list->total()), ['n' => $list->total()]) : $tabLabels[$tab] }} · {{ $biggest ? __('biggest first') : ($found || in_array($tab, ['delivered', 'returned', 'cancelled'], true) ? __('newest first') : ($tab === 'again' ? __('due first') : ($tab === 'preorder' ? ['oldest' => __('first come'), 'least' => __('least kg first'), 'most' => __('most kg first'), 'money' => __('biggest first')][$psort] : __('oldest first')))) }}@if ($everyone) · {{ __('everyone') }}@endif</p>
                     {{-- Owner and managers: the biggest orders first (by total), and back. --}}
                     @if ($wide)
                         <a href="{{ $url(['tab' => $found ? null : $tab, 'sort' => $biggest ? null : 'biggest', 'page' => null, 'order' => null]) }}" class="shrink-0 text-xs font-medium text-primary hover:underline">{{ $biggest ? __('Usual order') : __('Biggest first') }}</a>
@@ -380,7 +417,16 @@
                         <span class="shrink-0 text-right">
                             @if ($found)
                                 {{-- Found by a search: which stage the order is in. --}}
-                                <x-badge :color="$statuses[$row->status_id]['color']">{{ __($statuses[$row->status_id]['name']) }}</x-badge>
+                                @if ((int) $row->hold_reason_id === $preReason && $statuses[$row->status_id]['key'] === 'hold')
+                                    <x-badge color="amber">{{ __('Pre-order') }}</x-badge>
+                                @else
+                                    <x-badge :color="$statuses[$row->status_id]['color']">{{ __($statuses[$row->status_id]['name']) }}</x-badge>
+                                @endif
+                            @elseif ($tab === 'preorder')
+                                {{-- How much this order waits for, and the date the customer was told (red once it passed). --}}
+                                @php $rowPassed = $row->hold_expected_date && Carbon::parse($row->hold_expected_date)->lt(today()); @endphp
+                                <span class="block text-xs font-medium text-gray-700">{{ $row->waiting_g > 0 ? rtrim(rtrim(number_format((float) $row->waiting_g / 1000, 2, '.', ''), '0'), '.').' kg' : '' }}</span>
+                                <span @class(['block text-[11px]', 'font-semibold text-red-700' => $rowPassed, 'text-gray-500' => ! $rowPassed])>{{ $row->hold_expected_date ? ($rowPassed ? __('Date passed') : Carbon::parse($row->hold_expected_date)->format('d M')) : $age($row->created_at) }}</span>
                             @elseif ($row->action_due_at)
                                 <x-countdown :seconds="$secondsLeft($row->action_due_at)" />
                             @elseif ($tab === 'again' && $rowDue)
@@ -403,7 +449,7 @@
                             @else
                                 <span class="text-xs text-gray-400">{{ $age($row->assigned_at ?? $row->created_at) }}</span>
                             @endif
-                            @if ($row->stock_issue && $tab !== 'packaging')<span class="mt-0.5 block text-[11px] font-medium text-orange-700">{{ __('Stock out') }}</span>@endif
+                            @if ($row->stock_issue && ! in_array($tab, ['packaging', 'preorder'], true))<span class="mt-0.5 block text-[11px] font-medium text-orange-700">{{ __('Stock out') }}</span>@endif
                             @if ($row->no_response_count && $tab !== 'packaging')<span class="mt-0.5 block text-[11px] text-amber-700">{{ __('Try :n', ['n' => $row->no_response_count + 1]) }}</span>@endif
                         </span>
                     </a>

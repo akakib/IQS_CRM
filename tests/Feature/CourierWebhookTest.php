@@ -97,6 +97,14 @@ class CourierWebhookTest extends TestCase
         $this->assertTrue(DB::table('order_notes')->where('order_id', $this->order->id)->where('body', 'like', '%CN 999000111%')->exists());
     }
 
+    public function test_a_parcel_remade_at_the_courier_before_ours_is_finished_still_counts(): void
+    {
+        // The first parcel was deleted at Steadfast by mistake and a new one made there for the same invoice (IQ12323).
+        $this->hook(['notification_type' => 'delivery_status', 'consignment_id' => 999000222, 'invoice' => $this->order->order_no,
+            'status' => 'delivered', 'cod_amount' => 1000, 'delivery_charge' => 60])->assertOk();
+        $this->assertSame('delivered', $this->key());
+    }
+
     public function test_tracking_update_goes_to_the_timeline(): void
     {
         $this->hook(['notification_type' => 'tracking_update', 'consignment_id' => $this->cn, 'tracking_message' => 'Rider picked up the parcel']);

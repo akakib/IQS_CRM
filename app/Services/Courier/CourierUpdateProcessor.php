@@ -56,10 +56,11 @@ class CourierUpdateProcessor
         if (! $shipment && $u->invoice) {
             $shipment = DB::table('shipments as s')->join('orders as o', 'o.id', '=', 's.order_id')
                 ->where('o.order_no', preg_replace('/-\d+$/', '', $u->invoice))->where('s.is_active', true)->select('s.*')->first();
-            // The invoice only finds our parcel while its consignment is not saved yet. A different consignment with
-            // our invoice is another parcel made at the courier outside the CRM (an exchange, a resend): its word is
-            // not ours. Told on the order once per status, nothing changed (IQ11741, 2026-12-20).
-            if ($shipment && $shipment->consignment_id && $u->consignmentId && (string) $shipment->consignment_id !== (string) $u->consignmentId) {
+            // A different consignment with our invoice after our parcel is finished (delivered, partly delivered,
+            // returned) is another parcel made at the courier outside the CRM, an exchange: its word is not ours. Told
+            // on the order, nothing changed (IQ11741, 2026-12-20). Before that it is a parcel remade at the courier for
+            // this order (the first one deleted there, IQ12323): it still counts, as before.
+            if ($shipment && $shipment->final_at && $shipment->consignment_id && $u->consignmentId && (string) $shipment->consignment_id !== (string) $u->consignmentId) {
                 DB::table('courier_events')->where('id', $eventId)->update(['shipment_id' => null]);
                 $this->mark($eventId, null);
                 if ($u->type === 'delivery_status' && $u->status && ($order = Order::find($shipment->order_id))) {

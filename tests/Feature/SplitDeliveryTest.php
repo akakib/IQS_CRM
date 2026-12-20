@@ -181,6 +181,8 @@ class SplitDeliveryTest extends TestCase
         $this->assertSame([$this->nuts->id], DB::table('order_items')->where('order_id', $order->id)->pluck('variant_id')->all());
         $this->assertEqualsCanonicalizing([ProductVariant::firstWhere('sku', 'T5TEST-CASHEW')->id, $this->dates->id], DB::table('order_items')->where('order_id', $rest->id)->pluck('variant_id')->all());
         $this->assertEquals(130.0, (float) $rest->delivery_charge);
+        // Open assignments on the rest: only its moderator's, never a second one for the person splitting.
+        $this->assertSame($order->fresh()->moderator_id ? [(int) $order->fresh()->moderator_id] : [], DB::table('order_assignments')->where('order_id', $rest->id)->whereNull('ended_at')->pluck('user_id')->map(fn ($u) => (int) $u)->all());
         $this->assertSame('hold', $this->key($rest));
         $this->assertSame('2.000', $this->dates->fresh()->backorder_taken_qty); // counted when the rest was confirmed
     }

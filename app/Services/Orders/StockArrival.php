@@ -45,7 +45,7 @@ class StockArrival
             ->where(fn ($w) => $w->whereIn('o.hold_reason_id', $this->desk->stockWaitReasonIds())
                 ->orWhere(fn ($b) => $b->where('o.hold_reason_id', $setAside)->whereNotNull('o.packaging_sent_at')->whereNotNull('o.active_shipment_id')))
             ->whereIn('o.id', DB::table('order_items as x')->join('product_variants as xv', 'xv.id', '=', 'x.variant_id')->where('xv.product_id', $productId)->select('x.order_id'))
-            ->get(['o.id', 'o.order_no', 'o.ship_name', 'o.grand_total', 'o.created_at', 'o.hold_reason_id', 'o.hold_expected_date', 'o.active_shipment_id',
+            ->get(['o.id', 'o.order_no', 'o.ship_name', 'o.grand_total', 'o.created_at', 'o.hold_reason_id', 'o.hold_expected_date', 'o.active_shipment_id', 'o.packaging_sent_at',
                 'v.product_id', 'v.id as variant_id', 'i.id as line_id', 'i.weight_g', 'i.qty', 'i.name_snapshot']);
 
         $mine = $lines->where('product_id', $productId);
@@ -61,7 +61,8 @@ class StockArrival
                 'need' => round($unit === 'kg' ? $here->sum(fn ($l) => (float) $l->weight_g) / 1000 : $here->sum(fn ($l) => (float) $l->qty), 3),
                 'variants' => $here->pluck('variant_id')->unique()->values()->all(),
                 'lines' => $here->pluck('line_id')->map(fn ($id) => (int) $id)->all(),
-                'kind' => (int) $o->hold_reason_id === $setAside ? 'booked' : ((int) $o->hold_reason_id === $pre ? 'pre' : 'out'),
+                // A booked, labelled parcel a packer set aside (held for stock out from packing): back to packing.
+                'kind' => $o->packaging_sent_at && $o->active_shipment_id ? 'booked' : ((int) $o->hold_reason_id === $pre ? 'pre' : 'out'),
                 // Waits for another item too: this stock is kept for it, but it goes only when that one comes.
                 'also' => $ls->where('product_id', '!=', $productId)->pluck('name_snapshot')->unique()->values()->all(),
             ];
@@ -149,8 +150,11 @@ class StockArrival
 
                 return 'released';
             }
-            if ($row->days >= self::CALL_AFTER_DAYS) {
-                $this->machine->transition($order, 'record_verified', null, 'system', null, __('Stock arrived after :d days: call the customer before it is booked. The stock is kept for this order.', ['d' => $row->days]));
+            if ($row->days >= self::CALL_AFTER_DAYS || $this->orders->resumeTarget($order) !== 'confirmed') {
+                // Waited long, or never confirmed with the customer (held from Call, a review, an open duplicate): call first.
+                $this->machine->transition($order, 'record_verified', null, 'system', null, $row->days >= self::CALL_AFTER_DAYS
+                    ? __('Stock arrived after :d days: call the customer before it is booked. The stock is kept for this order.', ['d' => $row->days])
+                    : __('Stock arrived: call the customer before it is booked. The stock is kept for this order.'));
 
                 return 'called';
             }
@@ -175,8 +179,17 @@ class StockArrival
     private function giveBackLimit(array $lineIds): void
     {
         foreach (DB::table('order_items')->whereIn('id', $lineIds)->where('backorder_qty', '>', 0)->get(['id', 'variant_id', 'backorder_qty']) as $l) {
-            $taken = (float) DB::table('product_variants')->where('id', $l->variant_id)->lockForUpdate()->value('backorder_taken_qty');
-            DB::table('product_variants')->where('id', $l->variant_id)->update(['backorder_taken_qty' => max(0, round($taken - (float) $l->backorder_qty, 3))]);
+            $v = DB::table('product_variants')->where('id', $l->variant_id)->lockForUpdate()->first(['backorder_taken_qty', 'backorder_limit_qty', 'availability_status', 'availability_source']);
+            $taken = max(0, round((float) $v->backorder_taken_qty - (float) $l->backorder_qty, 3));
+            $update = ['backorder_taken_qty' => $taken];
+            // Sold out by its limit and room again: a pre-order again, here and on the website (as PreorderLimit does).
+            if ($v->availability_status === 'out_of_stock' && $v->availability_source === 'auto' && $v->backorder_limit_qty !== null && $taken < (float) $v->backorder_limit_qty) {
+                $update += ['availability_status' => 'backorder'];
+                DB::table('availability_events')->insert(['variant_id' => $l->variant_id, 'from_status' => 'out_of_stock', 'to_status' => 'backorder',
+                    'source' => 'auto', 'note' => 'Pre-order limit has room again', 'created_at' => now()]);
+                app(\App\Services\Catalog\ChannelSync::class)->queue($l->variant_id, ['stock_status']);
+            }
+            DB::table('product_variants')->where('id', $l->variant_id)->update($update);
             DB::table('order_items')->where('id', $l->id)->update(['backorder_qty' => null]);
         }
     }

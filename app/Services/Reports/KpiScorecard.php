@@ -64,7 +64,9 @@ class KpiScorecard
             ->selectRaw("user_id, COUNT(DISTINCT order_id) as taken, SUM(CASE WHEN ended_reason IN ('timeout', 'idle') THEN 1 ELSE 0 END) as released")->get()->keyBy('user_id');
         // Waiting on the person: No answer, and holds whose follow-up date has passed (a hold is not a quiet way out of a cancel).
         $pending = DB::table('orders')->whereNotNull('moderator_id')
-            ->where(fn ($q) => $q->where('status_id', $s('no_answer'))->orWhere(fn ($h) => $h->where('status_id', $s('hold'))->whereNotNull('hold_expected_date')->where('hold_expected_date', '<', today()->toDateString())))
+            // A pre-order or stock-out date is the item's, not the person's: no call waits on them (owner 2026-12-20).
+            ->where(fn ($q) => $q->where('status_id', $s('no_answer'))->orWhere(fn ($h) => $h->where('status_id', $s('hold'))->whereNotNull('hold_expected_date')->where('hold_expected_date', '<', today()->toDateString())
+                ->where(fn ($r) => $r->whereNull('hold_reason_id')->orWhereNotIn('hold_reason_id', app(\App\Services\Orders\DeskService::class)->stockWaitReasonIds()))))
             ->groupBy('moderator_id')->selectRaw('moderator_id, COUNT(*) as n')->pluck('n', 'moderator_id');
 
         $ids = array_values(array_unique(array_merge(array_keys($by), $work->keys()->all(), $pending->keys()->all())));

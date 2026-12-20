@@ -121,6 +121,8 @@ class SplitDelivery
                 'created_by' => $order->created_by, 'moderator_id' => $order->moderator_id, 'assigned_at' => $order->moderator_id ? now() : null, 'queue_since' => null,
                 'advance_required' => 0, 'utm' => $order->utm, 'source_campaign' => $order->source_campaign,
             ])->save();
+            // One open assignment, its moderator's (create() opened one for the person splitting).
+            DB::table('order_assignments')->where('order_id', $rest->id)->delete();
             if ($order->moderator_id) {
                 DB::table('order_assignments')->insert([
                     'order_id' => $rest->id, 'user_id' => $order->moderator_id, 'role' => 'moderator', 'how' => 'assigned',
@@ -131,9 +133,11 @@ class SplitDelivery
             $this->orders->snapshot($rest->refresh(), 1, $by->id);
 
             // An advance not checked yet stays on this parcel and is checked there; more than this parcel: check first.
+            // Any advance not checked yet (trusted to count now or not): only a checked one is moved to the rest.
             $pending = (float) DB::table('order_payments')->where('order_id', $order->id)->where('payment_type', 'advance')
-                ->where('status', 'pending_verification')->where('counts_now', false)->sum('amount');
-            if ($pending > 0 && (float) $order->refresh()->advance_verified + $pending > (float) $order->grand_total + 0.001) {
+                ->where('status', 'pending_verification')->sum('amount');
+            $checked = (float) DB::table('order_payments')->where('order_id', $order->id)->whereIn('payment_type', ['advance', 'adjustment'])->where('status', 'verified')->sum('amount');
+            if ($pending > 0 && $checked + $pending > (float) $order->refresh()->grand_total + 0.001) {
                 throw ValidationException::withMessages(['split' => __('Check the advance first (Payments to check): it is more than the parcel that goes now.')]);
             }
             $this->moveExtraAdvance($order, $rest, $by);

@@ -42,7 +42,9 @@ class ReportController extends Controller
                 : [__('My orders today'), DB::table('orders')->where('created_at', '>=', $today)->whereNull('exchange_of_id')->whereNull('split_of_id')->where('moderator_id', $user->id)->count(), route('desk.index'), null];
             $tiles[] = [__('Waiting to be taken (nobody has it)'), app(DeskService::class)->whereWaiting(DB::table('orders'))->count(), route('desk.index'), null];
             if ($boss) {
-                $tiles[] = [__('On hold'), DB::table('orders')->where('status_id', OrderStatus::idFor('hold'))->count(), route('desk.index', ['tab' => 'hold']), null];
+                // The On hold tab's own rule (pre-orders and dated holds have their tabs).
+                $hold = \App\Services\Orders\OrderStages::moving()['hold'];
+                $tiles[] = [__('On hold'), DB::table('orders as o')->whereRaw($hold['sql'], $hold['bind'])->count(), route('desk.index', ['tab' => 'hold']), null];
             }
             if (! $shop && $user->can('orders.take')) {
                 // Their own orders parked for someone else: an advance to check, or an admin's yes (not in the line above: they are theirs).

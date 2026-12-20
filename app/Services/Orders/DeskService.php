@@ -1236,7 +1236,7 @@ class DeskService
         $candidates = DB::table('orders')->whereNotNull('moderator_id')
             ->where(fn ($q) => $q->where(fn ($n) => $n->where('status_id', OrderStatus::idFor('no_answer'))->where('next_call_at', '<=', now()))
                 ->orWhere(fn ($h) => $h->where('status_id', OrderStatus::idFor('hold'))->whereNotNull('hold_expected_date')->where('hold_expected_date', '<=', today())
-                    ->where(fn ($r) => $r->whereNull('hold_reason_id')->orWhere('hold_reason_id', '!=', (int) $this->advanceReasonId())))
+                    ->where(fn ($r) => $r->whereNull('hold_reason_id')->orWhereNotIn('hold_reason_id', [(int) $this->advanceReasonId(), ...$this->stockWaitReasonIds()])))
                 // Waiting for the advance: the customer may call or send it at any time, so someone at work holds it.
                 ->orWhere(fn ($a) => $a->where('status_id', OrderStatus::idFor('hold'))->where('hold_reason_id', (int) $this->advanceReasonId())->whereNull('advance_waived_at')));
         // The order stays with its person (owner 2026-12-06): it moves only when they are really away (awayForCover),

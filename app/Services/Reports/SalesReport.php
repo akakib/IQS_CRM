@@ -118,6 +118,8 @@ class SalesReport
         $col = ['packed' => 'packer_id', 'delivered' => 'COALESCE(confirmed_by, moderator_id)'][$stage] ?? 'confirmed_by';
 
         return DB::query()->fromSub($this->stage($stage, $from, $to), 's')
+            // The rest of a split order is no new order (as the report's own counts); a parcel packed still is.
+            ->when($stage !== 'packed', fn ($q) => $q->whereNotIn('s.order_id', DB::table('orders')->select('id')->whereNotNull('split_of_id')))
             ->when($userId, fn ($q) => $q->whereIn('s.order_id', DB::table('orders')->select('id')->whereRaw("{$col} = ?", [$userId])))->count();
     }
 

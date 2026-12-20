@@ -192,4 +192,38 @@ class PreorderTabTest extends TestCase
         $this->assertNull(app(OrderService::class)->openDuplicate($order->fresh()));
         $this->assertNull(app(OrderService::class)->openDuplicate($rest->fresh()));
     }
+
+    public function test_review_findings_hold(): void
+    {
+        $this->actingAs($this->owner());
+        $product = $this->dates->product_id;
+
+        // A pre-order whose limit filled shows Out of stock: still no one-tap In stock while pre-orders wait.
+        $a = $this->preorder('01712345671', 2);
+        $this->dates->update(['availability_status' => 'out_of_stock', 'availability_source' => 'auto']);
+        $this->post('/products/availability', ['ids' => [$this->dates->id], 'status' => 'in_stock'])->assertSessionHasErrors('status');
+
+        // Released with room under a limit-filled item: it is a pre-order again.
+        $this->post('/desk/stock-arrived/'.$product, ['qty' => 2, 'orders' => [$a->id]])->assertSessionHasNoErrors();
+        $this->assertSame('backorder', $this->dates->fresh()->availability_status);
+
+        // A website order a moderator held from Call for stock (never confirmed with the customer): called first.
+        $web = app(OrderService::class)->create([
+            'channel' => 'web', 'phone' => '01712345675', 'name' => 'T5 TEST Web', 'address_line' => 'Road 1', 'thana' => 'Mirpur',
+            'zone_id' => DB::table('delivery_zones')->where('system_key', 'inside_dhaka')->value('id'),
+            'items' => [['variant_id' => $this->dates->id, 'qty' => 1]],
+        ], null, 'webhook');
+        app(OrderStateMachine::class)->transition($web->fresh(), 'record_verified', null, 'system');
+        $pre = app(DeskService::class)->preorderReasonId();
+        app(OrderStateMachine::class)->transition($web->fresh(), 'hold', $this->owner(), 'user', $pre);
+        $this->post('/desk/stock-arrived/'.$product, ['qty' => 1, 'orders' => [$web->id]])->assertSessionHasNoErrors();
+        $this->assertSame('record_verified', OrderStatus::map()[$web->fresh()->status_id]['key']);
+
+        // A booked parcel a packer held for stock out goes back to packing, not booked again.
+        $booked = $this->preorder('01712345676', 1);
+        $ship = DB::table('shipments')->insertGetId(['order_id' => $booked->id, 'courier' => 'steadfast', 'consignment_id' => 'T5TEST1', 'cod_amount' => 0, 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('orders')->where('id', $booked->id)->update(['active_shipment_id' => $ship, 'packaging_sent_at' => now()]);
+        $row = app(StockArrival::class)->waiting($product)['rows']->firstWhere('id', $booked->id);
+        $this->assertSame('booked', $row->kind);
+    }
 }

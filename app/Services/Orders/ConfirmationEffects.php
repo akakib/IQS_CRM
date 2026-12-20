@@ -26,6 +26,12 @@ class ConfirmationEffects
 
         DB::statement('UPDATE order_items SET cost_price_snapshot = (SELECT cost_price FROM product_variants WHERE product_variants.id = order_items.variant_id) WHERE order_id = ?', [$order->id]);
 
+        // An admin allowed it without stock: it goes on to booking, not on hold, and it waits for no stock, so it puts
+        // nothing on the pre-order limit either.
+        if ($order->stock_waived_at) {
+            return;
+        }
+
         $items = DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
             ->where('i.order_id', $order->id)->whereNull('i.stock_arrived_at')->get(['i.id', 'i.variant_id', 'i.qty', 'i.backorder_qty', 'i.name_snapshot', 'v.availability_status', 'v.backorder_limit_qty', 'v.backorder_taken_qty']);
 

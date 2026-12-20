@@ -33,7 +33,8 @@ class AvailabilityEffects
         $reasonKey = $to === 'backorder' ? 'awaiting_stock' : 'stock_out';
         $reasonId = DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', $reasonKey)->value('id');
         // A line that already got its stock (Stock arrived) is not touched: that stock is here, kept for it.
-        $orders = Order::whereIn('status_id', OrderStatus::idsFor(self::OPEN))
+        // An order an admin allowed without stock is not held again either: that was the admin's call.
+        $orders = Order::whereIn('status_id', OrderStatus::idsFor(self::OPEN))->whereNull('stock_waived_at')
             ->whereIn('id', DB::table('order_items')->select('order_id')->where('variant_id', $variantId)->whereNull('stock_arrived_at'))
             ->orderBy('id')->get();
 

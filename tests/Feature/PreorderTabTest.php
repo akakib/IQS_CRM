@@ -226,4 +226,25 @@ class PreorderTabTest extends TestCase
         $row = app(StockArrival::class)->waiting($product)['rows']->firstWhere('id', $booked->id);
         $this->assertSame('booked', $row->kind);
     }
+
+    public function test_an_order_an_admin_allowed_without_stock_is_not_held_again_on_confirm(): void
+    {
+        $order = app(OrderService::class)->create([
+            'channel' => 'messenger', 'phone' => '01712345677', 'name' => 'T5 TEST Waiver', 'address_line' => 'Road 1', 'thana' => 'Mirpur',
+            'zone_id' => DB::table('delivery_zones')->where('system_key', 'inside_dhaka')->value('id'),
+            'items' => [['variant_id' => $this->dates->id, 'qty' => 2]],
+        ], $this->owner());
+        app(OrderStateMachine::class)->transition($order->fresh(), 'record_verified', null, 'system');
+        $taken = $this->dates->fresh()->backorder_taken_qty;
+
+        app(OrderService::class)->decideStockWaiver($order->fresh(), $this->owner(), true);
+        app(OrderStateMachine::class)->transition($order->fresh(), 'confirmed', $this->owner(), 'user');
+
+        $this->assertContains(OrderStatus::map()[$order->fresh()->status_id]['key'], ['confirmed', 'ready_for_packaging']);
+        $this->assertSame($taken, $this->dates->fresh()->backorder_taken_qty); // waits for nothing: no limit taken
+
+        // The item going out of stock later does not hold it either.
+        app(\App\Services\Catalog\ProductService::class)->setAvailability([$this->dates->id], 'out_of_stock', $this->owner()->id);
+        $this->assertNotSame('hold', OrderStatus::map()[$order->fresh()->status_id]['key']);
+    }
 }

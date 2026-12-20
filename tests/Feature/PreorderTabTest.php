@@ -108,7 +108,8 @@ class PreorderTabTest extends TestCase
         $waiting = app(StockArrival::class)->waiting($this->dates->product_id);
         $this->assertSame('kg', $waiting['unit']);
         $this->assertCount(3, $waiting['rows']);
-        $this->get('/desk?tab=preorder&product='.$this->dates->product_id)->assertSee('Stock arrived');
+        $page = $this->get('/desk?tab=preorder&product='.$this->dates->product_id)->assertSee('Stock arrived');
+        $this->assertTrue(strpos($page->content(), $a->order_no.' ·') < strpos($page->content(), $b->order_no.' ·')); // first come on top
 
         // 5 kg came: a (3) and c (2) fit, b (4) waits.
         $this->post('/desk/stock-arrived/'.$this->dates->product_id, ['qty' => 5, 'orders' => [$a->id, $c->id]])->assertSessionHasNoErrors();

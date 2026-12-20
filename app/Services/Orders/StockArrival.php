@@ -58,7 +58,7 @@ class StockArrival
 
             return (object) [
                 'id' => (int) $o->id, 'order_no' => $o->order_no, 'name' => $o->ship_name, 'total' => (float) $o->grand_total,
-                'created_at' => $o->created_at, 'days' => (int) now()->diffInDays($o->created_at, true),
+                'created_at' => \Illuminate\Support\Carbon::parse($o->created_at), 'days' => (int) now()->diffInDays($o->created_at, true),
                 'need' => round($unit === 'kg' ? $here->sum(fn ($l) => (float) $l->weight_g) / 1000 : $here->sum(fn ($l) => (float) $l->qty), 3),
                 'variants' => $here->pluck('variant_id')->unique()->values()->all(),
                 'kind' => (int) $o->hold_reason_id === $setAside ? 'booked' : ((int) $o->hold_reason_id === $pre ? 'pre' : 'out'),

@@ -13,7 +13,10 @@
     $isAdmin = auth()->user()?->can('orders.approve');
     // Send what is here now, the rest later on a linked order (SplitDelivery): only on a held order with both kinds.
     $splitter = app(\App\Services\Orders\SplitDelivery::class);
-    $splitLines = $short && $key === 'hold' && auth()->user()?->can('orders.edit') && ! $splitter->refusal($order) ? $splitter->lines($order) : null;
+    $splitWhy = $short && $key === 'hold' && auth()->user()?->can('orders.edit') ? $splitter->refusal($order) : false;
+    $splitLines = $splitWhy === null ? $splitter->lines($order) : null;
+    // Said in words why it cannot be sent in part now, unless there is simply nothing to split.
+    $splitWhy = $splitWhy && ! in_array($splitWhy, [__('Every item on this order is in stock.'), __('No item on this order is in stock yet.')], true) ? $splitWhy : null;
 @endphp
 
 @if ($short)
@@ -56,6 +59,9 @@
                     <button type="button" @click="ask = ! ask" class="rounded-lg border border-orange-400 bg-white px-3 py-2 text-xs font-semibold text-orange-900 hover:bg-orange-100">{{ __('Ask admin: send without stock') }}</button>
                 @endif
             </div>
+            @if ($splitWhy)
+                <p class="mt-2 text-xs">{{ __('Send available items now:') }} {{ $splitWhy }}</p>
+            @endif
             @unless ($isAdmin)
                 <form x-show="ask" x-cloak method="POST" action="{{ route('orders.stock-waiver', $order) }}" class="mt-2 space-y-2">
                     @csrf

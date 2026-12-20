@@ -36,6 +36,10 @@ class SplitDelivery
         if ($order->exchange_of_id) {
             return __('An exchange order goes as one parcel.');
         }
+        // The first part goes on to booking: an advance not checked yet would give the courier a wrong COD.
+        if ($this->orders->hasUncheckedAdvance($order)) {
+            return __('An advance on this order waits for its check: check it first (Payments to check), then send part now.');
+        }
         $lines = $this->lines($order);
         $waiting = $lines->filter(fn ($l) => $l->waits);
         if ($waiting->isEmpty()) {

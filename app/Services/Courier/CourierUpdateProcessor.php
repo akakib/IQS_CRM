@@ -56,6 +56,20 @@ class CourierUpdateProcessor
         if (! $shipment && $u->invoice) {
             $shipment = DB::table('shipments as s')->join('orders as o', 'o.id', '=', 's.order_id')
                 ->where('o.order_no', preg_replace('/-\d+$/', '', $u->invoice))->where('s.is_active', true)->select('s.*')->first();
+            // The invoice only finds our parcel while its consignment is not saved yet. A different consignment with
+            // our invoice is another parcel made at the courier outside the CRM (an exchange, a resend): its word is
+            // not ours. Told on the order once per status, nothing changed (IQ11741, 2026-12-20).
+            if ($shipment && $shipment->consignment_id && $u->consignmentId && (string) $shipment->consignment_id !== (string) $u->consignmentId) {
+                DB::table('courier_events')->where('id', $eventId)->update(['shipment_id' => null]);
+                $this->mark($eventId, null);
+                if ($u->type === 'delivery_status' && $u->status && ($order = Order::find($shipment->order_id))) {
+                    $this->orders->note($order, 'courier', __('Another :c parcel with this invoice (CN :n, made at the courier, not in the CRM): :s, COD ৳:a. This order\'s own parcel is not changed.', [
+                        'c' => ucfirst((string) $shipment->courier), 'n' => $u->consignmentId, 's' => str_replace('_', ' ', $u->status), 'a' => number_format((float) $u->codAmount),
+                    ]).($u->message ? ' '.$u->message : ''), null);
+                }
+
+                return 'other_parcel';
+            }
         }
         if (! $shipment) {
             // Maybe the booking is still being saved: left open, so the retry tries again (up to MAX_ATTEMPTS).

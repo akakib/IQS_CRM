@@ -84,6 +84,19 @@ class CourierWebhookTest extends TestCase
         $this->assertNotNull(DB::table('courier_events')->value('processed_at'));
     }
 
+    public function test_another_parcel_made_at_the_courier_with_our_invoice_does_not_change_our_parcel(): void
+    {
+        $this->hook(['notification_type' => 'delivery_status', 'consignment_id' => (int) $this->cn, 'invoice' => $this->order->order_no,
+            'status' => 'delivered', 'cod_amount' => 1000, 'delivery_charge' => 60])->assertOk();
+        // An exchange parcel made in the Steadfast panel with the same invoice (IQ11741, 2026-12-20).
+        $this->hook(['notification_type' => 'delivery_status', 'consignment_id' => 999000111, 'invoice' => $this->order->order_no,
+            'status' => 'partial_delivered', 'cod_amount' => 300, 'delivery_charge' => 60, 'tracking_message' => 'Exchange'])->assertOk();
+
+        $this->assertSame('delivered', $this->key());
+        $this->assertEquals(1000, (float) DB::table('shipments')->where('order_id', $this->order->id)->value('collected_amount'));
+        $this->assertTrue(DB::table('order_notes')->where('order_id', $this->order->id)->where('body', 'like', '%CN 999000111%')->exists());
+    }
+
     public function test_tracking_update_goes_to_the_timeline(): void
     {
         $this->hook(['notification_type' => 'tracking_update', 'consignment_id' => $this->cn, 'tracking_message' => 'Rider picked up the parcel']);

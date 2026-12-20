@@ -377,9 +377,9 @@
             <div id="desk-list" class="overflow-hidden rounded-xl border border-gray-200 bg-white">
                 @php $biggest = ($keep['sort'] ?? null) === 'biggest'; @endphp
                 <div class="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-2.5">
-                    <p class="min-w-0 truncate text-[11px] font-semibold uppercase tracking-wide text-gray-500">{{ $found ? trans_choice('{1} 1 order found|[2,*] :n orders found', max(1, $list->total()), ['n' => $list->total()]) : $tabLabels[$tab] }} · {{ $biggest ? __('biggest first') : ($found || in_array($tab, ['delivered', 'returned', 'cancelled'], true) ? __('newest first') : ($tab === 'again' ? __('due first') : ($tab === 'preorder' ? ['oldest' => __('first come'), 'least' => __('least kg first'), 'most' => __('most kg first'), 'money' => __('biggest first')][$psort] : __('oldest first')))) }}@if ($everyone) · {{ __('everyone') }}@endif</p>
+                    <p class="min-w-0 truncate text-[11px] font-semibold uppercase tracking-wide text-gray-500">{{ $found ? trans_choice('{1} 1 order found|[2,*] :n orders found', max(1, $list->total()), ['n' => $list->total()]) : $tabLabels[$tab] }} · {{ $biggest && $tab !== 'preorder' ? __('biggest first') : ($found || in_array($tab, ['delivered', 'returned', 'cancelled'], true) ? __('newest first') : ($tab === 'again' ? __('due first') : ($tab === 'preorder' ? ['oldest' => __('first come'), 'least' => __('least kg first'), 'most' => __('most kg first'), 'money' => __('biggest first')][$psort] : __('oldest first')))) }}@if ($everyone) · {{ __('everyone') }}@endif</p>
                     {{-- Owner and managers: the biggest orders first (by total), and back. --}}
-                    @if ($wide)
+                    @if ($wide && $tab !== 'preorder'){{-- Pre-order has its own order pills above (one job, one button) --}}
                         <a href="{{ $url(['tab' => $found ? null : $tab, 'sort' => $biggest ? null : 'biggest', 'page' => null, 'order' => null]) }}" class="shrink-0 text-xs font-medium text-primary hover:underline">{{ $biggest ? __('Usual order') : __('Biggest first') }}</a>
                     @endif
                 </div>

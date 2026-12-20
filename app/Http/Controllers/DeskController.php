@@ -216,7 +216,7 @@ class DeskController extends Controller
             ->tap($scope)
             ->when($found, fn ($q) => $q->where(fn ($w) => collect($where)->each(fn ($c) => $w->orWhereRaw($c[0], $c[1]))), fn ($q) => $q->whereRaw($where[$tab][0], $where[$tab][1]))
             ->when($preProduct, $productOf)
-            ->when($pre && ! $biggest, fn ($q) => $q->orderByRaw('CASE WHEN hold_expected_date IS NOT NULL AND hold_expected_date < ? THEN 0 ELSE 1 END', [today()->toDateString()])
+            ->when($pre, fn ($q) => $q->orderByRaw('CASE WHEN hold_expected_date IS NOT NULL AND hold_expected_date < ? THEN 0 ELSE 1 END', [today()->toDateString()])
                 ->when($psort === 'most', fn ($q) => $q->orderByRaw("($waitingSql) DESC"))
                 ->when($psort === 'least', fn ($q) => $q->orderByRaw("($waitingSql) ASC"))
                 ->when($psort === 'money', fn ($q) => $q->orderByDesc('orders.grand_total'))

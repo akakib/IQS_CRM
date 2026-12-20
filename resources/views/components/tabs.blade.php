@@ -6,7 +6,9 @@
      element as the tabs, with x-data="tabs('default')". --}}
 @props(['tabs', 'active'])
 
-<nav {{ $attributes->merge(['class' => 'mb-4 flex gap-5 overflow-x-auto overflow-y-hidden border-b border-gray-200']) }}>
+{{-- On a phone the row scrolls sideways: the tab that is open is brought into view (sideways only, the page stays put). --}}
+<nav x-data x-init="const a = $el.querySelector('[data-active]'); if (a && $el.scrollWidth > $el.clientWidth) $el.scrollLeft = a.offsetLeft - $el.offsetLeft - 16"
+    {{ $attributes->merge(['class' => 'mb-4 flex gap-5 overflow-x-auto overflow-y-hidden border-b border-gray-200']) }}>
     @foreach ($tabs as $key => $tab)
         @php([$label, $url, $count] = array_pad($tab, 3, null))
         @if (str_starts_with($url, '#') && strlen($url) > 1)
@@ -14,7 +16,7 @@
                 :class="tab === @js($key) ? 'border-primary font-medium text-primary' : 'border-transparent text-gray-500 hover:text-gray-700'"
                 class="-mb-px flex shrink-0 items-center gap-1.5 border-b-2 px-0.5 pb-2 text-sm">
         @else
-            <a href="{{ $url }}" @class([
+            <a href="{{ $url }}" @if ($key === $active) data-active @endif @class([
                 '-mb-px flex shrink-0 items-center gap-1.5 border-b-2 px-0.5 pb-2 text-sm',
                 'border-primary font-medium text-primary' => $key === $active,
                 'border-transparent text-gray-500 hover:text-gray-700' => $key !== $active,

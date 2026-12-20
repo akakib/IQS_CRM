@@ -584,6 +584,8 @@ class DeskController extends Controller
         $duplicates = DB::table('orders')->where('customer_id', $order->customer_id)->where('id', '!=', $order->id)
             // An exchange and the order it replaces are one sale: neither is the other's duplicate.
             ->when($order->exchange_of_id, fn ($q, $first) => $q->where('id', '!=', $first))->where(fn ($q) => $q->whereNull('exchange_of_id')->orWhere('exchange_of_id', '!=', $order->id))
+            // The parts of a split order (SplitDelivery) are one sale too.
+            ->where('id', '!=', $order->split_of_id ?: $order->id)->where(fn ($q) => $q->whereNull('split_of_id')->orWhere('split_of_id', '!=', $order->split_of_id ?: $order->id))
             ->where('created_at', '>=', now()->subHours(max(7 * 24, (int) settings('orders.duplicate_window_hours'))))->orderByDesc('id')->limit(5)->get(['id', 'order_no', 'status_id', 'grand_total', 'created_at']);
         if ($duplicates->isNotEmpty()) {
             $match = app(DuplicateCheck::class)->compare(

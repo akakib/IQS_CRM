@@ -72,7 +72,7 @@ class OrderService
 
             $isChat = $data['channel'] !== 'web';
             // The customer's latest open order in the window: which one, and are items and address the same?
-            $twin = empty($data['exchange_of_id']) ? $this->openDuplicateOf($customer->id) : null; // an exchange is no duplicate
+            $twin = empty($data['exchange_of_id']) && empty($data['split_of_id']) ? $this->openDuplicateOf($customer->id) : null; // an exchange or the rest of a split order is no duplicate
             $duplicate = (bool) $twin;
             $match = $twin ? app(DuplicateCheck::class)->compare(
                 collect($items)->filter(fn ($i) => $i['variant_id'] ?? null)->groupBy('variant_id')->map(fn ($r) => $r->sum('qty'))->all(),
@@ -105,6 +105,7 @@ class OrderService
                     ? Order::sourceFromUtm($data['utm'] ?? null, CustomerStats::isRepeat($customer)) : null),
                 'ad_code' => isset($data['ad_code']) && trim((string) $data['ad_code']) !== '' ? mb_substr(trim((string) $data['ad_code']), 0, 100) : null,
                 'exchange_of_id' => $data['exchange_of_id'] ?? null,
+                'split_of_id' => $data['split_of_id'] ?? null,
                 'is_duplicate_flag' => $duplicate,
                 'duplicate_of_no' => $twin?->order_no,
                 'duplicate_items' => $match['items'] ?? null,
@@ -141,7 +142,7 @@ class OrderService
             if (! empty($data['advance']['amount'])) {
                 $this->addPayment($order, $data['advance'] + ['payment_type' => 'advance'], $by);
             }
-            if (empty($data['exchange_of_id'])) {
+            if (empty($data['exchange_of_id']) && empty($data['split_of_id'])) {
                 app(RefundService::class)->useCredit($order, $by); // money kept from an earlier order (an exchange is paid by the exchange)
             }
 

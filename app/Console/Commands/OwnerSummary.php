@@ -27,7 +27,7 @@ class OwnerSummary extends Command
         $tk = fn ($v) => '৳'.number_format((float) $v);
 
         $text = '📊 <b>'.__('IQS, :d', ['d' => date('d M', strtotime($day))])."</b>\n"
-            .__('New orders: :n', ['n' => DB::table('orders')->whereBetween('created_at', $range)->whereNull('exchange_of_id')->count()])."\n"
+            .__('New orders: :n', ['n' => DB::table('orders')->whereBetween('created_at', $range)->whereNull('exchange_of_id')->whereNull('split_of_id')->count()])."\n"
             .__('Confirmed: :c · Cancelled: :x', ['c' => app(SalesReport::class)->count('confirmed', $day, $day), 'x' => $count('cancelled')])."\n"
             .__('Delivered: :d · Returned: :r', ['d' => $t['delivered'], 'r' => $t['orders'] - $t['delivered']])."\n"
             .__('Revenue: :r', ['r' => $tk($t['revenue'])])."\n"

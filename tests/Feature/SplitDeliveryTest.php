@@ -1,0 +1,155 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Order;
+use App\Models\OrderStatus;
+use App\Models\Product;
+use App\Models\ProductVariant;
+use App\Services\Orders\OrderCalculator;
+use App\Services\Orders\OrderService;
+use App\Services\Orders\OrderStateMachine;
+use App\Services\Orders\SplitDelivery;
+use Database\Seeders\CatalogSeeder;
+use Database\Seeders\ConfirmationSeeder;
+use Database\Seeders\CustomerSeeder;
+use Database\Seeders\OrderConfigSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+use Tests\TestCase;
+
+class SplitDeliveryTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private ProductVariant $nuts;
+
+    private ProductVariant $dates;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        (new CatalogSeeder)->run();
+        (new CustomerSeeder)->run();
+        (new OrderConfigSeeder)->run();
+        (new ConfirmationSeeder)->run();
+        Artisan::call('notifications:sync');
+        OrderStatus::forget();
+        Product::factory()->withVariant(500, ['sku' => 'T5TEST-NUT', 'weight_g' => 500, 'cost_price' => 350])->create(['name' => 'T5 TEST Nuts']);
+        Product::factory()->withVariant(800, ['sku' => 'T5TEST-DATE', 'weight_g' => 1000, 'cost_price' => 600])->create(['name' => 'T5 TEST Dates']);
+        $this->nuts = ProductVariant::firstWhere('sku', 'T5TEST-NUT');
+        $this->dates = ProductVariant::firstWhere('sku', 'T5TEST-DATE');
+        $this->dates->update(['availability_status' => 'backorder', 'backorder_limit_qty' => 10]);
+    }
+
+    private function key(Order $order): string
+    {
+        return OrderStatus::map()[$order->fresh()->status_id]['key'];
+    }
+
+    /** 1 nuts (500) + 2 dates (1600) with ৳100 off the order, confirmed: on hold for the dates. */
+    private function heldOrder(float $advance = 0): Order
+    {
+        $order = app(OrderService::class)->create([
+            'channel' => 'messenger', 'phone' => '01712345678', 'name' => 'T5 TEST Buyer', 'address_line' => 'Road 1', 'thana' => 'Mirpur',
+            'zone_id' => DB::table('delivery_zones')->where('system_key', 'inside_dhaka')->value('id'),
+            'items' => [['variant_id' => $this->nuts->id, 'qty' => 1], ['variant_id' => $this->dates->id, 'qty' => 2]],
+            'order_discount' => 100,
+        ], $this->owner());
+        if ($advance) {
+            DB::table('order_payments')->insert([
+                'order_id' => $order->id, 'payment_type' => 'advance', 'method_id' => DB::table('payment_methods')->value('id'), 'amount' => $advance,
+                'status' => 'verified', 'verified_at' => now(), 'received_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+            ]);
+            app(OrderCalculator::class)->applyPayments($order->refresh());
+        }
+        app(OrderStateMachine::class)->transition($order->fresh(), 'record_verified', $this->owner(), 'system');
+        app(OrderStateMachine::class)->transition($order->fresh(), 'confirmed', $this->owner(), 'system');
+        $this->assertSame('hold', $this->key($order));
+
+        return $order->fresh();
+    }
+
+    public function test_the_items_in_stock_go_now_and_the_rest_waits_on_a_linked_free_order(): void
+    {
+        $order = $this->heldOrder();
+        $before = (float) $order->grand_total;
+        $this->assertSame('2.000', $this->dates->fresh()->backorder_taken_qty);
+
+        $rest = app(SplitDelivery::class)->split($order, $this->owner());
+        $order->refresh();
+
+        $this->assertSame('confirmed', $this->key($order));
+        $this->assertSame([$this->nuts->id], DB::table('order_items')->where('order_id', $order->id)->pluck('variant_id')->all());
+        $this->assertSame($order->id, $rest->split_of_id);
+        $this->assertSame('hold', $this->key($rest));
+        $this->assertSame([$this->dates->id], DB::table('order_items')->where('order_id', $rest->id)->pluck('variant_id')->all());
+        $this->assertEquals(0.0, (float) $rest->delivery_charge);
+        $this->assertSame($order->moderator_id, $rest->moderator_id);
+
+        // The ৳100 off is shared by price: 1600 of 2100 is the rest's.
+        $this->assertEquals(76.19, (float) $rest->discount_total);
+        $this->assertEquals(23.81, (float) $order->discount_total);
+        // Nothing is charged twice and nothing is lost: the two parts are the first total.
+        $this->assertEquals($before, round((float) $order->grand_total + (float) $rest->grand_total, 2));
+        // The dates were counted on the pre-order limit once, and still are.
+        $this->assertSame('2.000', $this->dates->fresh()->backorder_taken_qty);
+        $this->assertFalse((bool) $rest->is_duplicate_flag);
+    }
+
+    public function test_an_advance_bigger_than_the_first_part_pays_for_the_rest(): void
+    {
+        $order = $this->heldOrder(1500);
+        $rest = app(SplitDelivery::class)->split($order, $this->owner());
+        $order->refresh();
+
+        $extra = round(1500 - (float) $order->grand_total, 2);
+        $this->assertEquals((float) $order->grand_total, (float) $order->advance_verified);
+        $this->assertEquals(0.0, (float) $order->refund_due);
+        $this->assertEquals($extra, (float) $rest->advance_verified);
+        $this->assertEquals(round((float) $rest->grand_total - $extra, 2), (float) $rest->cod_amount);
+    }
+
+    public function test_an_order_with_nothing_waiting_or_nothing_here_is_not_split(): void
+    {
+        $order = $this->heldOrder();
+        $this->dates->update(['availability_status' => 'in_stock']);
+        try {
+            app(SplitDelivery::class)->split($order->fresh(), $this->owner());
+            $this->fail('An order with every item in stock was split.');
+        } catch (ValidationException $e) {
+            $this->assertStringContainsString('in stock', collect($e->errors())->flatten()->first());
+        }
+        $this->dates->update(['availability_status' => 'backorder']);
+        $this->nuts->update(['availability_status' => 'out_of_stock']);
+        $this->assertSame('No item on this order is in stock yet.', app(SplitDelivery::class)->refusal($order->fresh()));
+    }
+
+    public function test_the_rest_goes_by_itself_when_its_stock_comes_and_counts_as_money_not_as_an_order(): void
+    {
+        $order = $this->heldOrder();
+        $before = (float) $order->grand_total;
+        $rest = app(SplitDelivery::class)->split($order, $this->owner());
+
+        app(\App\Services\Catalog\ProductService::class)->setAvailability([$this->dates->id], 'in_stock', null);
+        $this->assertSame('confirmed', $this->key($rest));
+
+        $day = now()->toDateString();
+        $sales = app(\App\Services\Reports\SalesReport::class)->summary($day, $day)['confirmed'];
+        $this->assertSame(1, $sales['orders']);
+        $this->assertEquals($before, round($sales['money'], 2));
+        $this->assertSame(1, app(\App\Services\Reports\SalesReport::class)->channels('confirmed', $day, $day)->sum('orders'));
+        $this->assertSame(1, (int) DB::table('customers')->where('id', $order->customer_id)->value('orders_count'));
+    }
+
+    public function test_a_split_order_has_nothing_left_to_split_and_its_note_names_the_rest(): void
+    {
+        $order = $this->heldOrder();
+        $rest = app(SplitDelivery::class)->split($order, $this->owner());
+        $this->assertStringContainsString('in stock', (string) app(SplitDelivery::class)->refusal($order->fresh()));
+        $this->assertSame('No item on this order is in stock yet.', app(SplitDelivery::class)->refusal($rest));
+        $this->assertTrue(DB::table('order_notes')->where('order_id', $order->id)->where('body', 'like', '%'.$rest->order_no.'%')->exists());
+    }
+}

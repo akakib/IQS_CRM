@@ -18,7 +18,8 @@ class TrackingService
     {
         // An order brought in from before T5 CRM: the website told the ad platforms about it then. Never again from here.
         // An exchange order (AfterSaleService) is not a new sale: the ad platforms are never told about it.
-        if ($order->imported_at || $order->exchange_of_id) {
+        // Nor is the rest of a split order (SplitDelivery): the first order was the sale.
+        if ($order->imported_at || $order->exchange_of_id || $order->split_of_id) {
             return;
         }
         $settings = DB::table('tracking_event_settings')->where('is_active', true)->where('fire_on', $stage)->get();

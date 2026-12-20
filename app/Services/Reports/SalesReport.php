@@ -69,6 +69,8 @@ class SalesReport
         $shopDays = [$from.' 0'.self::HANDOVER_DAY_ENDS.':00:00', Carbon::parse($to)->addDay()->toDateString().' 0'.(self::HANDOVER_DAY_ENDS - 1).':59:59'];
         // An exchange parcel (orders.exchange_of_id) sends again what was already sold: no new order and no new sale, so
         // Confirmed and Delivered leave it out. It is still a parcel packed and given to the rider (owner 2026-12-06).
+        // The rest of a split order (orders.split_of_id) is the same sale sent later: its money counts, but it is no new
+        // order, so the order counts below take only split_of_id IS NULL (owner 2026-12-19).
         $event = fn (array $keys, ?array $in = null, bool $sale = true) => DB::table('order_events')->whereIn('to_status_id', OrderStatus::idsFor($keys))->whereBetween('created_at', $in ?? $range)
             ->when(! $withCancelled, fn ($q) => $q->whereNotIn('order_id', DB::table('orders')->select('id')->whereIn('status_id', $cancelled)))
             ->when($sale, fn ($q) => $q->whereNotIn('order_id', DB::table('orders')->select('id')->whereNotNull('exchange_of_id')))
@@ -128,12 +130,12 @@ class SalesReport
      */
     public function summary(string $from, string $to): array
     {
-        $now = fn (string $key) => 'COALESCE(SUM(CASE WHEN o.status_id IN ('.implode(',', array_map('intval', OrderStatus::idsFor([$key]) ?: [0])).') THEN 1 ELSE 0 END), 0)';
+        $now = fn (string $key) => 'COALESCE(SUM(CASE WHEN o.split_of_id IS NULL AND o.status_id IN ('.implode(',', array_map('intval', OrderStatus::idsFor([$key]) ?: [0])).') THEN 1 ELSE 0 END), 0)';
         $moneyNow = fn (string $key) => 'COALESCE(SUM(CASE WHEN o.status_id IN ('.implode(',', array_map('intval', OrderStatus::idsFor([$key]) ?: [0])).') THEN o.grand_total ELSE 0 END), 0)';
         $out = [];
         foreach (array_keys(self::STAGES) as $stage) {
             $orders = DB::table('orders as o')->joinSub($this->stage($stage, $from, $to, true), 's', 's.order_id', '=', 'o.id')
-                ->selectRaw('COUNT(*) as orders, COALESCE(SUM(o.grand_total), 0) as money, '.$now('cancelled').' as cancelled, '.$now('hold').' as hold, '.$now('returned').' as returned, '
+                ->selectRaw('COALESCE(SUM(CASE WHEN o.split_of_id IS NULL THEN 1 ELSE 0 END), 0) as orders, COALESCE(SUM(o.grand_total), 0) as money, '.$now('cancelled').' as cancelled, '.$now('hold').' as hold, '.$now('returned').' as returned, '
                     .$moneyNow('cancelled').' as cancelled_money, '.$moneyNow('hold').' as hold_money')
                 ->first();
             $amount = $this->items($stage, $from, $to)->selectRaw($this->gramsSql().' as grams, '.$this->mlSql().' as ml')->first();
@@ -172,7 +174,7 @@ class SalesReport
     public function closing(string $stage, string $from, string $to, float $listed): array
     {
         $o = DB::table('orders as o')->joinSub($this->stage($stage, $from, $to), 's', 's.order_id', '=', 'o.id')
-            ->selectRaw('COUNT(*) as orders, COALESCE(SUM(o.grand_total), 0) as total, COALESCE(SUM(o.delivery_charge), 0) as delivery, COALESCE(SUM(o.discount_total), 0) as discount')->first();
+            ->selectRaw('COALESCE(SUM(CASE WHEN o.split_of_id IS NULL THEN 1 ELSE 0 END), 0) as orders, COALESCE(SUM(o.grand_total), 0) as total, COALESCE(SUM(o.delivery_charge), 0) as delivery, COALESCE(SUM(o.discount_total), 0) as discount')->first();
         $total = round((float) $o->total, 2);
         $delivery = round((float) $o->delivery, 2);
         $discount = round((float) $o->discount, 2);
@@ -268,7 +270,7 @@ class SalesReport
     {
         $key = 'substr(s.at, 1, '.(['month' => 7, 'hour' => 13][$by] ?? 10).')';
         $orders = DB::table('orders as o')->joinSub($this->stage($stage, $from, $to), 's', 's.order_id', '=', 'o.id')
-            ->groupByRaw($key)->selectRaw($key.' as period, COUNT(*) as orders, SUM(o.grand_total) as money')->get()->keyBy('period');
+            ->groupByRaw($key)->selectRaw($key.' as period, SUM(CASE WHEN o.split_of_id IS NULL THEN 1 ELSE 0 END) as orders, SUM(o.grand_total) as money')->get()->keyBy('period');
         $amount = $this->items($stage, $from, $to)->groupByRaw($key)->selectRaw($key.' as period, '.$this->gramsSql().' as grams, '.$this->mlSql().' as ml')->get()->keyBy('period');
 
         return $orders->map(fn ($r, $p) => (object) ['period' => $p, 'orders' => (int) $r->orders, 'money' => (float) $r->money,
@@ -285,8 +287,8 @@ class SalesReport
 
         return DB::table('orders as o')->joinSub($this->stage($stage, $from, $to), 's', 's.order_id', '=', 'o.id')
             ->groupBy('o.channel')
-            ->selectRaw("o.channel, COUNT(*) as orders, COALESCE(SUM(o.grand_total), 0) as money,
-                SUM(CASE WHEN $returning THEN 1 ELSE 0 END) as ret, COALESCE(SUM(CASE WHEN $returning THEN o.grand_total ELSE 0 END), 0) as ret_money")
+            ->selectRaw("o.channel, SUM(CASE WHEN o.split_of_id IS NULL THEN 1 ELSE 0 END) as orders, COALESCE(SUM(o.grand_total), 0) as money,
+                SUM(CASE WHEN o.split_of_id IS NULL AND $returning THEN 1 ELSE 0 END) as ret, COALESCE(SUM(CASE WHEN $returning THEN o.grand_total ELSE 0 END), 0) as ret_money")
             ->orderByDesc('orders')->get();
     }
 
@@ -303,7 +305,7 @@ class SalesReport
         $found = DB::table('orders as o')->joinSub($this->stage($stage, $from, $to), 's', 's.order_id', '=', 'o.id')
             ->leftJoin('users as u', 'u.id', '=', DB::raw($who))
             ->groupBy('u.id', 'u.name', 'o.channel')
-            ->selectRaw('u.id as user_id, u.name, o.channel, COUNT(*) as orders, COALESCE(SUM(o.grand_total), 0) as money')->get();
+            ->selectRaw('u.id as user_id, u.name, o.channel, SUM(CASE WHEN o.split_of_id IS NULL THEN 1 ELSE 0 END) as orders, COALESCE(SUM(o.grand_total), 0) as money')->get();
 
         $cell = fn ($g) => ['orders' => (int) $g->sum('orders'), 'money' => (float) $g->sum('money')];
         $channels = $found->groupBy('channel')->map($cell)->sortByDesc('orders');

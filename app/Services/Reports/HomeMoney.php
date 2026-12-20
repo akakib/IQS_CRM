@@ -90,7 +90,7 @@ class HomeMoney
     /** Orders that arrived in the range: per hour of the day (0 to 23) and per day (per month past two months). One query. */
     private function arrivals(string $from, string $to, array $range): array
     {
-        $rows = DB::table('orders')->whereBetween('created_at', $range)->whereNull('exchange_of_id') // an exchange parcel did not arrive: we made it
+        $rows = DB::table('orders')->whereBetween('created_at', $range)->whereNull('exchange_of_id')->whereNull('split_of_id') // an exchange parcel did not arrive: we made it
             ->selectRaw('substr(created_at, 1, 10) as d, substr(created_at, 12, 2) as h, COUNT(*) as n')->groupByRaw('substr(created_at, 1, 10), substr(created_at, 12, 2)')->get();
 
         $hours = array_fill(0, 24, 0);

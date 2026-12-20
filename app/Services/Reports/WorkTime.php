@@ -109,7 +109,7 @@ class WorkTime
             ->where('started_at', '<=', $until)->where('ended_at', '>=', $from)->get(['user_id', 'started_at', 'ended_at'])->groupBy('user_id');
         $chatCounts = DB::table('chat_events')->whereIn('user_id', $staff->pluck('id'))->whereBetween('created_at', [$from, $to])
             ->groupBy('user_id', 'kind')->selectRaw('user_id, kind, COUNT(*) as n')->get()->groupBy('user_id');
-        $chatOrders = DB::table('orders')->whereIn('created_by', $staff->pluck('id'))->whereNotNull('chat_channel_id')->whereNull('exchange_of_id')->whereBetween('created_at', [$from, $to])
+        $chatOrders = DB::table('orders')->whereIn('created_by', $staff->pluck('id'))->whereNotNull('chat_channel_id')->whereNull('exchange_of_id')->whereNull('split_of_id')->whereBetween('created_at', [$from, $to])
             ->groupBy('created_by')->selectRaw('created_by, COUNT(*) as n')->pluck('n', 'created_by');
         $freeOf = function ($u) use ($days, $open, $allEvents, $allReturns, $nightBreaks, $chats, $listCalls, $waitingSpans, $joined, $from, $to, $until) {
             $id = $u->id;

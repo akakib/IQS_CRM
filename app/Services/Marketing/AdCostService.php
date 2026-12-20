@@ -365,6 +365,7 @@ class AdCostService
         }
         $days = $costs->keys()->map(fn ($d) => substr((string) $d, 0, 10));
         $orders = DB::query()->fromSub(app(SalesReport::class)->stage('confirmed', $days->min(), $days->max()), 'p')
+            ->whereNotIn('p.order_id', DB::table('orders')->select('id')->whereNotNull('split_of_id')) // the rest of a split order is no new order
             ->selectRaw('DATE(at) as d, COUNT(*) as n')->groupByRaw('DATE(at)')->pluck('n', 'd');
 
         foreach ($costs as $day => $cost) {

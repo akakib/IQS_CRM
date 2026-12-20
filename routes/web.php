@@ -243,6 +243,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/orders/{order}/block-info', [OrderController::class, 'blockInfo'])->middleware('can:orders.approve')->name('orders.block-info');
     Route::post('/orders/{order}/unblock', [OrderController::class, 'unblock'])->middleware('can:orders.approve')->name('orders.unblock');
     Route::post('/orders/{order}/stock-waiver', [OrderController::class, 'askStockWaiver'])->middleware('can:orders.edit')->name('orders.stock-waiver');
+    Route::post('/orders/{order}/split', [OrderController::class, 'split'])->middleware('can:orders.edit')->name('orders.split');
     Route::post('/orders/{order}/stock-waiver/decide', [OrderController::class, 'decideStockWaiver'])->middleware('can:orders.approve')->name('orders.stock-waiver.decide');
     Route::get('/order-search', [OrderSearchController::class, 'index'])->name('orders.search'); // every staff member
 

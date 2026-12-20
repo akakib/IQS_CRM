@@ -30,10 +30,10 @@ class RoasReport
 
         $orders = DB::table('orders')->where('channel', '!=', 'b2b')->whereNull('exchange_of_id')->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59'])
             ->groupByRaw('DATE(created_at)')
-            ->selectRaw("DATE(created_at) as d, COUNT(*) as orders,
-                SUM(CASE WHEN channel = 'web' THEN 1 ELSE 0 END) as web,
-                SUM(CASE WHEN channel = 'messenger' THEN 1 ELSE 0 END) as messenger,
-                SUM(CASE WHEN channel IN ('whatsapp', 'phone') THEN 1 ELSE 0 END) as other,
+            ->selectRaw("DATE(created_at) as d, SUM(CASE WHEN split_of_id IS NULL THEN 1 ELSE 0 END) as orders,
+                SUM(CASE WHEN split_of_id IS NULL AND channel = 'web' THEN 1 ELSE 0 END) as web,
+                SUM(CASE WHEN split_of_id IS NULL AND channel = 'messenger' THEN 1 ELSE 0 END) as messenger,
+                SUM(CASE WHEN split_of_id IS NULL AND channel IN ('whatsapp', 'phone') THEN 1 ELSE 0 END) as other,
                 SUM(grand_total) as placed,
                 SUM(CASE WHEN status_id IN ($confirmedOrLater) THEN grand_total ELSE 0 END) as confirmed,
                 SUM(CASE WHEN status_id IN ($delivered) THEN grand_total ELSE 0 END) as delivered")

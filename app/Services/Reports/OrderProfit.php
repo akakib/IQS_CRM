@@ -69,7 +69,7 @@ class OrderProfit
             ->when($channel, fn ($q) => $q->where('o.channel', $channel))
             ->selectRaw("o.id, o.order_no, o.channel, o.ad_source, COALESCE(o.confirmed_by, o.moderator_id) as moderator_id, f.final_at,
                 CASE WHEN $isDelivered THEN 1 ELSE 0 END as delivered,
-                CASE WHEN o.exchange_of_id IS NULL THEN 1 ELSE 0 END as counted,
+                CASE WHEN o.exchange_of_id IS NULL AND o.split_of_id IS NULL THEN 1 ELSE 0 END as counted,
                 CASE WHEN o.exchange_of_id IS NULL OR o.grand_total - o.delivery_charge <= 0 THEN 1 WHEN $exchangeCredit >= o.grand_total - o.delivery_charge THEN 0
                     ELSE 1 - $exchangeCredit / (o.grand_total - o.delivery_charge) END as new_share,
                 (CASE WHEN $isDelivered THEN $collected + o.advance_verified ELSE o.advance_verified END) - $refunds - $exchangeCredit as revenue,
@@ -78,7 +78,7 @@ class OrderProfit
                 COALESCE(s.payout_charge, s.delivery_charge, o.delivery_charge) as delivery,
                 CASE WHEN $isDelivered THEN $collected * $pct ELSE 0 END as cod_fee,
                 $packaging as packaging,
-                CASE WHEN o.confirmed_at IS NULL OR o.exchange_of_id IS NOT NULL THEN 0 ELSE COALESCE(ad.per_order, 0) END as ad_cost");
+                CASE WHEN o.confirmed_at IS NULL OR o.exchange_of_id IS NOT NULL OR o.split_of_id IS NOT NULL THEN 0 ELSE COALESCE(ad.per_order, 0) END as ad_cost");
     }
 
     /** @return array{revenue: float, cogs: float, delivery: float, cod_fee: float, packaging: float, returns: float, ad_cost: float, profit_before_ads: float, profit: float, orders: int, delivered: int} */

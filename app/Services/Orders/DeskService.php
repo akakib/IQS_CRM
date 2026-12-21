@@ -563,7 +563,8 @@ class DeskService
         if ($limit < 1 || $user->can('orders.approve')) {
             return;
         }
-        $held = DB::table('orders')->where('moderator_id', $user->id)->where('status_id', OrderStatus::idFor('hold'))->where('id', '!=', $order->id)
+        // A later parcel of an order sent in parts waits for the customer, not for this person: not counted.
+        $held = DB::table('orders')->where('moderator_id', $user->id)->where('status_id', OrderStatus::idFor('hold'))->where('id', '!=', $order->id)->whereNull('split_of_id')
             ->where(fn ($q) => $q->whereNull('hold_reason_id')->orWhereNotIn('hold_reason_id', [(int) $this->advanceReasonId(), (int) DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', 'fake_check')->value('id'), ...$this->stockReasonIds()]))->count();
         if ($held >= $limit) {
             // hold_limit: the desk then offers "Ask your manager for more" (HoldLimitController).

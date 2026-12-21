@@ -46,7 +46,8 @@ class SplitDelivery
             return __('This order waits for its advance (৳:a) first.', ['a' => number_format((float) $order->advance_required)]);
         }
         $lines = $this->lines($order);
-        if ($lines->where('waits', true)->isEmpty()) {
+        // Everything here (owner 2026-12-22): the customer may still take some items now, the rest later; that needs two paid items.
+        if ($lines->where('waits', true)->isEmpty() && $lines->where('free', false)->count() < 2) {
             return __('Every item on this order is in stock.');
         }
         // Something paid must be here to send now: a free gift alone is no parcel.
@@ -57,9 +58,43 @@ class SplitDelivery
         return null;
     }
 
+    /**
+     * A later parcel the customer gave a day for ("Deliver on a date"): that day it is confirmed and goes on to
+     * booking by itself (desk:tick, before any call-back is handed round). Out of stock by then: Confirm holds it in Pre-order.
+     */
+    public function releaseDue(): int
+    {
+        $n = 0;
+        $reason = $this->holdReason('scheduled');
+        foreach (Order::where('status_id', OrderStatus::idFor('hold'))->whereNotNull('split_of_id')->where('hold_reason_id', $reason)
+            ->whereNotNull('hold_expected_date')->where('hold_expected_date', '<=', today())->orderBy('id')->limit(100)->get() as $rest) {
+            try {
+                $this->machine->transition($rest, 'confirmed', null, 'system', null, __('The customer\'s day came: sent on to booking.'));
+                $n++;
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
+
+        return $n;
+    }
+
+    private function holdReason(string $key): int
+    {
+        $id = (int) DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', $key)->value('id');
+        if (! $id) {
+            throw ValidationException::withMessages(['split' => __('The hold reason ":k" is missing in Settings.', ['k' => $key])]);
+        }
+
+        return $id;
+    }
+
+    /** @var array<int, \Illuminate\Support\Collection> one read per order for this instance (the Desk asks refusal, then the lines) */
+    private array $read = [];
+
     public function lines(Order $order)
     {
-        return DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
+        return $this->read[$order->id] ??= DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
             ->where('i.order_id', $order->id)->orderBy('i.id')
             ->get(['i.id', 'i.name_snapshot', 'i.qty', 'i.line_total', 'i.stock_arrived_at', 'v.availability_status'])
             ->map(function ($l) {
@@ -74,10 +109,11 @@ class SplitDelivery
      * @param  array<int>  $laterIds  lines that are here but the customer takes later, with the waiting ones
      * @return Order the rest order
      */
-    public function split(Order $order, User $by, float $restDelivery = 0.0, array $laterIds = []): Order
+    public function split(Order $order, User $by, float $restDelivery = 0.0, array $laterIds = [], ?string $restDate = null): Order
     {
-        return DB::transaction(function () use ($order, $by, $restDelivery, $laterIds) {
+        return DB::transaction(function () use ($order, $by, $restDelivery, $laterIds, $restDate) {
             $order = Order::whereKey($order->id)->lockForUpdate()->firstOrFail();
+            unset($this->read[$order->id]); // read again under the lock
             if ($why = $this->refusal($order)) {
                 throw ValidationException::withMessages(['split' => $why]);
             }
@@ -86,9 +122,19 @@ class SplitDelivery
             $laterIds = array_map('intval', $laterIds);
             // Waiting lines always wait; a paid line that is here waits too when the customer chose so. Free stays.
             $moveIds = $lines->filter(fn ($l) => $l->waits || (! $l->free && in_array((int) $l->id, $laterIds, true)))->pluck('id')->all();
+            if (! $moveIds) {
+                throw ValidationException::withMessages(['split' => __('Mark at least one item Later.')]);
+            }
             if ($lines->whereNotIn('id', $moveIds)->where('free', false)->isEmpty()) {
                 throw ValidationException::withMessages(['split' => __('Keep at least one item to send now.')]);
             }
+            // Something of the later parcel waits for stock: that stock lets it go, a date is not asked.
+            $restWaits = $lines->whereIn('id', $moveIds)->where('waits', true)->isNotEmpty();
+            $restDate = $restWaits || ! $restDate ? null : \Illuminate\Support\Carbon::parse($restDate)->toDateString();
+            if ($restDate && $restDate <= today()->toDateString()) {
+                throw ValidationException::withMessages(['rest_date' => __('The day for the later parcel must be after today.')]);
+            }
+            $holdReason = $restWaits ? null : $this->holdReason($restDate ? 'scheduled' : 'customer_wait');
             $root = $order->split_of_id ?: $order->id;
 
             // The order-wide discount (not a line's own) shared by what each part's lines cost.
@@ -148,12 +194,22 @@ class SplitDelivery
             $this->orders->snapshot($order->refresh(), $version, $by->id);
             $this->orders->note($order, 'system', __('Customer takes these now. The rest (:i) moved to :no, delivery ৳:d. By :n.', [
                 'i' => $restNames, 'no' => $rest->order_no, 'd' => number_format($restDelivery), 'n' => $by->name]), $by);
-            $this->orders->note($rest, 'system', __('Rest of :no: waits for :i, goes by itself when it comes, no call needed.', [
-                'no' => $order->order_no, 'i' => $restNames]), $by);
+            $this->orders->note($rest, 'system', match (true) {
+                $restWaits => __('Rest of :no: waits for :i, goes by itself when it comes, no call needed.', ['no' => $order->order_no, 'i' => $restNames]),
+                (bool) $restDate => __('Rest of :no: the customer takes :i later; it goes to booking by itself on :d.', ['no' => $order->order_no, 'i' => $restNames, 'd' => \Illuminate\Support\Carbon::parse($restDate)->format('d M')]),
+                default => __('Rest of :no: the customer takes :i later; it waits On hold until someone sends it.', ['no' => $order->order_no, 'i' => $restNames]),
+            }, $by);
 
             // The rest waits for its stock (ConfirmationEffects puts it on hold); the first part goes on.
             $this->machine->transition($rest->refresh(), 'record_verified', $by, 'system', null, __('Rest of :no', ['no' => $order->order_no]));
             $this->machine->transition($rest->refresh(), 'confirmed', $by, 'system', null, __('Rest of :no: confirmed with the first order.', ['no' => $order->order_no]));
+            // Everything here: the later parcel waits On hold for the customer's day (or for someone), held from confirmed.
+            if ($holdReason && (OrderStatus::map()[$rest->refresh()->status_id]['key'] ?? null) === 'confirmed') {
+                $this->machine->transition($rest, 'hold', $by, 'system', $holdReason, __('Customer takes it later'));
+                $rest->refresh()->forceFill(['hold_expected_date' => $restDate, 'hold_date_notified_at' => null,
+                    'hold_note' => $restDate ? __('Customer takes it later: send on :d', ['d' => \Illuminate\Support\Carbon::parse($restDate)->format('d M')]) : __('Customer takes it later'),
+                    'hold_note_by' => $by->id, 'hold_note_at' => now()])->save();
+            }
             $this->confirmFirst($order->refresh(), $by, __('Customer takes the items here now, the rest on :no.', ['no' => $rest->order_no]));
 
             return $rest->refresh();

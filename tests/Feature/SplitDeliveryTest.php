@@ -116,12 +116,17 @@ class SplitDeliveryTest extends TestCase
     {
         $order = $this->heldOrder();
         $this->dates->update(['availability_status' => 'in_stock']);
+        // Everything here: it may be parted (owner 2026-12-22), but only with something marked Later.
         try {
             app(SplitDelivery::class)->split($order->fresh(), $this->owner());
-            $this->fail('An order with every item in stock was split.');
+            $this->fail('An order with every item here was split with nothing Later.');
         } catch (ValidationException $e) {
-            $this->assertStringContainsString('in stock', collect($e->errors())->flatten()->first());
+            $this->assertSame('Mark at least one item Later.', collect($e->errors())->flatten()->first());
         }
+        // One paid item, everything here: nothing to part.
+        $one = app(OrderService::class)->create(['channel' => 'messenger', 'phone' => '01712345670', 'name' => 'T5 TEST One', 'address_line' => 'Road 3', 'thana' => 'Mirpur',
+            'zone_id' => DB::table('delivery_zones')->where('system_key', 'inside_dhaka')->value('id'), 'items' => [['variant_id' => $this->nuts->id, 'qty' => 3]]], $this->owner());
+        $this->assertSame('Every item on this order is in stock.', app(SplitDelivery::class)->refusal($one));
         $this->dates->update(['availability_status' => 'backorder']);
         $this->nuts->update(['availability_status' => 'out_of_stock']);
         $this->assertSame('No item on this order is in stock yet.', app(SplitDelivery::class)->refusal($order->fresh()));
@@ -185,6 +190,80 @@ class SplitDeliveryTest extends TestCase
         $this->assertSame($order->fresh()->moderator_id ? [(int) $order->fresh()->moderator_id] : [], DB::table('order_assignments')->where('order_id', $rest->id)->whereNull('ended_at')->pluck('user_id')->map(fn ($u) => (int) $u)->all());
         $this->assertSame('hold', $this->key($rest));
         $this->assertSame('2.000', $this->dates->fresh()->backorder_taken_qty); // counted when the rest was confirmed
+    }
+
+    public function test_everything_here_the_customer_takes_some_later_on_a_day_or_when_someone_sends_it(): void
+    {
+        // Owner 2026-12-22: ten items ordered, five now, five later. Everything is in stock.
+        $this->dates->update(['availability_status' => 'in_stock']);
+        $order = $this->callOrder();
+        $line = fn (Order $o, string $sku) => (int) DB::table('order_items')->where('order_id', $o->id)->where('variant_id', ProductVariant::firstWhere('sku', $sku)->id)->value('id');
+        $svc = app(SplitDelivery::class);
+        $reason = fn (string $k) => (int) DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', $k)->value('id');
+
+        // A day that is not after today is refused, nothing moves.
+        foreach ([today()->toDateString(), today()->subDay()->toDateString()] as $bad) {
+            try {
+                $svc->split($order->fresh(), $this->owner(), 0, [$line($order, 'T5TEST-DATE')], $bad);
+                $this->fail('A later parcel on '.$bad.' was taken.');
+            } catch (ValidationException $e) {
+                $this->assertSame('The day for the later parcel must be after today.', collect($e->errors())->flatten()->first());
+            }
+        }
+        $this->assertSame(3, DB::table('order_items')->where('order_id', $order->id)->count());
+        $this->assertSame(0, Order::where('split_of_id', $order->id)->count());
+
+        // With a day: the first parcel is confirmed, the later one waits On hold "Deliver on a date" until that day.
+        $day = today()->addDays(3)->toDateString();
+        $rest = $svc->split($order->fresh(), $this->owner(), 0, [$line($order, 'T5TEST-DATE')], $day);
+        $this->assertSame('confirmed', $this->key($order));
+        $this->assertSame('hold', $this->key($rest));
+        $this->assertSame([$reason('scheduled'), $day], [(int) $rest->fresh()->hold_reason_id, $rest->fresh()->hold_expected_date->toDateString()]);
+        $this->assertSame('confirmed', app(OrderStateMachine::class)->heldFrom($rest->fresh())); // sent on by hand: Send to packaging
+        $this->assertEqualsCanonicalizing([$this->dates->id], DB::table('order_items')->where('order_id', $rest->id)->pluck('variant_id')->all());
+        $this->assertSame(0, $svc->releaseDue());
+        $this->travelTo(now()->addDays(3)->startOfDay()->addMinute());
+        $this->assertSame(1, $svc->releaseDue());
+        $this->assertSame('confirmed', $this->key($rest));
+        $this->assertSame(0, $svc->releaseDue()); // once
+        $this->travelBack();
+
+        // No day: it waits On hold "Customer asked to wait" with no date, and nothing sends it by itself.
+        $order = $this->callOrder2();
+        $rest = $svc->split($order->fresh(), $this->owner(), 60, [$line($order, 'T5TEST-NUT')]);
+        $this->assertSame('hold', $this->key($rest));
+        $this->assertSame([$reason('customer_wait'), null, 60.0], [(int) $rest->fresh()->hold_reason_id, $rest->fresh()->hold_expected_date, (float) $rest->fresh()->delivery_charge]);
+        $this->travelTo(now()->addDays(30));
+        $this->assertSame(0, $svc->releaseDue());
+        $this->assertSame('hold', $this->key($rest));
+        $this->travelBack();
+
+        // Something of the later parcel waits for stock: that stock lets it go, a day given is not used.
+        $this->dates->update(['availability_status' => 'backorder']);
+        $order = $this->callOrder2();
+        $rest = $svc->split($order->fresh(), $this->owner(), 0, [], today()->addDays(5)->toDateString());
+        $this->assertSame('hold', $this->key($rest));
+        $this->assertNotSame($reason('scheduled'), (int) $rest->fresh()->hold_reason_id);
+
+        // The Desk offers "Send part later" on an order with everything here.
+        $order = $this->callOrder2(['in_stock' => true]);
+        $this->actingAs($this->owner())->get(route('desk.index', ['tab' => 'call', 'order' => $order->id]))->assertOk()->assertSee('Send part later');
+    }
+
+    /** Nuts + dates in Call, a second customer. */
+    private function callOrder2(array $o = []): Order
+    {
+        if (! empty($o['in_stock'])) {
+            $this->dates->update(['availability_status' => 'in_stock']);
+        }
+        $order = app(OrderService::class)->create([
+            'channel' => 'messenger', 'phone' => '0171234'.random_int(1000, 9999), 'name' => 'T5 TEST Buyer', 'address_line' => 'Road 4', 'thana' => 'Mirpur',
+            'zone_id' => DB::table('delivery_zones')->where('system_key', 'inside_dhaka')->value('id'),
+            'items' => [['variant_id' => $this->nuts->id, 'qty' => 1], ['variant_id' => $this->dates->id, 'qty' => 1]],
+        ], $this->owner());
+        app(OrderStateMachine::class)->transition($order->fresh(), 'record_verified', $this->owner(), 'system');
+
+        return $order->fresh();
     }
 
     public function test_a_free_gift_is_no_parcel_and_one_paid_item_must_go_now(): void

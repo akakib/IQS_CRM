@@ -34,6 +34,7 @@ class DeskTick extends Command
         $released = $this->step('sweepExpired', fn () => $desk->sweepExpired(), 0);
         $this->step('armUntouched', fn () => $desk->armUntouchedAll());
         $assigned = $this->step('autoAssign', fn () => $desk->autoAssign(), 0);
+        $this->step('releaseDatedParts', fn () => app(\App\Services\Orders\SplitDelivery::class)->releaseDue()); // a later parcel whose day came goes to booking
         $this->step('coverAway', fn () => $desk->coverAway()); // a call-back or hold date due while its person is away: a free colleague calls
         $this->step('overdueCalls', fn () => $desk->overdueCalls()); // a due call nobody made for hours: the managers hear
         $this->step('followUpHolds', fn () => $desk->followUpHolds());

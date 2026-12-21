@@ -271,6 +271,37 @@ class AfterSaleCornerTest extends TestCase
         $this->assertEquals([0.0, 1170.0], [(float) $x->fresh()->refund_due, $this->left($o)]);
     }
 
+    public function test_an_exchange_into_a_pre_order_item_waits_in_pre_order_and_goes_when_its_stock_arrives(): void
+    {
+        // Owner 2026-12-22: the customer gives back one item and takes a pre-order item (e.g. Anjeer) instead.
+        $this->v['E']->forceFill(['availability_status' => 'backorder', 'backorder_limit_qty' => 50])->save();
+        $o = $this->delivered();
+        $x = $this->exchange($o, ['A'], ['change_items' => 1]);
+        $reason = (int) DB::table('status_reasons')->where('reason_type', 'amendment')->value('id');
+        app(OrderEditor::class)->request($x->fresh(), ['items' => [['variant_id' => $this->v['E']->id, 'qty' => 1]]], $reason, $this->agent, $x->fresh()->lock_version);
+        $x = $x->fresh();
+        // Dearer (800 for 500): the rider collects only the 300 more, delivery stays free.
+        $this->assertEquals([0, 800, 300, 0], [(float) $x->delivery_charge, (float) $x->grand_total, (float) $x->cod_amount, (float) $x->refund_due]);
+
+        // Confirmed: it waits in Pre-order for the item, like any order, and is not booked.
+        app(OrderStateMachine::class)->transition($x, 'confirmed', $this->manager, 'user');
+        $x = $x->fresh();
+        $this->assertSame('hold', OrderStatus::map()[$x->status_id]['key']);
+        $this->assertContains((int) $x->hold_reason_id, app(\App\Services\Orders\DeskService::class)->stockWaitReasonIds());
+        $this->assertNull($x->active_shipment_id);
+        // Listed in Stock arrived, one piece, and it is no new order in the counts (exchange_of_id).
+        $waiting = app(\App\Services\Orders\StockArrival::class)->waiting($this->v['E']->product_id);
+        $this->assertSame([$x->id], $waiting['rows']->pluck('id')->map(fn ($i) => (int) $i)->all());
+        // While it waits it goes as one parcel: an exchange is never parted.
+        $this->assertSame('An exchange order goes as one parcel.', app(\App\Services\Orders\SplitDelivery::class)->refusal($x));
+
+        // Stock arrived: it goes on (confirmed, ready for booking) and keeps its money as it was.
+        $this->actingAs($this->manager)->post(route('desk.stock-arrived', $this->v['E']->product_id), ['came' => [$this->v['E']->id => 1], 'orders' => [$x->id]])->assertSessionHasNoErrors();
+        $x = $x->fresh();
+        $this->assertNotSame('hold', OrderStatus::map()[$x->status_id]['key']);
+        $this->assertEquals([800, 300], [(float) $x->grand_total, (float) $x->cod_amount]);
+    }
+
     public function test_an_exchange_can_take_more_items_and_the_customer_pays_only_the_extra(): void
     {
         // Owner 2026-12-08 (IQ11741): pieces with a problem come back, and the customer buys one more of A while on

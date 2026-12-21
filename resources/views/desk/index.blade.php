@@ -13,6 +13,12 @@
     $stockShort = $order && in_array($key, ['new', 'record_verified', 'no_answer', 'hold'], true) ? app(\App\Services\Orders\OrderService::class)->stockIssues($order) : [];
     $stockOutId = $stockShort ? ($stockOutReasonId ?? null) : null;
     $canEdit = $order && ($statuses[$order->status_id]['edit_policy'] ?? 'locked') !== 'locked';
+    // Everything here, the customer takes some items now and the rest later (owner 2026-12-22); with a short item the orange box offers it.
+    // Two paid items at least (read from the items already on the page), then one read of the lines for the check and the popup.
+    $splitter = app(\App\Services\Orders\SplitDelivery::class);
+    $splitAll = $order && $canEdit && ! $stockShort && in_array($key, ['new', 'record_verified', 'no_answer', 'hold'], true) && auth()->user()->can('orders.edit')
+        && collect($detail['items'] ?? [])->where('line_total', '>', 0)->count() >= 2 && $splitter->refusal($order) === null
+        ? $splitter->lines($order) : null;
     $atLimit = $limit === 0 || $inHand > 0; // a batch at a time: the usual orders plus advance holds not called yet
     $age = fn ($t) => $t ? Carbon::parse($t)->diffForHumans(now(), ['short' => true, 'syntax' => Carbon::DIFF_ABSOLUTE, 'parts' => 1]) : '';
     $money = fn ($v) => '৳'.number_format((float) $v);
@@ -722,6 +728,9 @@
                                             {{ __('Edit order') }}
                                         </button>
                                     @endif
+                                    @if ($splitAll)
+                                        <button type="button" @click="$dispatch('open-order-split')" class="lockable max-sm:hidden inline-flex items-center rounded-lg border border-gray-300 px-2.5 py-1 text-xs font-medium text-gray-700 hover:border-primary hover:text-primary">{{ __('Send part later') }}</button>
+                                    @endif
                                 </div>
                                 <x-website-status :order="$order" />
                                 <x-order-paid :payments="$paid" />
@@ -760,6 +769,9 @@
                         @endif
                         <x-stock-issue :order="$order" :short="$stockShort" :edit="$canEdit" class="!mb-0 mt-3 max-sm:hidden" />
                         <x-split-parts :order="$order" class="mt-3" />
+                        @if ($splitAll)
+                            <div x-data="{ split: false }" @open-order-split.window="split = true"><x-split-popup :order="$order" :lines="$splitAll" /></div>
+                        @endif
 
                         <div class="mt-4 grid gap-3 max-sm:mt-3 sm:grid-cols-2 2xl:grid-cols-3">
                             <div class="min-w-0 rounded-lg border border-gray-200 sm:col-span-2 sm:p-4 2xl:col-span-1 max-sm:rounded-xl max-sm:bg-white max-sm:p-4">
@@ -825,6 +837,9 @@
                                         <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M16.86 4.49l2.65 2.65M4 20l1-4L16.5 4.5a1.87 1.87 0 012.65 2.65L7.65 18.65 4 20z"/></svg>
                                         {{ __('Edit order') }}
                                     </button>
+                                @endif
+                                @if ($splitAll)
+                                    <button type="button" @click="$dispatch('open-order-split')" class="lockable inline-flex h-8 items-center rounded-lg border border-gray-300 px-2.5 text-xs font-medium text-gray-700">{{ __('Send part later') }}</button>
                                 @endif
                             </div>
                             @foreach ($detail['items'] as $i)

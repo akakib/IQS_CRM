@@ -490,8 +490,9 @@ class OrderController extends Controller
     public function split(Order $order, Request $request): RedirectResponse
     {
         $this->authorizeWork($order, $request->user());
-        $data = $request->validate(['rest_delivery' => ['nullable', 'numeric', 'min:0', 'max:2000'], 'later' => ['nullable', 'array'], 'later.*' => ['integer']]);
-        $rest = app(\App\Services\Orders\SplitDelivery::class)->split($order, $request->user(), (float) ($data['rest_delivery'] ?? 0), $data['later'] ?? []);
+        $data = $request->validate(['rest_delivery' => ['nullable', 'numeric', 'min:0', 'max:2000'], 'later' => ['nullable', 'array'], 'later.*' => ['integer'],
+            'rest_date' => ['nullable', 'date', 'after:today']], ['rest_date.after' => __('The day for the later parcel must be after today.')]);
+        $rest = app(\App\Services\Orders\SplitDelivery::class)->split($order, $request->user(), (float) ($data['rest_delivery'] ?? 0), $data['later'] ?? [], $data['rest_date'] ?? null);
 
         return back()->with('success', __(':no is confirmed with the items that go now. The rest waits on :rest.', ['no' => $order->order_no, 'rest' => $rest->order_no]));
     }

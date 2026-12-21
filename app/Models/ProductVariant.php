@@ -22,8 +22,42 @@ class ProductVariant extends Model
         'product_id', 'sku', 'barcode', 'shelf_code', 'name', 'unit', 'pack_qty', 'weight_g', 'cost_price', 'is_default', 'stock_of_variant_id', 'stock_units',
         'sort_order', 'is_active', 'search_text', 'availability_status', 'backorder_limit_qty',
         'backorder_taken_qty', 'availability_source', 'oos_marked_by', 'oos_marked_at',
-        'expected_restock_date', 'oos_review_at',
+        'expected_restock_date', 'oos_review_at', 'preorder_days',
     ];
+
+    /**
+     * Delivery days a Pre-order size shows on the website: a number ("15") or a range ("7-10"), days 1 to 90, the
+     * first of a range smaller. Refused with the reason in words.
+     */
+    public static function preorderDaysRule(): \Closure
+    {
+        return function (string $attribute, mixed $value, \Closure $fail) {
+            $v = trim((string) $value);
+            if ($v === '') {
+                return;
+            }
+            if (! preg_match('/^(\d+)(?:\s*-\s*(\d+))?$/', $v, $m)) {
+                $fail(__('Delivery days: write a number like 15 or a range like 7-10.'));
+
+                return;
+            }
+            $a = (int) $m[1];
+            $b = isset($m[2]) ? (int) $m[2] : null;
+            if ($a < 1 || $a > 90 || ($b !== null && ($b < 1 || $b > 90))) {
+                $fail(__('Delivery days must be from 1 to 90.'));
+            } elseif ($b !== null && $a >= $b) {
+                $fail(__('Delivery days: in a range the first number must be smaller, like 7-10.'));
+            }
+        };
+    }
+
+    /** "7 - 10" is kept as "7-10"; empty is null. */
+    public static function cleanPreorderDays(?string $value): ?string
+    {
+        $v = preg_replace('/\s*-\s*/', '-', trim((string) $value));
+
+        return $v === '' ? null : $v;
+    }
 
     protected function casts(): array
     {

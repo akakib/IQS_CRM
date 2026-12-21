@@ -173,7 +173,7 @@ class ProductTest extends TestCase
         $this->assertSame('77', FakeStoreDriver::$sent[0]['external_product_id']);
     }
 
-    public function test_backorder_is_published_as_in_stock_and_ten_edits_send_once(): void
+    public function test_backorder_is_published_as_pre_order_and_ten_edits_send_once(): void
     {
         Product::factory()->withVariant(100, ['sku' => 'FIG-1'])->create(['name' => 'Fig']);
         $v = ProductVariant::firstWhere('sku', 'FIG-1');
@@ -188,7 +188,7 @@ class ProductTest extends TestCase
         $this->assertSame(1, DB::table('channel_sync_jobs')->where('status', 'queued')->count());
         $sync->run();
         $this->assertCount(1, FakeStoreDriver::$sent);
-        $this->assertSame('instock', FakeStoreDriver::$sent[0]['stock_status']);
+        $this->assertSame('onbackorder', FakeStoreDriver::$sent[0]['stock_status']);
         $this->assertEquals(100.0, (float) FakeStoreDriver::$sent[0]['regular_price']);
     }
 

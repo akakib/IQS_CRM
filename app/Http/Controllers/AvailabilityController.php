@@ -34,7 +34,7 @@ class AvailabilityController extends Controller
 
         $active = fn ($w) => $w->whereHas('product', fn ($p) => $p->where('status', 'active')); // archived products are not stock to watch
         $variants = ProductVariant::query()->tap($active)
-            ->select(['id', 'product_id', 'sku', 'name', 'availability_status', 'expected_restock_date', 'oos_marked_by', 'oos_marked_at', 'oos_review_at'])
+            ->select(['id', 'product_id', 'sku', 'name', 'availability_status', 'expected_restock_date', 'preorder_days', 'oos_marked_by', 'oos_marked_at', 'oos_review_at'])
             ->with(['product:id,name,image_url', 'markedBy:id,name'])
             ->when($status === 'review', fn ($w) => $w->where('availability_status', '!=', 'in_stock')->where('oos_review_at', '<=', now()))
             ->when($status !== 'review', fn ($w) => $w->where('availability_status', $status))
@@ -59,6 +59,7 @@ class AvailabilityController extends Controller
             'status' => ['required', Rule::in(array_keys(ProductVariant::AVAILABILITY))],
             'expected_restock_date' => ['nullable', 'date', 'after_or_equal:today'],
             'note' => ['nullable', 'string', 'max:255'],
+            'preorder_days' => ['nullable', 'string', 'max:10', ProductVariant::preorderDaysRule()],
         ]);
 
         $user = $request->user();
@@ -87,6 +88,16 @@ class AvailabilityController extends Controller
                 app(StockIssueService::class)->cancelAsks($data['ids'], $user);
             }
             $message = trans_choice(':count variant updated.|:count variants updated.', $changed, ['count' => $changed]);
+            if ($data['status'] === 'backorder') {
+                // Delivery days for the website (owner 2026-12-21): set on every picked size, empty = the website's 7-10.
+                $days = ProductVariant::cleanPreorderDays($data['preorder_days'] ?? null);
+                $ids = ProductVariant::whereIn('id', $data['ids'])->where(fn ($w) => $days === null ? $w->whereNotNull('preorder_days') : $w->whereNull('preorder_days')->orWhere('preorder_days', '!=', $days))->pluck('id');
+                ProductVariant::whereIn('id', $ids)->update(['preorder_days' => $days]);
+                $ids->each(fn ($id) => app(\App\Services\Catalog\ChannelSync::class)->queue($id, ['stock_status']));
+                if ($ids->isNotEmpty()) {
+                    $message .= ' '.trans_choice('Delivery days set for :count size.|Delivery days set for :count sizes.', $ids->count(), ['count' => $ids->count()]);
+                }
+            }
         }
 
         if ($request->expectsJson()) { // the Products quick edit, the product form, the packer's Stock page

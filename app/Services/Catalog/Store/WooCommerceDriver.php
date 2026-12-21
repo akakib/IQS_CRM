@@ -37,6 +37,8 @@ class WooCommerceDriver implements StoreDriver
         }
         if (isset($payload['stock_status'])) {
             $body['stock_status'] = $payload['stock_status'];
+            // Delivery days of a pre-order, on the size itself (the theme shows "Pre-order · about 7-10 days"); empty otherwise.
+            $body['meta_data'] = [['key' => '_t5_pre_days', 'value' => (string) ($payload['pre_days'] ?? '')]];
         }
 
         $path = $link->external_variant_id
@@ -57,7 +59,11 @@ class WooCommerceDriver implements StoreDriver
                     ['key' => '_yoast_wpseo_metadesc', 'value' => (string) $payload['seo_description']],
                 ],
             ];
-            $link->external_variant_id ? $this->put("products/{$link->external_product_id}", $content) : ($body += $content);
+            if ($link->external_variant_id) {
+                $this->put("products/{$link->external_product_id}", $content);
+            } else {
+                $body = array_merge($body, $content, ['meta_data' => array_merge($body['meta_data'] ?? [], $content['meta_data'])]);
+            }
         }
 
         if ($body !== []) {

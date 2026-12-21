@@ -61,7 +61,7 @@ class AppServiceProvider extends ServiceProvider
                 ])));
             };
             if ($app->environment('staging') && config('store.order_status_live')) {
-                return new SplitStoreDriver(new FakeStoreDriver, $woo());
+                return config('store.catalog_live') ? $woo() : new SplitStoreDriver(new FakeStoreDriver, $woo());
             }
 
             return $app->environment(['testing', 'staging', 'local']) || config('store.driver') !== 'woocommerce' ? new FakeStoreDriver : $woo();

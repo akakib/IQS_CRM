@@ -43,6 +43,18 @@ class ChannelSync
                 ]);
             }
         }
+        // A stock change waits for no schedule: it is sent when this request ends (owner 2026-12-21), once per request.
+        if ($channels->isNotEmpty() && in_array('stock_status', $fields, true) && ! app()->bound('channel_sync.soon')) {
+            app()->instance('channel_sync.soon', true);
+            app()->terminating(function () {
+                app()->forgetInstance('channel_sync.soon');
+                try {
+                    $this->run();
+                } catch (\Throwable $e) {
+                    report($e); // the every-minute run sends it then
+                }
+            });
+        }
     }
 
     /** Send due jobs. @return array{sent: int, failed: int} */
@@ -107,7 +119,7 @@ class ChannelSync
             ->leftJoin('price_lists as pl', fn ($j) => $j->where('pl.system_key', 'online'))
             ->leftJoin('variant_prices as vp', fn ($j) => $j->on('vp.variant_id', '=', 'v.id')->on('vp.price_list_id', '=', 'pl.id'))
             ->where('v.id', $variantId)->whereNull('v.deleted_at')
-            ->first(['v.sku', 'v.availability_status', 'v.is_active', 'p.name', 'p.short_description', 'p.description',
+            ->first(['v.sku', 'v.availability_status', 'v.is_active', 'v.preorder_days', 'p.name', 'p.short_description', 'p.description',
                 'p.seo_title', 'p.seo_description', 'p.status', 'vp.regular_price', 'vp.sale_price']);
 
         if (! $v) {
@@ -120,8 +132,11 @@ class ChannelSync
             $payload['sale_price'] = $v->sale_price;
         }
         if (in_array('stock_status', $fields, true)) {
-            // The website never shows "pre-order": backorder is published as in stock.
-            $payload['stock_status'] = $v->availability_status === 'out_of_stock' || ! $v->is_active ? 'outofstock' : 'instock';
+            // Pre-order shows as pre-order on the website with its delivery days (owner 2026-12-21; before, as in stock).
+            // The days go only with a pre-order: anything else clears them there.
+            $pre = $v->is_active && $v->availability_status === 'backorder';
+            $payload['stock_status'] = $pre ? 'onbackorder' : ($v->availability_status === 'out_of_stock' || ! $v->is_active ? 'outofstock' : 'instock');
+            $payload['pre_days'] = $pre ? (string) $v->preorder_days : '';
         }
         if (in_array('content', $fields, true)) {
             $payload += [

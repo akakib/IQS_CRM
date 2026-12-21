@@ -632,7 +632,7 @@ class PackagingTest extends TestCase
         $this->post(route('packaging.issues.resolve', $id), ['decision' => 'out_of_stock'])->assertSessionHas('success');
         $this->assertSame(0, DB::table('stock_issue_reports')->where('status', 'open')->count());
         $this->assertSame('out_of_stock', $this->dates->fresh()->availability_status);
-        $this->assertDatabaseHas('channel_sync_jobs', ['variant_id' => $this->dates->id, 'channel' => 'woocommerce', 'status' => 'queued']);
+        $this->assertDatabaseHas('channel_sync_jobs', ['variant_id' => $this->dates->id, 'channel' => 'woocommerce', 'status' => 'sent']); // sent when the request ended, no schedule
         $this->actingAs($this->packer)->get('/packaging?show=hold')->assertSee('Out of stock')->assertDontSee('Waiting for manager');
     }
 

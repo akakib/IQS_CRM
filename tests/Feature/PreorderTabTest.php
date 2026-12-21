@@ -283,8 +283,6 @@ class PreorderTabTest extends TestCase
         $this->post($url, ['came' => [$mid->id => 0], 'orders' => [$a->id]])->assertSessionHasErrors('came.'.$mid->id); // nothing came
         $this->post($url, ['came' => [$mid->id => 5, $big->id => 2], 'orders' => [$a->id, $b->id]])->assertSessionHasErrors('came'); // 500 g short, 250 g fine
         $this->post($url, ['came' => [$mid->id => 5], 'orders' => [$a->id], 'in_stock' => [$big->id]])->assertSessionHasErrors('in_stock'); // In stock of a size that did not come
-        $this->post($url, ['came' => [$mid->id => 5], 'orders' => [$a->id], 'left' => [$mid->id => 3]])->assertSessionHasErrors('left'); // left without In stock
-        $this->post($url, ['came' => [$mid->id => 5], 'orders' => [$a->id], 'in_stock' => [$mid->id], 'left' => [$mid->id => -1]])->assertSessionHasErrors('left.'.$mid->id);
         $this->post($url, ['came' => [$mid->id => 5]])->assertSessionHasErrors('orders');                               // nobody ticked, nothing made In stock
         $this->post($url, ['came' => [9999999 => 5], 'orders' => [$a->id]])->assertSessionHasErrors('came');            // not a size of it
         $other = ProductVariant::firstWhere('sku', 'T5TEST-DATE');
@@ -303,7 +301,7 @@ class PreorderTabTest extends TestCase
         $this->assertSame('backorder', $mid->fresh()->availability_status);
     }
 
-    public function test_how_many_left_counts_the_size_and_packing_takes_it_out_of_stock(): void
+    public function test_what_came_starts_the_size_count_and_packing_takes_it_out_of_stock(): void
     {
         [$product, $small, $mid, $big] = $this->threeSizes();
         $a = $this->sizeOrder('01712345691', [$mid->id => 2]);
@@ -311,8 +309,9 @@ class PreorderTabTest extends TestCase
         $c = $this->sizeOrder('01712345693', [$mid->id => 1]);                 // not ticked, goes by In stock
         $this->actingAs($this->owner());
 
-        // 5 came, a and b ticked, In stock with 1 left: the count is 1 + what a, b and c take (4).
-        $this->post('/desk/stock-arrived/'.$product->id, ['came' => [$mid->id => 5], 'orders' => [$a->id, $b->id], 'in_stock' => [$mid->id], 'left' => [$mid->id => 1]])
+        // 5 came (no count before), a and b ticked, In stock: the size is counted from now on with the 5.
+        $this->assertNull($mid->fresh()->stock_qty);
+        $this->post('/desk/stock-arrived/'.$product->id, ['came' => [$mid->id => 5], 'orders' => [$a->id, $b->id], 'in_stock' => [$mid->id]])
             ->assertSessionHasNoErrors()->assertSessionHas('success', fn ($m) => str_contains($m, 'In stock again: 250 g') && str_contains($m, '1 more order waiting for it went too'));
         $this->assertEquals(5.000, $mid->fresh()->stock_qty);
         $this->assertSame('in_stock', $mid->fresh()->availability_status);
@@ -336,7 +335,7 @@ class PreorderTabTest extends TestCase
         $this->assertEquals(0.000, $mid->fresh()->stock_qty);
         $this->assertSame('out_of_stock', $mid->fresh()->availability_status);
 
-        // A size that takes its stock from another size has no count of its own: refused, nothing moves.
+        // A size that takes its stock from another size (a box of 10 singles).
         [$p2] = [Product::factory()->withVariant(100, ['sku' => 'T5TEST-BOX', 'name' => 'Box of 10'])->create(['name' => 'T5 TEST Box'])];
         $box = ProductVariant::firstWhere('sku', 'T5TEST-BOX');
         $one = ProductVariant::create(['product_id' => $p2->id, 'sku' => 'T5TEST-ONE', 'name' => 'Single', 'unit' => 'pcs', 'pack_qty' => 1,
@@ -344,10 +343,12 @@ class PreorderTabTest extends TestCase
         DB::table('variant_prices')->insert(['variant_id' => $one->id, 'price_list_id' => DB::table('price_lists')->where('system_key', 'online')->value('id'), 'regular_price' => 12]);
         $one->update(['availability_status' => 'backorder', 'backorder_limit_qty' => 100]);
         $e = $this->sizeOrder('01712345695', [$one->id => 2]);
-        $this->post('/desk/stock-arrived/'.$p2->id, ['came' => [$one->id => 5], 'orders' => [$e->id], 'in_stock' => [$one->id], 'left' => [$one->id => 3]])->assertSessionHasErrors('left');
-        $this->assertSame('hold', $this->statusOf($e));
-        $this->assertSame('backorder', $one->fresh()->availability_status);
-        // Without how many left it goes, the shelf of the box gets what came (5 singles = half a box).
+        // A size that takes its stock from an uncounted box starts no count (its boxes may be on the shelf uncounted).
+        $this->post('/desk/stock-arrived/'.$p2->id, ['came' => [$one->id => 1], 'orders' => []])->assertSessionHasErrors('orders');
+        $f = $this->sizeOrder('01712345696', [$one->id => 1]);
+        $this->post('/desk/stock-arrived/'.$p2->id, ['came' => [$one->id => 1], 'orders' => [$f->id]])->assertSessionHasNoErrors();
+        $this->assertNull($box->fresh()->stock_qty);
+        // A counted box gets what came (5 singles = half a box).
         DB::table('product_variants')->where('id', $box->id)->update(['stock_qty' => 1]);
         $this->post('/desk/stock-arrived/'.$p2->id, ['came' => [$one->id => 5], 'orders' => [$e->id]])->assertSessionHasNoErrors();
         $this->assertEquals(1.500, $box->fresh()->stock_qty);
@@ -361,7 +362,7 @@ class PreorderTabTest extends TestCase
         $page = $this->get('/desk?tab=preorder&product='.$product->id)->assertOk()->assertSee('nobody waits');
 
         // 500 g came, nobody waits for it, ticked In stock: done, a keeps waiting for 250 g.
-        $this->post('/desk/stock-arrived/'.$product->id, ['came' => [$big->id => 6], 'in_stock' => [$big->id], 'left' => [$big->id => 6]])->assertSessionHasNoErrors();
+        $this->post('/desk/stock-arrived/'.$product->id, ['came' => [$big->id => 6], 'in_stock' => [$big->id]])->assertSessionHasNoErrors();
         $this->assertSame('in_stock', $big->fresh()->availability_status);
         $this->assertEquals(6.000, $big->fresh()->stock_qty);
         $this->assertSame('hold', $this->statusOf($a));

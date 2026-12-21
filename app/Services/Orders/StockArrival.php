@@ -6,7 +6,6 @@ use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Models\User;
 use App\Services\Catalog\ProductService;
-use App\Services\Catalog\StockService;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -20,7 +19,8 @@ use Illuminate\Validation\ValidationException;
  * stays in Pre-order until that one comes too. Under 7 days old it goes straight to booking; older, the
  * customer is called first (the stock stays kept for it). A booked parcel a packer set aside goes back to packing.
  * What they had put on the pre-order limit is given back. A counted item gets the arrived amount on its shelf count.
- * When nobody waits any more and some is left, the item is In stock again.
+ * A size is In stock again only when the manager ticks it. What came is put on the size's stock count (a count starts
+ * then if it had none), so packing takes it down and below one the size goes Out of stock by itself (owner 2026-12-21).
  */
 class StockArrival
 {
@@ -64,7 +64,6 @@ class StockArrival
                 'need' => round($here->sum($amount), 3),
                 // How much of each size of this product it needs (variant id => amount).
                 'needs' => $here->groupBy('variant_id')->map(fn ($g) => round($g->sum($amount), 3))->all(),
-                'packs' => $here->groupBy('variant_id')->map(fn ($g) => round($g->sum(fn ($l) => (float) $l->qty), 3))->all(),
                 'variants' => $here->pluck('variant_id')->unique()->values()->all(),
                 'lines' => $here->map(fn ($l) => ['id' => (int) $l->line_id, 'variant' => (int) $l->variant_id, 'name' => $l->name_snapshot])->values()->all(),
                 // A booked, labelled parcel a packer set aside (held for stock out from packing): back to packing.
@@ -76,10 +75,8 @@ class StockArrival
 
         // The sizes of this product that are Pre-order or Out of stock: the ones that may have come.
         $sizes = DB::table('product_variants')->where('product_id', $productId)->where('is_active', true)->whereNull('deleted_at')
-            ->whereIn('availability_status', ['backorder', 'out_of_stock'])->orderBy('id')->get(['id', 'name', 'stock_of_variant_id'])
-            ->map(fn ($v) => (object) ['id' => (int) $v->id, 'name' => $v->name, 'waiting' => round($rows->sum(fn ($r) => $r->needs[$v->id] ?? 0), 3),
-                // Takes its stock from another size: its count is that size's, so no "how many left" here.
-                'shared' => (bool) $v->stock_of_variant_id]);
+            ->whereIn('availability_status', ['backorder', 'out_of_stock'])->orderBy('id')->get(['id', 'name'])
+            ->map(fn ($v) => (object) ['id' => (int) $v->id, 'name' => $v->name, 'waiting' => round($rows->sum(fn ($r) => $r->needs[$v->id] ?? 0), 3)]);
 
         return ['unit' => $unit, 'rows' => $rows, 'sizes' => $sizes];
     }
@@ -91,10 +88,9 @@ class StockArrival
      * @param  array<int, float>  $came  variant id => how much of that size came
      * @param  array<int>  $orderIds
      * @param  array<int>  $inStock  sizes (of the ones that came) to make In stock
-     * @param  array<int, float>  $left  In stock sizes: how many packs are left after the orders that get it (owner 2026-12-21)
      * @return array{released: list<string>, called: list<string>, kept: list<string>, waits: list<string>, also_went: int, left: float, unit: string, in_stock: list<string>}
      */
-    public function release(int $productId, array $came, array $orderIds, User $by, array $inStock = [], array $left = []): array
+    public function release(int $productId, array $came, array $orderIds, User $by, array $inStock = []): array
     {
         $came = collect($came)->mapWithKeys(fn ($q, $v) => [(int) $v => round((float) $q, 3)]);
         if ($came->isEmpty() || $came->contains(fn ($q) => $q <= 0)) {
@@ -104,12 +100,8 @@ class StockArrival
         if (array_diff($inStock, $came->keys()->all())) {
             throw ValidationException::withMessages(['in_stock' => __('Only a size that came can be made In stock.')]);
         }
-        $left = collect($left)->reject(fn ($n) => $n === null || $n === '')->mapWithKeys(fn ($n, $v) => [(int) $v => round((float) $n, 3)]);
-        if ($left->keys()->diff($inStock)->isNotEmpty() || $left->contains(fn ($n) => $n < 0)) {
-            throw ValidationException::withMessages(['left' => __('How many left is only for a size made In stock, and cannot be below 0.')]);
-        }
 
-        return DB::transaction(function () use ($productId, $came, $orderIds, $inStock, $left, $by) {
+        return DB::transaction(function () use ($productId, $came, $orderIds, $inStock, $by) {
             // One person at a time per product: a second Stock arrived waits here, then sees what is left.
             DB::table('products')->where('id', $productId)->lockForUpdate()->first();
             ['unit' => $unit, 'rows' => $rows, 'sizes' => $sizes] = $this->waiting($productId);
@@ -174,15 +166,6 @@ class StockArrival
                 // Only when the manager ticks it (owner 2026-12-21): a size that came is not In stock by itself.
                 app(ProductService::class)->setAvailability($inStock, 'in_stock', $by->id, null, __('Stock arrived'));
                 $out['in_stock'] = collect($inStock)->map(fn ($v) => $name[$v])->all();
-                // How many left: the size is counted from now on, the packs these orders take included, so packing
-                // takes it down and below one it goes Out of stock by itself (StockService).
-                foreach ($left as $v => $n) {
-                    if ($sizes->firstWhere('id', $v)?->shared) {
-                        throw ValidationException::withMessages(['left' => __(':s takes its stock from another size: count that one on the Stock page.', ['s' => $name[$v]])]);
-                    }
-                    $taking = round($chosen->concat($extra)->sum(fn ($r) => $r->packs[$v] ?? 0), 3);
-                    app(StockService::class)->count($v, $n + $taking, $by, __('Stock arrived: :n left after the waiting orders (:t for them)', ['n' => $n + 0, 't' => $taking + 0]));
-                }
             }
 
             return $out;
@@ -244,7 +227,11 @@ class StockArrival
         }
     }
 
-    /** A counted size gets what came of it on its shelf count (a shared shelf, once for each size); packing takes it away again. */
+    /**
+     * What came goes on the size's stock count; a size with no count starts one with it (owner 2026-12-21: the system
+     * knows how much came, so nobody types it twice). Packing takes it away again. A size that takes its stock from
+     * another size adds to that one only when it is counted: its own boxes may be on the shelf uncounted.
+     */
     private function addToShelf(Collection $came, string $unit, User $by): void
     {
         $sizes = DB::table('product_variants')->whereIn('id', $came->keys())->get(['id', 'stock_of_variant_id', 'stock_units'])->keyBy('id');
@@ -254,7 +241,7 @@ class StockArrival
                 continue;
             }
             $shelf = DB::table('product_variants')->where('id', $size->stock_of_variant_id ?: $size->id)->lockForUpdate()->first(['id', 'stock_qty', 'weight_g']);
-            if (! $shelf || $shelf->stock_qty === null) {
+            if (! $shelf || ($shelf->stock_qty === null && $shelf->id !== $size->id)) {
                 continue;
             }
             // In kg: packs of the shelf's weight. In pieces: a pack that uses a shared shelf is its stock units of it (as packing counts).
@@ -264,10 +251,10 @@ class StockArrival
                 continue;
             }
             $after = round((float) $shelf->stock_qty + $add, 3);
-            DB::table('product_variants')->where('id', $shelf->id)->update(['stock_qty' => $after]);
+            DB::table('product_variants')->where('id', $shelf->id)->update(['stock_qty' => $after] + ($shelf->stock_qty === null ? ['stock_counted_at' => now()] : []));
             DB::table('stock_movements')->insert([
                 'variant_id' => $shelf->id, 'qty_change' => round($add, 3), 'qty_after' => $after, 'reason' => 'adjust',
-                'user_id' => $by->id, 'note' => __('Stock arrived'), 'created_at' => now(),
+                'user_id' => $by->id, 'note' => $shelf->stock_qty === null ? __('Stock arrived: counted from now on') : __('Stock arrived'), 'created_at' => now(),
             ]);
         }
     }

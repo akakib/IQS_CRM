@@ -308,7 +308,7 @@
                             @endphp
                             <form method="POST" action="{{ route('desk.stock-arrived', $preProduct) }}" class="relative flex max-h-[90vh] w-full max-w-lg flex-col rounded-xl bg-white p-5 shadow-xl"
                                 x-data="{ got: @js($sizes->count() === 1 ? [$sizes->first()->id] : []), qty: {}, ticked: [], inStock: [],
-                                    names: @js($sizes->pluck('name', 'id')), shared: @js($sizes->pluck('shared', 'id')), unit: @js($unitLabel),
+                                    names: @js($sizes->pluck('name', 'id')), unit: @js($unitLabel),
                                     rows: @js($arr->map(fn ($r) => ['id' => $r->id, 'needs' => (object) $r->needs, 'blocked' => (bool) $r->also])),
                                     has(r) { return this.got.some(v => r.needs[v]) },
                                     need(r) { return this.got.reduce((a, v) => a + (r.needs[v] || 0), 0) },
@@ -379,16 +379,10 @@
                                                     <input type="checkbox" name="in_stock[]" :value="v" :checked="inStock.includes(v)" @change="flipIn(v)" class="mt-0.5 rounded border-gray-300 text-primary focus:ring-primary">
                                                     <span class="min-w-0"><span class="block font-medium" x-text="names[v]"></span>
                                                         <span x-show="inStock.includes(v) && others(v)" class="block text-xs font-medium text-red-700" x-text="others(v) + ' ' + @js(__('more orders waiting for this size get it too, first come.'))"></span></span>
-                                                </label>
-                                                <div x-show="inStock.includes(v) && ! shared[v]" class="px-3 pb-2 pl-9">
-                                                    <label class="flex flex-wrap items-center gap-2 text-xs text-gray-600">{{ __('How many left after these orders? (pcs, optional)') }}
-                                                        <input type="number" :name="'left[' + v + ']'" :disabled="! inStock.includes(v)" min="0" step="any" class="h-[30px] w-24 rounded-lg border border-gray-300 px-2 text-sm focus:border-primary focus:outline-none">
-                                                    </label>
-                                                    <span class="mt-0.5 block text-xs text-gray-500">{{ __('Written: packing takes the count down, and below 1 the size goes Out of stock by itself.') }}</span>
-                                                </div></li>
+                                                </label></li>
                                             </template>
                                         </ul>
-                                        <p class="mt-1 text-xs text-gray-500">{{ __('Not ticked: the size stays Pre-order or Out of stock as it is now.') }}</p>
+                                        <p class="mt-1 text-xs text-gray-500">{{ __('Not ticked: the size stays Pre-order or Out of stock as it is now. What came goes on the size\'s stock count either way; packing takes it down.') }}</p>
                                     </div>
                                 </div>
                                 <div x-show="got.length" x-cloak class="mt-3 rounded-lg bg-gray-50 px-3 py-2 text-sm" :class="over && 'bg-red-50 text-red-800'">

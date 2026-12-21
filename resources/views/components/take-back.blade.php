@@ -4,8 +4,10 @@
 @props(['order'])
 
 @if (auth()->user() && app(\App\Services\Orders\DeskService::class)->canTakeBack($order, auth()->user()))
+    {{-- Booked, then held for stock (owner 2026-12-22): the same step, said as what it is. --}}
+    @php($heldBooked = app(\App\Services\Orders\DeskService::class)->heldWithBooking($order))
     <div x-data="{ open: false }" {{ $attributes }}>
-        <button type="button" @click="open = true" class="lockable h-8 rounded-lg border border-red-300 bg-white px-3 text-xs font-medium text-red-700 hover:bg-red-50">{{ __('Booked by mistake') }}</button>
+        <button type="button" @click="open = true" class="lockable h-8 rounded-lg border border-red-300 bg-white px-3 text-xs font-medium text-red-700 hover:bg-red-50">{{ $heldBooked ? __('Take back booking') : __('Booked by mistake') }}</button>
         <div x-show="open" x-cloak class="fixed inset-0 z-[90] flex items-end justify-center sm:items-center sm:px-4">
             <div class="absolute inset-0 bg-black/40"></div>
             <form method="POST" action="{{ route('orders.take-back', $order) }}" class="relative w-full max-w-md rounded-t-2xl bg-white p-5 shadow-xl sm:rounded-xl">
@@ -19,7 +21,10 @@
                     @endif
                     <li>{{ __('It can be confirmed again only after the parcel is deleted.') }}</li>
                 </ul>
-                <label class="mt-3 block text-sm text-gray-700">{{ __('What went wrong?') }}
+                @if ($heldBooked)
+                    <p class="mt-2 text-sm text-gray-600">{{ __('For a customer who wants the other items now, or cancels: after Deleted, Send available items now or Cancel on the order.') }}</p>
+                @endif
+                <label class="mt-3 block text-sm text-gray-700">{{ $heldBooked ? __('Why?') : __('What went wrong?') }}
                     <textarea name="why" required minlength="5" maxlength="300" rows="2" class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-primary focus:outline-none" placeholder="{{ __('e.g. customer had not confirmed yet') }}"></textarea>
                 </label>
                 @error('why')<p class="mt-1 text-sm text-red-600">{{ $message }}</p>@enderror

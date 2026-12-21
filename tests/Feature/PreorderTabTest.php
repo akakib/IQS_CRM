@@ -481,6 +481,104 @@ class PreorderTabTest extends TestCase
         $this->assertSame('booked', $row->kind);
     }
 
+    /** A moderator's order: Dates (pre-order) and Oil (in stock), in Call. */
+    private function moderatorOrder(\App\Models\User $mod, string $phone): Order
+    {
+        $oil = ProductVariant::firstWhere('sku', 'T5TEST-OIL') ?? (function () {
+            Product::factory()->withVariant(300, ['sku' => 'T5TEST-OIL', 'stock_qty' => 50])->create(['name' => 'T5 TEST Oil']);
+
+            return ProductVariant::firstWhere('sku', 'T5TEST-OIL');
+        })();
+        $order = app(OrderService::class)->create([
+            'channel' => 'messenger', 'phone' => $phone, 'name' => 'T5 TEST Buyer', 'address_line' => 'Road 1', 'thana' => 'Mirpur',
+            'zone_id' => DB::table('delivery_zones')->where('system_key', 'inside_dhaka')->value('id'),
+            'items' => [['variant_id' => $this->dates->id, 'qty' => 1], ['variant_id' => $oil->id, 'qty' => 1]],
+        ], $this->owner());
+        app(OrderStateMachine::class)->transition($order->fresh(), 'record_verified', null, 'system');
+        $order->forceFill(['moderator_id' => $mod->id])->save();
+
+        return $order->fresh();
+    }
+
+    public function test_a_moderator_sees_a_pre_order_apart_confirms_it_after_the_call_and_who_was_not_told_shows(): void
+    {
+        // Owner 2026-12-22: every pre-order order comes to Call, the moderator sees it is one and what to tell the customer.
+        $mod = \App\Models\User::factory()->create(['name' => 'T5 TEST Mod']);
+        $mod->roles()->attach($this->role(['orders.view' => 'own', 'orders.create', 'orders.edit'], [], 'Moderator')->id);
+        $o = $this->moderatorOrder($mod, '01712345701');
+        $this->actingAs($mod);
+        $page = $this->get('/desk?tab=call&order='.$o->id)->assertOk();
+        $page->assertSee('Pre-order item')->assertSee('Pre-order order')->assertSee('pre-order, 8-10 days')
+            ->assertSee('Tell the customer this item comes in about 8-10 days')->assertSee('Send available items now')
+            ->assertDontSee('Ask admin: send without stock');
+
+        // The robot never confirms it (it waits for the call); the moderator does after the call, and it waits in Pre-order.
+        try {
+            app(OrderStateMachine::class)->transition($o->fresh(), 'confirmed', null, 'rule');
+            $this->fail('A rule confirmed a pre-order order.');
+        } catch (\Illuminate\Validation\ValidationException) {
+        }
+        app(OrderStateMachine::class)->transition($o->fresh(), 'confirmed', $mod, 'user');
+        $this->assertSame('hold', $this->statusOf($o));
+        $this->assertSame(app(DeskService::class)->preorderReasonId(), (int) $o->fresh()->hold_reason_id);
+        $this->assertEquals(1, (float) $this->dates->fresh()->backorder_taken_qty);
+
+        // An item really out of stock still stops the moderator.
+        $o2 = $this->moderatorOrder($mod, '01712345702');
+        $this->dates->update(['availability_status' => 'out_of_stock']);
+        try {
+            app(OrderStateMachine::class)->transition($o2->fresh(), 'confirmed', $mod, 'user');
+            $this->fail('An out of stock order was confirmed by a moderator.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertStringContainsString('Out of stock', collect($e->errors())->flatten()->join(' '));
+        }
+        $this->get('/desk?tab=call&order='.$o2->id)->assertSee('Stock out')->assertDontSee('Pre-order item');
+        $this->dates->update(['availability_status' => 'backorder']);
+
+        // Not told yet: nobody talked to the customer since the item became pre-order. A call nobody answered is not telling.
+        $this->dates->update(['availability_status' => 'in_stock']);
+        $this->travel(1)->minutes();
+        app(\App\Services\Catalog\ProductService::class)->setAvailability([$this->dates->id], 'backorder', $this->owner()->id);
+        $this->travel(1)->minutes();
+        $this->actingAs($this->owner());
+        $card = fn () => $this->get('/desk?tab=preorder')->viewData('preCards')->firstWhere('name', 'T5 TEST Dates');
+        $this->assertSame(1, (int) $card()->not_told);
+        $this->get('/desk?tab=preorder')->assertSee('1 customer not told yet');
+        $this->assertSame(1, (int) $this->get('/desk?tab=preorder')->viewData('list')->firstWhere('id', $o->id)->not_told);
+        app(OrderService::class)->note($o->fresh(), 'call', 'Called: no response (try 1)', $mod);
+        $this->assertSame(1, (int) $card()->not_told);
+        app(OrderService::class)->note($o->fresh(), 'call', 'Called: customer confirmed · waits 8-10 days', $mod);
+        $this->assertSame(0, (int) $card()->not_told);
+        $this->assertSame(0, (int) $this->get('/desk?tab=preorder')->viewData('list')->firstWhere('id', $o->id)->not_told); // the row's mark is gone
+    }
+
+    public function test_a_booked_order_held_for_stock_can_give_its_booking_back_and_send_the_other_items_now(): void
+    {
+        $mod = \App\Models\User::factory()->create(['name' => 'T5 TEST Mod']);
+        $mod->roles()->attach($this->role(['orders.view' => 'own', 'orders.create', 'orders.edit'], [], 'Moderator')->id);
+        $other = \App\Models\User::factory()->create(['name' => 'T5 TEST Other']);
+        $other->roles()->attach($mod->roles()->first()->id);
+        $o = $this->moderatorOrder($mod, '01712345711');
+        app(OrderStateMachine::class)->transition($o->fresh(), 'confirmed', $mod, 'user');
+        $ship = DB::table('shipments')->insertGetId(['order_id' => $o->id, 'courier' => 'steadfast', 'consignment_id' => 'T5TEST77', 'cod_amount' => 0, 'is_active' => true, 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('orders')->where('id', $o->id)->update(['active_shipment_id' => $ship]);
+        $split = app(\App\Services\Orders\SplitDelivery::class);
+        $this->assertNotNull($split->refusal($o->fresh())); // booked: cannot be split yet
+
+        $desk = app(DeskService::class);
+        $this->assertFalse($desk->canTakeBack($o->fresh(), $other)); // not their order
+        $this->assertTrue($desk->canTakeBack($o->fresh(), $mod));
+        $this->actingAs($mod)->get('/desk?tab=preorder&order='.$o->id)->assertSee('Take back booking');
+        $this->post(route('orders.take-back', $o), ['why' => 'T5 TEST customer wants the oil now'])->assertSessionHasNoErrors();
+        $this->assertSame('record_verified', $this->statusOf($o));
+        $this->assertTrue(DB::table('order_notes')->where('order_id', $o->id)->where('body', 'like', '%Booking taken back while it waited for stock%')->exists());
+        $this->assertNotNull($split->refusal($o->fresh())); // the parcel still stands at the courier
+
+        app(OrderService::class)->markCourierCancelled($o->fresh(), $mod);
+        $this->assertNull($o->fresh()->active_shipment_id);
+        $this->assertNull($split->refusal($o->fresh())); // now the oil can go and the dates wait
+        $this->assertFalse($desk->canTakeBack($o->fresh(), $mod));
+    }
     public function test_an_order_an_admin_allowed_without_stock_is_not_held_again_on_confirm(): void
     {
         $order = app(OrderService::class)->create([

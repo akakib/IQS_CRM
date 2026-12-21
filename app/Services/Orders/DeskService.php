@@ -139,7 +139,8 @@ class DeskService
             ->selectRaw('p.id, p.name, p.image_url, COUNT(DISTINCT orders.id) as orders, COALESCE(SUM(i.weight_g), 0) as grams, SUM(i.qty) as qty,
                 COALESCE(SUM(CASE WHEN v.availability_status = \'out_of_stock\' THEN i.weight_g END), 0) as out_grams, SUM(CASE WHEN v.availability_status = \'out_of_stock\' THEN 1 ELSE 0 END) as out_lines,
                 SUM(CASE WHEN COALESCE(i.weight_g, 0) = 0 THEN 1 ELSE 0 END) as unweighed, MAX(v.expected_restock_date) as expected,
-                MAX(v.backorder_limit_qty) as limit_qty, MAX(v.backorder_taken_qty) as taken_qty')
+                MAX(v.backorder_limit_qty) as limit_qty, MAX(v.backorder_taken_qty) as taken_qty,
+                COUNT(DISTINCT CASE WHEN '.OrderService::notToldSql('orders').' THEN orders.id END) as not_told')
             ->orderByRaw('MIN(orders.created_at)')->get();
     }
 
@@ -944,7 +945,15 @@ class DeskService
      */
     public function canTakeBack(Order $order, User $user): bool
     {
-        if (! in_array(OrderStatus::map()[$order->status_id]['key'], ['ready_for_packaging', 'packed', 'ready_for_pickup'], true) || $order->taken_back_at) {
+        if ($order->taken_back_at) {
+            return false;
+        }
+        // Booked, then put on hold because an item became pre-order or went out of stock (owner 2026-12-22): its booking
+        // can be taken back too, so the customer may take the other items now (Send available items now) or cancel.
+        if ($this->heldWithBooking($order)) {
+            return $user->can('orders.approve') || ($order->moderator_id === $user->id && $user->can('orders.edit'));
+        }
+        if (! in_array(OrderStatus::map()[$order->status_id]['key'], ['ready_for_packaging', 'packed', 'ready_for_pickup'], true)) {
             return false;
         }
         if ($user->can('orders.approve')) {
@@ -960,6 +969,13 @@ class DeskService
      * as a cancel), and a started or packed box is opened and put back. Until
      * Deleted is pressed the order cannot be confirmed again (one order, one parcel).
      */
+    /** On hold for stock and still booked at the courier (not packed, not with the courier). */
+    public function heldWithBooking(Order $order): bool
+    {
+        return $order->active_shipment_id && OrderStatus::map()[$order->status_id]['key'] === 'hold'
+            && in_array((int) $order->hold_reason_id, $this->stockWaitReasonIds(), true);
+    }
+
     public function takeBack(Order $order, User $by, string $why): void
     {
         DB::transaction(function () use ($order, $by, $why) {
@@ -980,17 +996,20 @@ class DeskService
             $packerId = $fresh->packer_id ?: $printedBy;
             $cn = $fresh->active_shipment_id ? DB::table('shipments')->where('id', $fresh->active_shipment_id)->value('consignment_id') : null;
 
+            $held = $this->heldWithBooking($fresh);
             DB::table('shipment_labels')->where('order_id', $fresh->id)->whereNull('voided_at')
-                ->update(['voided_at' => now(), 'void_reason' => __('Taken back (booked by mistake)'), 'updated_at' => now()]);
+                ->update(['voided_at' => now(), 'void_reason' => $held ? __('Taken back (waits for stock)') : __('Taken back (booked by mistake)'), 'updated_at' => now()]);
             $fresh->forceFill([
                 'taken_back_at' => now(), 'booking_state' => 'none', 'packaging_sent_at' => null,
                 'packer_id' => null, 'packaging_started_at' => null, 'packed_at' => null,
                 'unpack_needed_at' => $touched ? now() : null, 'unpack_packer_id' => $touched ? $packerId : null,
             ])->save();
-            app(OrderStateMachine::class)->transition($fresh, 'record_verified', $by, 'system', null, __('Booked by mistake: :w', ['w' => $why]));
+            app(OrderStateMachine::class)->transition($fresh, 'record_verified', $by, 'system', null, $held
+                ? __('Booking taken back while it waited for stock: :w', ['w' => $why]) : __('Booked by mistake: :w', ['w' => $why]));
 
             $this->notifications->send('courier_cancel_needed', __('Delete :no at the courier', ['no' => $fresh->order_no]),
-                __('Taken back by :n (booked by mistake, CN :cn). Delete it in the courier panel, then press "Deleted" on the order.', ['n' => $by->name, 'cn' => $cn ?? '-']), [
+                ($held ? __('Taken back by :n (it waits for stock, CN :cn). Delete it in the courier panel, then press "Deleted" on the order.', ['n' => $by->name, 'cn' => $cn ?? '-'])
+                    : __('Taken back by :n (booked by mistake, CN :cn). Delete it in the courier panel, then press "Deleted" on the order.', ['n' => $by->name, 'cn' => $cn ?? '-'])), [
                     'link' => route('orders.show', $fresh), 'subject' => ['order', $fresh->id], 'priority' => 'urgent',
                     'user_ids' => array_values(array_unique(array_filter([$fresh->moderator_id, $by->id, ...$this->managerIds()]))),
                 ]);

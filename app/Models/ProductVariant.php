@@ -51,6 +51,9 @@ class ProductVariant extends Model
         };
     }
 
+    /** The days a pre-order size takes when none are typed on it: the website shows the same (owner 2026-12-22). */
+    public const DEFAULT_PREORDER_DAYS = '8-10';
+
     /** "7 - 10" is kept as "7-10"; empty is null. */
     public static function cleanPreorderDays(?string $value): ?string
     {

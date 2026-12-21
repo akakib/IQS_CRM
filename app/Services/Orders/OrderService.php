@@ -444,6 +444,24 @@ class OrderService
             ->pluck('v.availability_status', 'i.name_snapshot')->all();
     }
 
+    /** One SQL condition for lists: an item of the order is out of stock (not only pre-order). */
+    public static function stockOutSql(string $alias = 'orders'): string
+    {
+        return "EXISTS (SELECT 1 FROM order_items so JOIN product_variants sov ON sov.id = so.variant_id WHERE so.order_id = {$alias}.id AND so.stock_arrived_at IS NULL AND sov.availability_status = 'out_of_stock')";
+    }
+
+    /**
+     * One SQL condition for lists (owner 2026-12-22): nobody talked to the customer since an item of the order became
+     * pre-order or out of stock, so they may not know it waits. A call that reached nobody does not count.
+     */
+    public static function notToldSql(string $alias = 'orders'): string
+    {
+        return "NOT EXISTS (SELECT 1 FROM order_notes tn WHERE tn.order_id = {$alias}.id AND tn.note_type = 'call'
+            AND tn.body NOT LIKE '%no response%' AND tn.body NOT LIKE '%: No answer%' AND tn.body NOT LIKE '%: Busy or off%' AND tn.body NOT LIKE '%: Wrong number%'
+            AND tn.created_at >= COALESCE((SELECT MAX(ae.created_at) FROM availability_events ae JOIN order_items ti ON ti.variant_id = ae.variant_id
+                WHERE ti.order_id = {$alias}.id AND ti.stock_arrived_at IS NULL AND ae.to_status IN ('backorder', 'out_of_stock')), '2000-01-01'))";
+    }
+
     /** One SQL condition for lists (orange flag): the order has an item that is out of stock or pre-order. */
     public static function stockIssueSql(string $alias = 'orders'): string
     {

@@ -41,7 +41,7 @@
                         <td class="font-mono text-xs text-gray-600">{{ $v->sku }}</td>
                         <td><x-badge :color="$color[$v->availability_status]">{{ $v->availabilityLabel() }}</x-badge></td>
                         <td @class(['text-gray-600', 'font-medium text-red-600' => $v->expected_restock_date?->isPast()])>{{ $v->expected_restock_date?->format('d M Y') ?? '-' }}</td>
-                        @if ($status === 'backorder')<td class="text-gray-600">{{ $v->preorder_days ?? __('7-10 (default)') }}</td>@endif
+                        @if ($status === 'backorder')<td class="text-gray-600">{{ $v->preorder_days ?? __(':d (default)', ['d' => \App\Models\ProductVariant::DEFAULT_PREORDER_DAYS]) }}</td>@endif
                         <td class="text-xs text-gray-500">{{ $v->oos_marked_at ? $v->oos_marked_at->format('d M, g:i A').' · '.($v->markedBy?->name ?? '') : '-' }}</td>
                         @php $lc = $last[$v->id] ?? null; @endphp
                         <td class="text-xs text-gray-500">@if ($lc){{ $lc['why'] }} · {{ $lc['who'] ?? '-' }}<br>{{ $lc['at']->format('d M, g:i A') }}@else-@endif</td>
@@ -53,7 +53,7 @@
                     <x-record-card :title="\App\Support\Units::itemName($v->product?->name, $v->name)" :subtitle="$v->sku" :image="$v->product?->image_url">
                         <x-slot:badge><div class="flex items-center gap-2"><x-badge :color="$color[$v->availability_status]">{{ $v->availabilityLabel() }}</x-badge><x-list.check :id="$v->id" /></div></x-slot:badge>
                         @php $lc = $last[$v->id] ?? null; @endphp
-                        <x-slot:footer>{{ $v->availability_status === 'backorder' ? __('Delivery :d days', ['d' => $v->preorder_days ?? '7-10']).' · ' : '' }}{{ $v->expected_restock_date ? __('Expected :d', ['d' => $v->expected_restock_date->format('d M Y')]).' · ' : '' }}{{ $lc ? __('Last change: :w · :p · :t', ['w' => $lc['why'], 'p' => $lc['who'] ?? '-', 't' => $lc['at']->format('d M, g:i A')]) : '' }}</x-slot:footer>
+                        <x-slot:footer>{{ $v->availability_status === 'backorder' ? __('Delivery :d days', ['d' => $v->preorder_days ?? \App\Models\ProductVariant::DEFAULT_PREORDER_DAYS]).' · ' : '' }}{{ $v->expected_restock_date ? __('Expected :d', ['d' => $v->expected_restock_date->format('d M Y')]).' · ' : '' }}{{ $lc ? __('Last change: :w · :p · :t', ['w' => $lc['why'], 'p' => $lc['who'] ?? '-', 't' => $lc['at']->format('d M, g:i A')]) : '' }}</x-slot:footer>
                     </x-record-card>
                 @endforeach
             </x-list.cards>

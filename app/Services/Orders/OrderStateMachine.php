@@ -74,7 +74,9 @@ class OrderStateMachine
             }
             // Out of stock or pre-order here: not to packaging unless an admin allowed it (or an admin confirms it).
             if (in_array($source, ['user', 'webhook', 'rule'], true) && $to['key'] === 'confirmed' && ! $fresh->stock_waived_at && ! $user?->can('orders.approve')
-                && ($short = app(OrderService::class)->stockIssues($fresh))) {
+                && ($short = app(OrderService::class)->stockIssues($fresh))
+                // Only pre-order items and a person confirms after the call: allowed, it waits in Pre-order (ConfirmationEffects).
+                && ! ($source === 'user' && ! in_array('out_of_stock', $short, true))) {
                 throw ValidationException::withMessages(['status' => __('Out of stock: :i. Swap it with Edit order, hold the order, or ask an admin to send it without stock.', ['i' => implode(', ', array_keys($short))])]);
             }
             if ($to['key'] === 'confirmed' && $from['key'] === 'no_answer' && $this->advanceOwed($fresh)) {

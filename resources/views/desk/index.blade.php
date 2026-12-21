@@ -282,6 +282,7 @@
                                 <span class="block text-xs text-gray-600">{{ trans_choice('{1} 1 order|[2,*] :n orders', $c->orders, ['n' => $c->orders]) }} · {{ $c->grams > 0 ? $kg($c->grams).' kg' : $num($c->qty).' '.__('pcs') }}@if ($c->out_lines > 0)<span class="text-red-700"> ({{ $c->out_grams > 0 ? __(':k kg stock out', ['k' => $kg($c->out_grams)]) : __('stock out') }})</span>@endif</span>
                                 <span @class(['block text-xs', 'font-semibold text-red-700' => $passed, 'text-gray-500' => ! $passed])>
                                     {{ $c->expected ? ($passed ? __('Date passed: :d', ['d' => Carbon::parse($c->expected)->format('d M')]) : __('Expected :d', ['d' => Carbon::parse($c->expected)->format('d M')])) : __('No date set') }}</span>
+                                @if ($c->not_told > 0)<span class="block text-xs font-semibold text-red-700">{{ trans_choice('{1} 1 customer not told yet|[2,*] :n customers not told yet', $c->not_told, ['n' => $c->not_told]) }}</span>@endif
                             </span>
                         </a>
                     @endforeach
@@ -575,9 +576,15 @@
                                 {{-- Why it waits: a pre-order, or stock out; held for stock while the items are here: say so (Resume it). --}}
                                 @if (! $row->stock_issue)<span class="mt-0.5 block text-[11px] font-semibold text-green-700">{{ __('Items in stock now') }}</span>
                                 @elseif ((int) $row->hold_reason_id === $preReason)<span class="mt-0.5 block text-[11px] font-medium text-amber-700">{{ __('Pre-order') }}</span>
+                                    {{-- Nobody talked to the customer since it became pre-order (owner 2026-12-22): call and tell them the days. --}}
+                                    @if ($row->not_told)<span class="mt-0.5 block text-[11px] font-semibold text-red-700">{{ __('Not told yet') }}</span>@endif
                                 @else<span class="mt-0.5 block text-[11px] font-medium text-red-700">{{ __('Stock out') }}</span>@endif
                             @endif
-                            @if ($row->stock_issue && ! in_array($tab, ['packaging', 'preorder'], true))<span class="mt-0.5 block text-[11px] font-medium text-orange-700">{{ __('Stock out') }}</span>@endif
+                            {{-- Pre-order apart from stock out (owner 2026-12-22): the moderator sees before opening it that the customer must hear the days. --}}
+                            @if ($row->stock_issue && ! in_array($tab, ['packaging', 'preorder'], true))
+                                @if ($row->stock_out)<span class="mt-0.5 block text-[11px] font-medium text-orange-700">{{ __('Stock out') }}</span>
+                                @else<span class="mt-0.5 inline-block rounded bg-amber-100 px-1.5 text-[11px] font-semibold text-amber-800">{{ __('Pre-order item') }}</span>@endif
+                            @endif
                             @if ($row->no_response_count && $tab !== 'packaging')<span class="mt-0.5 block text-[11px] text-amber-700">{{ __('Try :n', ['n' => $row->no_response_count + 1]) }}</span>@endif
                         </span>
                     </a>
@@ -875,6 +882,8 @@
                                 <x-take-back :order="$order" class="mt-3 border-t border-gray-100 pt-3 sm:hidden" />
                             </div>
                         @endif
+                        {{-- Phone: booked, then held for stock (owner 2026-12-22): Take back booking, as the wide screen shows it beside the amount. --}}
+                        @if ($key === 'hold')<x-take-back :order="$order" class="mt-3 sm:hidden" />@endif
 
                         {{-- Short histories start open. Once the user opens or closes it, that choice sticks (adding a note must not fold it away). --}}
                         <details class="mt-3 rounded-lg border border-gray-200 max-sm:rounded-xl max-sm:bg-white" @if ($detail['notes']->count() <= 4) open @endif

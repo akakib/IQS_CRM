@@ -89,7 +89,7 @@ class AvailabilityController extends Controller
             }
             $message = trans_choice(':count variant updated.|:count variants updated.', $changed, ['count' => $changed]);
             if ($data['status'] === 'backorder') {
-                // Delivery days for the website (owner 2026-12-21): set on every picked size, empty = the website's 7-10.
+                // Delivery days for the website (owner 2026-12-21): set on every picked size, empty = the default (ProductVariant::DEFAULT_PREORDER_DAYS).
                 $days = ProductVariant::cleanPreorderDays($data['preorder_days'] ?? null);
                 $ids = ProductVariant::whereIn('id', $data['ids'])->where(fn ($w) => $days === null ? $w->whereNotNull('preorder_days') : $w->whereNull('preorder_days')->orWhere('preorder_days', '!=', $days))->pluck('id');
                 ProductVariant::whereIn('id', $ids)->update(['preorder_days' => $days]);

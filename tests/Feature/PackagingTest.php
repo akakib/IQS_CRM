@@ -1137,11 +1137,11 @@ class PackagingTest extends TestCase
         // A pre-order item with orders waiting is not one tap In stock (owner 2026-12-20): Stock arrived asks how much came.
         $this->actingAs($this->desk)->post('/products/availability', ['ids' => [$this->dates->id], 'status' => 'in_stock'])->assertSessionHasErrors('status');
         $this->assertSame('hold', $this->key($order));
-        $this->post('/desk/stock-arrived/'.$this->dates->product_id, ['qty' => 5, 'orders' => [$order->id]])->assertSessionHasNoErrors();
+        $this->post('/desk/stock-arrived/'.$this->dates->product_id, ['came' => [$this->dates->id => 5], 'orders' => [$order->id], 'in_stock' => [$this->dates->id]])->assertSessionHasNoErrors();
 
         $this->assertSame('ready_for_packaging', $this->key($order)); // confirmed again, so the courier is booked right away
         $this->assertDatabaseHas('restock_releases', ['variant_id' => $this->dates->id]);
-        $this->assertSame('in_stock', $this->dates->fresh()->availability_status); // nobody waits, some left
+        $this->assertSame('in_stock', $this->dates->fresh()->availability_status); // ticked In stock
     }
 
     public function test_stock_out_and_back_in_tells_everyone_and_the_dashboard_lists_what_is_out(): void

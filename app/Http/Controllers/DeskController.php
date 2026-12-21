@@ -459,18 +459,23 @@ class DeskController extends Controller
     /** Stock arrived (manager): what came of a product goes to the ticked waiting orders (StockArrival). */
     public function stockArrived(int $product, Request $request): RedirectResponse
     {
-        $data = $request->validate(['qty' => ['required', 'numeric', 'min:0.001', 'max:1000000'], 'orders' => ['required', 'array', 'max:2000'], 'orders.*' => ['integer']]);
-        $out = app(\App\Services\Orders\StockArrival::class)->release($product, (float) $data['qty'], $data['orders'], $request->user());
+        $data = $request->validate([
+            'came' => ['required', 'array', 'max:50'], 'came.*' => ['required', 'numeric', 'min:0.001', 'max:1000000'],
+            'orders' => ['nullable', 'array', 'max:2000'], 'orders.*' => ['integer'],
+            'in_stock' => ['nullable', 'array', 'max:50'], 'in_stock.*' => ['integer'],
+        ], ['came.required' => __('Tick the sizes that came and write how much of each.')]);
+        $out = app(\App\Services\Orders\StockArrival::class)->release($product, $data['came'], $data['orders'] ?? [], $request->user(), $data['in_stock'] ?? []);
         $parts = array_filter([
             $out['released'] ? __(':n to booking', ['n' => count($out['released'])]) : null,
             $out['called'] ? __(':n to Call first (waited 7 days or more)', ['n' => count($out['called'])]) : null,
             $out['kept'] ? __(':n stay on hold (see their notes): :o', ['n' => count($out['kept']), 'o' => implode(', ', $out['kept'])]) : null,
-            $out['waits'] ? __(':n kept, still waiting for another item: :o', ['n' => count($out['waits']), 'o' => implode(', ', $out['waits'])]) : null,
+            $out['waits'] ? __(':n kept, still waiting for another item or size: :o', ['n' => count($out['waits']), 'o' => implode(', ', $out['waits'])]) : null,
         ]);
 
         return redirect()->route('desk.index', ['tab' => 'preorder', 'product' => $product])->with('success', __('Stock arrived: :p. :l', [
             'p' => implode(', ', $parts),
-            'l' => $out['in_stock'] ? __(':l :u left: the item is In stock again.', ['l' => $out['left'] + 0, 'u' => $out['unit']]) : __(':l :u left over.', ['l' => $out['left'] + 0, 'u' => $out['unit']]),
+            'l' => __(':l :u left over.', ['l' => max(0, $out['left']) + 0, 'u' => $out['unit']]).($out['in_stock'] ? ' '.__('In stock again: :s.', ['s' => implode(', ', $out['in_stock'])]) : '')
+                .($out['also_went'] ? ' '.trans_choice(':count more order waiting for it went too.|:count more orders waiting for it went too.', $out['also_went']) : ''),
         ]));
     }
 

@@ -302,47 +302,100 @@
                         <template x-teleport="body">
                         <div x-show="open" x-cloak @keydown.escape.window="open = false" class="fixed inset-0 z-[90] flex items-center justify-center px-3 text-gray-800">
                             <div class="absolute inset-0 bg-black/40" @click="open = false"></div>
+                            @php
+                                $sizes = $arrival['sizes'];
+                                $q3 = fn ($v) => rtrim(rtrim(number_format($v, 3, '.', ''), '0'), '.');
+                            @endphp
                             <form method="POST" action="{{ route('desk.stock-arrived', $preProduct) }}" class="relative flex max-h-[90vh] w-full max-w-lg flex-col rounded-xl bg-white p-5 shadow-xl"
-                                x-data="{ qty: '', ticked: [], rows: @js($arr->map(fn ($r) => ['id' => $r->id, 'need' => $r->need, 'blocked' => (bool) $r->also])),
-                                    get sum() { return this.rows.filter(r => this.ticked.includes(r.id)).reduce((a, r) => a + r.need, 0) },
-                                    get waitN() { return this.rows.length - this.ticked.length },
-                                    get over() { return this.sum > (+this.qty || 0) + 0.0001 },
-                                    fill() { let left = +this.qty || 0; this.ticked = []; for (const r of this.rows) { if (! r.blocked && r.need <= left + 0.0001) { this.ticked.push(r.id); left -= r.need } } },
+                                x-data="{ got: @js($sizes->count() === 1 ? [$sizes->first()->id] : []), qty: {}, ticked: [], inStock: [],
+                                    names: @js($sizes->pluck('name', 'id')), unit: @js($unitLabel),
+                                    rows: @js($arr->map(fn ($r) => ['id' => $r->id, 'needs' => (object) $r->needs, 'blocked' => (bool) $r->also])),
+                                    has(r) { return this.got.some(v => r.needs[v]) },
+                                    need(r) { return this.got.reduce((a, v) => a + (r.needs[v] || 0), 0) },
+                                    short(r) { return Object.keys(r.needs).some(v => ! this.got.includes(+v)) },
+                                    used(v) { return this.rows.filter(r => this.ticked.includes(r.id)).reduce((a, r) => a + (r.needs[v] || 0), 0) },
+                                    overOf(v) { return this.used(v) > (+this.qty[v] || 0) + 0.0001 },
+                                    get over() { return this.got.some(v => this.overOf(v)) },
+                                    get ready() { return this.got.length > 0 && this.got.every(v => +this.qty[v] > 0) },
+                                    others(v) { return this.rows.filter(r => r.needs[v] && ! this.ticked.includes(r.id)).length },
+                                    get alsoGo() { return this.rows.filter(r => ! this.ticked.includes(r.id) && this.inStock.some(v => r.needs[v])).length },
+                                    get waitN() { return this.rows.length - this.ticked.length - this.alsoGo },
+                                    fill() { const left = {}; this.got.forEach(v => left[v] = +this.qty[v] || 0); this.ticked = [];
+                                        for (const r of this.rows) { if (! this.has(r) || r.blocked || this.short(r)) continue;
+                                            if (this.got.every(v => (r.needs[v] || 0) <= left[v] + 0.0001)) { this.ticked.push(r.id); this.got.forEach(v => left[v] -= (r.needs[v] || 0)) } }
+                                        this.inStock = this.inStock.filter(v => this.got.includes(v)) },
+                                    flipSize(v) { this.got = this.got.includes(v) ? this.got.filter(x => x !== v) : [...this.got, v]; this.fill() },
+                                    flipIn(v) { this.inStock = this.inStock.includes(v) ? this.inStock.filter(x => x !== v) : [...this.inStock, v] },
                                     flip(id) { this.ticked = this.ticked.includes(id) ? this.ticked.filter(x => x !== id) : [...this.ticked, id] },
                                     n(v) { return (Math.round(v * 1000) / 1000).toLocaleString('en-IN') } }">
                                 @csrf
                                 <h3 class="text-sm font-semibold">{{ __('Stock arrived: :p', ['p' => $preCards->firstWhere('id', $preProduct)?->name]) }}</h3>
-                                <label class="mt-3 block text-xs font-medium text-gray-600">{{ __('How much came? (:u)', ['u' => $unitLabel]) }}
-                                    <input type="number" name="qty" x-model="qty" @input="fill()" min="0.001" step="any" required class="mt-1 h-[30px] w-36 rounded-lg border border-gray-300 px-2 text-sm focus:border-primary focus:outline-none">
-                                </label>
-                                <p class="mt-1 text-xs text-gray-500">{{ __('Ticked by itself in the order picked (:o); a smaller order that still fits is next. Change the ticks if you like.', ['o' => ['oldest' => __('first come'), 'least' => __('least first'), 'most' => __('most first'), 'money' => __('biggest ৳ first')][$psort]]) }}</p>
-                                <ul class="mt-3 min-h-0 flex-1 divide-y divide-gray-100 overflow-y-auto rounded-lg border border-gray-200 text-sm">
-                                    @foreach ($arr as $r)
-                                        <li>
-                                            <label class="flex cursor-pointer items-start gap-2.5 px-3 py-2 hover:bg-gray-50">
-                                                <input type="checkbox" name="orders[]" value="{{ $r->id }}" :checked="ticked.includes({{ $r->id }})" @change="flip({{ $r->id }})" class="mt-0.5 rounded border-gray-300 text-primary focus:ring-primary">
-                                                <span class="min-w-0 flex-1">
-                                                    <span class="flex justify-between gap-2"><span class="truncate font-medium">{{ $r->order_no }} · {{ $r->name }}</span><span class="shrink-0 font-semibold">{{ rtrim(rtrim(number_format($r->need, 3, '.', ''), '0'), '.') }} {{ $unitLabel }}</span></span>
-                                                    <span class="block text-xs text-gray-500">
-                                                        <span @class(['font-medium', 'text-purple-700' => $r->kind === 'booked', 'text-amber-700' => $r->kind === 'pre', 'text-red-700' => $r->kind === 'out'])>{{ ['booked' => __('Booked, set aside'), 'pre' => __('Pre-order'), 'out' => __('Stock out')][$r->kind] }}</span>
-                                                        · {{ trans_choice('{0} today|{1} 1 day|[2,*] :n days', $r->days, ['n' => $r->days]) }} · ৳{{ number_format($r->total) }}
-                                                        @if ($r->days >= \App\Services\Orders\StockArrival::CALL_AFTER_DAYS && $r->kind !== 'booked') · <span class="text-orange-700">{{ __('call first') }}</span>@endif
+                                <div class="mt-3 min-h-0 flex-1 overflow-y-auto">
+                                    <p class="text-xs font-medium text-gray-600">{{ __('1. Which sizes came, and how much of each? (:u)', ['u' => $unitLabel]) }}</p>
+                                    <ul class="mt-1 divide-y divide-gray-100 rounded-lg border border-gray-200 text-sm">
+                                        @foreach ($sizes as $s)
+                                            <li class="flex items-center gap-2 px-3 py-1.5">
+                                                <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                                                    <input type="checkbox" :checked="got.includes({{ $s->id }})" @change="flipSize({{ $s->id }})" class="rounded border-gray-300 text-primary focus:ring-primary">
+                                                    <span class="min-w-0"><span class="block truncate font-medium">{{ $s->name }}</span>
+                                                        <span class="block text-xs text-gray-500">{{ $s->waiting > 0 ? __(':n :u waiting', ['n' => $q3($s->waiting), 'u' => $unitLabel]) : __('nobody waits') }}</span></span>
+                                                </label>
+                                                <input type="number" name="came[{{ $s->id }}]" x-model="qty[{{ $s->id }}]" @input="fill()" :disabled="! got.includes({{ $s->id }})" min="0.001" step="any"
+                                                    placeholder="{{ __('How much') }}" aria-label="{{ __('How much of :s came', ['s' => $s->name]) }}"
+                                                    class="h-[30px] w-28 shrink-0 rounded-lg border border-gray-300 px-2 text-sm focus:border-primary focus:outline-none disabled:bg-gray-50 disabled:opacity-50">
+                                            </li>
+                                        @endforeach
+                                    </ul>
+                                    <p class="mt-1 text-xs text-gray-500">{{ __('A size not ticked did not come: its orders keep waiting.') }}</p>
+
+                                    <p class="mt-3 text-xs font-medium text-gray-600">{{ __('2. Who gets it?') }}</p>
+                                    <p x-show="! got.length" class="mt-1 rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-500">{{ __('Tick the sizes that came first.') }}</p>
+                                    <p x-show="got.length" x-cloak class="mt-1 text-xs text-gray-500">{{ __('Ticked by itself in the order picked (:o); a smaller order that still fits is next. Change the ticks if you like.', ['o' => ['oldest' => __('first come'), 'least' => __('least first'), 'most' => __('most first'), 'money' => __('biggest ৳ first')][$psort]]) }}</p>
+                                    <ul x-show="got.length" x-cloak class="mt-1 divide-y divide-gray-100 rounded-lg border border-gray-200 text-sm">
+                                        @foreach ($arr as $r)
+                                            <li x-show="has(rows[{{ $loop->index }}])">
+                                                <label class="flex cursor-pointer items-start gap-2.5 px-3 py-2 hover:bg-gray-50">
+                                                    <input type="checkbox" name="orders[]" value="{{ $r->id }}" :checked="ticked.includes({{ $r->id }})" :disabled="! has(rows[{{ $loop->index }}])" @change="flip({{ $r->id }})" class="mt-0.5 rounded border-gray-300 text-primary focus:ring-primary">
+                                                    <span class="min-w-0 flex-1">
+                                                        <span class="flex justify-between gap-2"><span class="truncate font-medium">{{ $r->order_no }} · {{ $r->name }}</span><span class="shrink-0 font-semibold" x-text="n(need(rows[{{ $loop->index }}])) + ' ' + unit"></span></span>
+                                                        <span class="block text-xs text-gray-500">
+                                                            <span @class(['font-medium', 'text-purple-700' => $r->kind === 'booked', 'text-amber-700' => $r->kind === 'pre', 'text-red-700' => $r->kind === 'out'])>{{ ['booked' => __('Booked, set aside'), 'pre' => __('Pre-order'), 'out' => __('Stock out')][$r->kind] }}</span>
+                                                            · {{ trans_choice('{0} today|{1} 1 day|[2,*] :n days', $r->days, ['n' => $r->days]) }} · ৳{{ number_format($r->total) }}
+                                                            @if ($r->days >= \App\Services\Orders\StockArrival::CALL_AFTER_DAYS && $r->kind !== 'booked') · <span class="text-orange-700">{{ __('call first') }}</span>@endif
+                                                        </span>
+                                                        @if ($r->also)<span class="block text-xs font-medium text-red-700">{{ __('Also waits for: :i. Ticked, this stays kept for it and it goes when that comes.', ['i' => implode(', ', $r->also)]) }}</span>@endif
+                                                        <span x-show="short(rows[{{ $loop->index }}])" x-cloak class="block text-xs font-medium text-red-700">{{ __('Also waits for a size that did not come. Ticked, what came stays kept for it and it goes when that comes.') }}</span>
                                                     </span>
-                                                    @if ($r->also)<span class="block text-xs font-medium text-red-700">{{ __('Also waits for: :i. Ticked, this stays kept for it and it goes when that comes.', ['i' => implode(', ', $r->also)]) }}</span>@endif
-                                                </span>
-                                            </label>
-                                        </li>
-                                    @endforeach
-                                </ul>
-                                <p class="mt-3 rounded-lg bg-gray-50 px-3 py-2 text-sm" :class="over && 'bg-red-50 text-red-800'">
-                                    <span x-text="@js(__('Ticked')) + ' ' + n(sum) + ' ' + @js(__('of')) + ' ' + n(+qty || 0) + ' ' + @js($unitLabel)"></span>
-                                    · <span x-text="ticked.length + ' ' + @js(__('go'))"></span> · <span x-text="waitN + ' ' + @js(__('wait'))"></span>
-                                </p>
+                                                </label>
+                                            </li>
+                                        @endforeach
+                                    </ul>
+
+                                    <div x-show="got.length" x-cloak class="mt-3">
+                                        <p class="text-xs font-medium text-gray-600">{{ __('3. In stock on the website too?') }}</p>
+                                        <ul class="mt-1 divide-y divide-gray-100 rounded-lg border border-gray-200 text-sm">
+                                            <template x-for="v in got" :key="v">
+                                                <li><label class="flex cursor-pointer items-start gap-2 px-3 py-1.5 hover:bg-gray-50">
+                                                    <input type="checkbox" name="in_stock[]" :value="v" :checked="inStock.includes(v)" @change="flipIn(v)" class="mt-0.5 rounded border-gray-300 text-primary focus:ring-primary">
+                                                    <span class="min-w-0"><span class="block font-medium" x-text="names[v]"></span>
+                                                        <span x-show="inStock.includes(v) && others(v)" class="block text-xs font-medium text-red-700" x-text="others(v) + ' ' + @js(__('more orders waiting for this size go too, first come.'))"></span></span>
+                                                </label></li>
+                                            </template>
+                                        </ul>
+                                        <p class="mt-1 text-xs text-gray-500">{{ __('Not ticked: the size stays Pre-order or Out of stock as it is now.') }}</p>
+                                    </div>
+                                </div>
+                                <div x-show="got.length" x-cloak class="mt-3 rounded-lg bg-gray-50 px-3 py-2 text-sm" :class="over && 'bg-red-50 text-red-800'">
+                                    <template x-for="v in got" :key="v">
+                                        <span class="block" :class="overOf(v) && 'font-medium'" x-text="names[v] + ': ' + @js(__('ticked')) + ' ' + n(used(v)) + ' ' + @js(__('of')) + ' ' + n(+qty[v] || 0) + ' ' + unit"></span>
+                                    </template>
+                                    <span x-text="(ticked.length + alsoGo) + ' ' + @js(__('go'))"></span> · <span x-text="waitN + ' ' + @js(__('wait'))"></span>
+                                </div>
                                 <p x-show="over" x-cloak class="mt-1 text-xs font-medium text-red-700">{{ __('The ticked orders need more than what came.') }}</p>
                                 <p class="mt-2 text-xs text-gray-500">{{ __('Ticked orders under 7 days old go to booking, older ones to Call first (the stock is kept for them). The others stay here.') }}</p>
                                 <div class="mt-4 flex justify-end gap-2">
                                     <button type="button" @click="open = false" class="h-8 rounded-lg border border-gray-300 px-4 text-sm text-gray-600 hover:bg-gray-50">{{ __('Cancel') }}</button>
-                                    <button :disabled="over || ! ticked.length || ! (+qty > 0)" class="h-8 rounded-lg bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-dark disabled:opacity-50">{{ __('Release') }}</button>
+                                    <button :disabled="over || ! ready || ! (ticked.length || inStock.length)" class="h-8 rounded-lg bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-dark disabled:opacity-50">{{ __('Release') }}</button>
                                 </div>
                             </form>
                         </div>

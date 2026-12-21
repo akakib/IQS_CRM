@@ -283,6 +283,7 @@ class PreorderTabTest extends TestCase
         $this->post($url, ['came' => [$mid->id => 0], 'orders' => [$a->id]])->assertSessionHasErrors('came.'.$mid->id); // nothing came
         $this->post($url, ['came' => [$mid->id => 5, $big->id => 2], 'orders' => [$a->id, $b->id]])->assertSessionHasErrors('came'); // 500 g short, 250 g fine
         $this->post($url, ['came' => [$mid->id => 5], 'orders' => [$a->id], 'in_stock' => [$big->id]])->assertSessionHasErrors('in_stock'); // In stock of a size that did not come
+        $this->post($url, ['came' => [$mid->id => 1], 'in_stock' => [$mid->id]])->assertSessionHasErrors('in_stock'); // 2 wait, 1 came: stays Pre-order
         $this->post($url, ['came' => [$mid->id => 5]])->assertSessionHasErrors('orders');                               // nobody ticked, nothing made In stock
         $this->post($url, ['came' => [9999999 => 5], 'orders' => [$a->id]])->assertSessionHasErrors('came');            // not a size of it
         $other = ProductVariant::firstWhere('sku', 'T5TEST-DATE');

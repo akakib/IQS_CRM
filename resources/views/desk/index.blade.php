@@ -308,7 +308,7 @@
                             @endphp
                             <form method="POST" action="{{ route('desk.stock-arrived', $preProduct) }}" class="relative flex max-h-[90vh] w-full max-w-lg flex-col rounded-xl bg-white p-5 shadow-xl"
                                 x-data="{ got: @js($sizes->count() === 1 ? [$sizes->first()->id] : []), qty: {}, ticked: [], inStock: [],
-                                    names: @js($sizes->pluck('name', 'id')), unit: @js($unitLabel),
+                                    names: @js($sizes->pluck('name', 'id')), waits: @js($sizes->pluck('waiting', 'id')), unit: @js($unitLabel),
                                     rows: @js($arr->map(fn ($r) => ['id' => $r->id, 'needs' => (object) $r->needs, 'blocked' => (bool) $r->also])),
                                     has(r) { return this.got.some(v => r.needs[v]) },
                                     need(r) { return this.got.reduce((a, v) => a + (r.needs[v] || 0), 0) },
@@ -317,13 +317,14 @@
                                     overOf(v) { return this.used(v) > (+this.qty[v] || 0) + 0.0001 },
                                     get over() { return this.got.some(v => this.overOf(v)) },
                                     get ready() { return this.got.length > 0 && this.got.every(v => +this.qty[v] > 0) },
+                                    enough(v) { return (+this.qty[v] || 0) + 0.0001 >= (this.waits[v] || 0) },
                                     others(v) { return this.rows.filter(r => r.needs[v] && ! this.ticked.includes(r.id)).length },
                                     gets(r) { return this.ticked.includes(r.id) || this.inStock.some(v => r.needs[v]) },
                                     get goN() { return this.rows.filter(r => this.gets(r) && ! r.blocked && ! this.short(r)).length },
                                     fill() { const left = {}; this.got.forEach(v => left[v] = +this.qty[v] || 0); this.ticked = [];
                                         for (const r of this.rows) { if (! this.has(r) || r.blocked || this.short(r)) continue;
                                             if (this.got.every(v => (r.needs[v] || 0) <= left[v] + 0.0001)) { this.ticked.push(r.id); this.got.forEach(v => left[v] -= (r.needs[v] || 0)) } }
-                                        this.inStock = this.inStock.filter(v => this.got.includes(v)) },
+                                        this.inStock = this.inStock.filter(v => this.got.includes(v) && this.enough(v)) },
                                     flipSize(v) { this.got = this.got.includes(v) ? this.got.filter(x => x !== v) : [...this.got, v]; this.fill() },
                                     flipIn(v) { this.inStock = this.inStock.includes(v) ? this.inStock.filter(x => x !== v) : [...this.inStock, v] },
                                     flip(id) { this.ticked = this.ticked.includes(id) ? this.ticked.filter(x => x !== id) : [...this.ticked, id] },
@@ -376,8 +377,9 @@
                                         <ul class="mt-1 divide-y divide-gray-100 rounded-lg border border-gray-200 text-sm">
                                             <template x-for="v in got" :key="v">
                                                 <li><label class="flex cursor-pointer items-start gap-2 px-3 py-1.5 hover:bg-gray-50">
-                                                    <input type="checkbox" name="in_stock[]" :value="v" :checked="inStock.includes(v)" @change="flipIn(v)" class="mt-0.5 rounded border-gray-300 text-primary focus:ring-primary">
+                                                    <input type="checkbox" name="in_stock[]" :value="v" :checked="inStock.includes(v)" :disabled="! enough(v)" @change="flipIn(v)" class="mt-0.5 rounded disabled:opacity-40 border-gray-300 text-primary focus:ring-primary">
                                                     <span class="min-w-0"><span class="block font-medium" x-text="names[v]"></span>
+                                                        <span x-show="! enough(v)" class="block text-xs text-gray-500" x-text="@js(__('Not enough for everyone waiting')) + ' (' + n(waits[v]) + ' ' + unit + '): ' + @js(__('it stays Pre-order.'))"></span>
                                                         <span x-show="inStock.includes(v) && others(v)" class="block text-xs font-medium text-red-700" x-text="others(v) + ' ' + @js(__('more orders waiting for this size get it too, first come.'))"></span></span>
                                                 </label></li>
                                             </template>

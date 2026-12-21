@@ -118,7 +118,16 @@ class StockArrival
             if ($none = $chosen->filter(fn ($r) => $gets($r) <= 0)->pluck('order_no')->all()) {
                 throw ValidationException::withMessages(['orders' => __('These ticked orders wait only for a size that did not come: :o', ['o' => implode(', ', $none)])]);
             }
-            // The others waiting for a size made In stock go too.
+            // In stock only when what came is enough for everyone waiting for that size (owner 2026-12-21: 5000 kg wait,
+            // 3000 came: those it covers go, the rest stay Pre-order).
+            foreach ($inStock as $v) {
+                $all = round($rows->sum(fn ($r) => $r->needs[$v] ?? 0), 3);
+                if ($all > $came[$v] + 0.001) {
+                    throw ValidationException::withMessages(['in_stock' => __(':s: :w :u wait for it, only :c :u came. It stays Pre-order until there is enough for everyone.', [
+                        's' => $sizes->firstWhere('id', $v)->name, 'w' => $all + 0, 'c' => $came[$v] + 0, 'u' => $unit])]);
+                }
+            }
+            // The others waiting for a size made In stock go too (there is enough for them).
             $extra = $rows->whereNotIn('id', $orderIds)->filter(fn ($r) => collect($r->needs)->keys()->intersect($inStock)->isNotEmpty());
             if ($chosen->isEmpty() && $extra->isEmpty() && ! $inStock) {
                 throw ValidationException::withMessages(['orders' => __('Tick at least one order.')]);

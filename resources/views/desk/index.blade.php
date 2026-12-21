@@ -318,8 +318,8 @@
                                     get over() { return this.got.some(v => this.overOf(v)) },
                                     get ready() { return this.got.length > 0 && this.got.every(v => +this.qty[v] > 0) },
                                     others(v) { return this.rows.filter(r => r.needs[v] && ! this.ticked.includes(r.id)).length },
-                                    get alsoGo() { return this.rows.filter(r => ! this.ticked.includes(r.id) && this.inStock.some(v => r.needs[v])).length },
-                                    get waitN() { return this.rows.length - this.ticked.length - this.alsoGo },
+                                    gets(r) { return this.ticked.includes(r.id) || this.inStock.some(v => r.needs[v]) },
+                                    get goN() { return this.rows.filter(r => this.gets(r) && ! r.blocked && ! this.short(r)).length },
                                     fill() { const left = {}; this.got.forEach(v => left[v] = +this.qty[v] || 0); this.ticked = [];
                                         for (const r of this.rows) { if (! this.has(r) || r.blocked || this.short(r)) continue;
                                             if (this.got.every(v => (r.needs[v] || 0) <= left[v] + 0.0001)) { this.ticked.push(r.id); this.got.forEach(v => left[v] -= (r.needs[v] || 0)) } }
@@ -378,7 +378,7 @@
                                                 <li><label class="flex cursor-pointer items-start gap-2 px-3 py-1.5 hover:bg-gray-50">
                                                     <input type="checkbox" name="in_stock[]" :value="v" :checked="inStock.includes(v)" @change="flipIn(v)" class="mt-0.5 rounded border-gray-300 text-primary focus:ring-primary">
                                                     <span class="min-w-0"><span class="block font-medium" x-text="names[v]"></span>
-                                                        <span x-show="inStock.includes(v) && others(v)" class="block text-xs font-medium text-red-700" x-text="others(v) + ' ' + @js(__('more orders waiting for this size go too, first come.'))"></span></span>
+                                                        <span x-show="inStock.includes(v) && others(v)" class="block text-xs font-medium text-red-700" x-text="others(v) + ' ' + @js(__('more orders waiting for this size get it too, first come.'))"></span></span>
                                                 </label></li>
                                             </template>
                                         </ul>
@@ -389,7 +389,7 @@
                                     <template x-for="v in got" :key="v">
                                         <span class="block" :class="overOf(v) && 'font-medium'" x-text="names[v] + ': ' + @js(__('ticked')) + ' ' + n(used(v)) + ' ' + @js(__('of')) + ' ' + n(+qty[v] || 0) + ' ' + unit"></span>
                                     </template>
-                                    <span x-text="(ticked.length + alsoGo) + ' ' + @js(__('go'))"></span> · <span x-text="waitN + ' ' + @js(__('wait'))"></span>
+                                    <span x-text="goN + ' ' + @js(__('go'))"></span> · <span x-text="(rows.length - goN) + ' ' + @js(__('wait'))"></span>
                                 </div>
                                 <p x-show="over" x-cloak class="mt-1 text-xs font-medium text-red-700">{{ __('The ticked orders need more than what came.') }}</p>
                                 <p class="mt-2 text-xs text-gray-500">{{ __('Ticked orders under 7 days old go to booking, older ones to Call first (the stock is kept for them). The others stay here.') }}</p>

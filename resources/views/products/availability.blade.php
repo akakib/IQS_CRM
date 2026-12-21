@@ -30,7 +30,7 @@
                     <th>SKU</th>
                     <th>{{ __('Status') }}</th>
                     <th><x-list.sort :list="$list" column="expected_restock_date">{{ __('Expected') }}</x-list.sort></th>
-                    @if ($status === 'backorder')<th>{{ __('Delivery days (website)') }}</th>@endif
+                    @if ($status === 'backorder')<th>{{ __('Delivery days') }}</th>@endif
                     <th><x-list.sort :list="$list" column="oos_marked_at">{{ __('Marked') }}</x-list.sort></th>
                     <th>{{ __('Last change') }}</th>
                 </x-slot:head>
@@ -41,7 +41,7 @@
                         <td class="font-mono text-xs text-gray-600">{{ $v->sku }}</td>
                         <td><x-badge :color="$color[$v->availability_status]">{{ $v->availabilityLabel() }}</x-badge></td>
                         <td @class(['text-gray-600', 'font-medium text-red-600' => $v->expected_restock_date?->isPast()])>{{ $v->expected_restock_date?->format('d M Y') ?? '-' }}</td>
-                        @if ($status === 'backorder')<td class="text-gray-600">{{ $v->preorder_days ?? __('7-10 (website default)') }}</td>@endif
+                        @if ($status === 'backorder')<td class="text-gray-600">{{ $v->preorder_days ?? __('7-10 (default)') }}</td>@endif
                         <td class="text-xs text-gray-500">{{ $v->oos_marked_at ? $v->oos_marked_at->format('d M, g:i A').' · '.($v->markedBy?->name ?? '') : '-' }}</td>
                         @php $lc = $last[$v->id] ?? null; @endphp
                         <td class="text-xs text-gray-500">@if ($lc){{ $lc['why'] }} · {{ $lc['who'] ?? '-' }}<br>{{ $lc['at']->format('d M, g:i A') }}@else-@endif</td>
@@ -68,7 +68,7 @@
                     @endforeach
                     <div x-show="s && s !== 'in_stock'" class="text-gray-900"><x-date-input name="expected_restock_date" :min="now()->toDateString()" :placeholder="__('Expected restock date')" size="sm" /></div>
                     <label x-show="s === 'backorder'" class="flex items-center gap-1.5 text-xs">{{ __('Delivery days (website)') }}
-                        <input type="text" name="preorder_days" value="{{ old('preorder_days') }}" maxlength="10" placeholder="7-10" class="h-[30px] w-20 rounded-lg border border-gray-300 px-2 text-sm text-gray-900 focus:border-primary focus:outline-none">
+                        <input type="text" name="preorder_days" value="{{ old('preorder_days') }}" maxlength="10" placeholder="7-10" class="h-[30px] w-20 rounded-lg border border-gray-300 bg-white px-2 text-sm text-gray-900 placeholder:text-gray-400 focus:border-primary focus:outline-none">
                     </label>
                     <button type="submit" :disabled="!s" class="rounded-lg bg-green-700 px-3 py-1.5 text-xs font-medium hover:bg-green-600 disabled:opacity-40">{{ __('Apply') }}</button>
                 </form>

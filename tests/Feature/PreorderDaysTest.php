@@ -77,7 +77,7 @@ class PreorderDaysTest extends TestCase
         $this->apply('backorder', '')->assertSessionHasNoErrors();
         $this->assertNull($this->v->fresh()->preorder_days);
         $this->assertSame(['onbackorder', ''], [$this->last()['stock_status'], $this->last()['pre_days']]);
-        $this->get('/products/availability?status=backorder')->assertSee('7-10 (website default)');
+        $this->get('/products/availability?status=backorder')->assertSee('7-10 (default)');
 
         // In stock: instock and the days cleared there at once; the days kept here do not go.
         $this->apply('backorder', '9-12');

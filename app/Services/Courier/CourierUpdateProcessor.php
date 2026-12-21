@@ -60,7 +60,10 @@ class CourierUpdateProcessor
             // returned) is another parcel made at the courier outside the CRM, an exchange: its word is not ours. Told
             // on the order, nothing changed (IQ11741, 2026-12-20). Before that it is a parcel remade at the courier for
             // this order (the first one deleted there, IQ12323): it still counts, as before.
-            if ($shipment && $shipment->final_at && $shipment->consignment_id && $u->consignmentId && (string) $shipment->consignment_id !== (string) $u->consignmentId) {
+            // A remade parcel already taken as this order's (an earlier word of it was applied here) stays ours after it is
+            // finished too, so its later corrections (taken back, partly delivered, new amount) still count.
+            if ($shipment && $shipment->final_at && $shipment->consignment_id && $u->consignmentId && (string) $shipment->consignment_id !== (string) $u->consignmentId
+                && ! DB::table('courier_events')->where('shipment_id', $shipment->id)->where('consignment_id', (string) $u->consignmentId)->exists()) {
                 DB::table('courier_events')->where('id', $eventId)->update(['shipment_id' => null]);
                 $this->mark($eventId, null);
                 if ($u->type === 'delivery_status' && $u->status && ($order = Order::find($shipment->order_id))) {

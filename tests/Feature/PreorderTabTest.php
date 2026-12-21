@@ -270,6 +270,46 @@ class PreorderTabTest extends TestCase
         return OrderStatus::map()[$o->fresh()->status_id]['key'];
     }
 
+    public function test_part_of_what_waits_came_and_packing_never_lets_the_others_go(): void
+    {
+        // Review 2026-12-22: a size sold out by packing (stock source) gets 2 of the 3 waiting; packing the first of
+        // the two must not put it back In stock by itself, which would let the third order go with no stock.
+        [$product, $small] = $this->threeSizes();
+        $a = $this->sizeOrder('01712345681', [$small->id => 1]);
+        $b = $this->sizeOrder('01712345682', [$small->id => 1]);
+        $c = $this->sizeOrder('01712345683', [$small->id => 1]);
+        $small->forceFill(['availability_status' => 'out_of_stock', 'availability_source' => 'stock'])->save();
+        foreach ([$a, $b, $c] as $o) {
+            $this->assertSame('hold', $this->statusOf($o));
+        }
+        $this->actingAs($this->owner())->post('/desk/stock-arrived/'.$product->id, ['came' => [$small->id => 2], 'orders' => [$a->id, $b->id]])->assertSessionHasNoErrors();
+        $this->assertEquals(2, (float) $small->fresh()->stock_qty);
+        $stock = app(\App\Services\Catalog\StockService::class);
+        $stock->settleOrder($a->fresh(), $stock->itemsOf($a->fresh()), 'unpacked', $this->owner());
+        $this->assertEquals(1, (float) $small->fresh()->stock_qty);
+        $this->assertSame('out_of_stock', $small->fresh()->availability_status);
+        $this->assertSame('hold', $this->statusOf($c));
+    }
+
+    public function test_an_order_that_goes_with_a_size_made_in_stock_takes_no_other_size_nobody_counted_for_it(): void
+    {
+        // Review 2026-12-22: 250 g came 2 and covers both waiting, so it is made In stock; 100 g came 1 for the ticked
+        // order A. X waits for 250 g and 100 g, is not ticked: it gets its 250 g but not the 100 g, and keeps waiting.
+        [$product, $small, $mid] = $this->threeSizes();
+        $a = $this->sizeOrder('01712345684', [$small->id => 1]);
+        $x = $this->sizeOrder('01712345685', [$mid->id => 1, $small->id => 1]);
+        $y = $this->sizeOrder('01712345686', [$mid->id => 1]);
+        $this->actingAs($this->owner())->post('/desk/stock-arrived/'.$product->id, ['came' => [$small->id => 1, $mid->id => 2], 'orders' => [$a->id], 'in_stock' => [$mid->id]])->assertSessionHasNoErrors();
+        $this->assertNotSame('hold', $this->statusOf($a));
+        $this->assertNotSame('hold', $this->statusOf($y)); // waited only for 250 g
+        $this->assertSame('hold', $this->statusOf($x));
+        $lines = DB::table('order_items')->where('order_id', $x->id)->pluck('stock_arrived_at', 'variant_id');
+        $this->assertNotNull($lines[$mid->id]);
+        $this->assertNull($lines[$small->id]);
+        // 100 g: one came, one went (A).
+        $this->assertSame(1, DB::table('order_items')->where('variant_id', $small->id)->whereNotNull('stock_arrived_at')->count());
+    }
+
     public function test_stock_arrived_by_size_refuses_every_wrong_ask_and_moves_nothing(): void
     {
         [$product, $small, $mid, $big] = $this->threeSizes();

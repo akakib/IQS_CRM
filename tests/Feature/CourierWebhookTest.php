@@ -103,6 +103,10 @@ class CourierWebhookTest extends TestCase
         $this->hook(['notification_type' => 'delivery_status', 'consignment_id' => 999000222, 'invoice' => $this->order->order_no,
             'status' => 'delivered', 'cod_amount' => 1000, 'delivery_charge' => 60])->assertOk();
         $this->assertSame('delivered', $this->key());
+        // Its later correction is still this order's, though the parcel is finished: Steadfast takes the delivery back.
+        $this->hook(['notification_type' => 'delivery_status', 'consignment_id' => 999000222, 'invoice' => $this->order->order_no,
+            'status' => 'pending', 'cod_amount' => 1000, 'delivery_charge' => 60])->assertOk();
+        $this->assertSame('in_transit', $this->key());
     }
 
     public function test_tracking_update_goes_to_the_timeline(): void

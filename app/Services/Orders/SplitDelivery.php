@@ -34,7 +34,8 @@ class SplitDelivery
         if (! in_array($key, ['new', 'record_verified', 'no_answer', 'hold', 'confirmed'], true)) {
             return __('Only an order not sent yet can send part now.');
         }
-        if ($order->active_shipment_id) {
+        // Booked, or on its way to the courier right now (the booking run took it): its amounts are with the courier.
+        if ($order->active_shipment_id || ($key === 'confirmed' && $order->booking_state === 'queued')) {
             return __('This order is booked at the courier already.');
         }
         if ($order->exchange_of_id) {

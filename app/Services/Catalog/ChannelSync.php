@@ -4,6 +4,7 @@ namespace App\Services\Catalog;
 
 use App\Services\Catalog\Store\StoreDriver;
 use App\Services\NotificationService;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -49,7 +50,7 @@ class ChannelSync
             app()->terminating(function () {
                 app()->forgetInstance('channel_sync.soon');
                 try {
-                    $this->run();
+                    $this->run(10); // this request's change and a few more; the every-minute run sends the rest
                 } catch (\Throwable $e) {
                     report($e); // the every-minute run sends it then
                 }
@@ -59,6 +60,21 @@ class ChannelSync
 
     /** Send due jobs. @return array{sent: int, failed: int} */
     public function run(int $limit = 50): array
+    {
+        // One run at a time (the every-minute run and a request's end can meet): an older word never lands last.
+        $lock = Cache::lock('channel-sync:run', 300);
+        if (! $lock->get()) {
+            return ['sent' => 0, 'failed' => 0];
+        }
+        try {
+            return $this->send($limit);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** @return array{sent: int, failed: int} */
+    private function send(int $limit): array
     {
         $jobs = DB::table('channel_sync_jobs')
             ->where('status', 'queued')
@@ -76,6 +92,11 @@ class ChannelSync
                     throw new \RuntimeException('Variant or website link no longer exists.');
                 }
                 $this->driver->pushVariant($link, $payload);
+                // Changed again while it was on its way (e.g. Pre-order, then In stock a moment later): it stays queued
+                // and the newest word goes on the next run, so the website never keeps the older one.
+                if ($this->payload($job->variant_id, json_decode($job->fields, true)) != $payload) {
+                    continue;
+                }
                 // The fake only logs: the job is closed, but it says so and the link is not marked as synced.
                 $live = $this->driver->catalogLive();
 

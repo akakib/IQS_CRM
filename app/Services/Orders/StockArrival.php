@@ -141,10 +141,15 @@ class StockArrival
             }
 
             $out = ['released' => [], 'called' => [], 'kept' => [], 'waits' => [], 'also_went' => $extra->count(), 'unit' => $unit, 'in_stock' => []];
+            // A ticked order takes every size that came; another order that goes because a size was made In stock takes
+            // only that size: what came of the other sizes is counted for the ticked orders alone (review 2026-12-22).
+            $chosenIds = array_flip($chosen->pluck('id')->all());
+            $takes = fn ($row) => isset($chosenIds[$row->id]) ? $came->keys()->all() : $inStock;
+            $gets = fn ($r) => round(collect($r->needs)->only($takes($r))->sum(), 3);
             foreach ($chosen->concat($extra) as $row) {
                 $order = Order::whereKey($row->id)->lockForUpdate()->first();
-                $got = collect($row->lines)->filter(fn ($l) => $came->has($l['variant']));
-                $missing = collect($row->lines)->reject(fn ($l) => $came->has($l['variant']))->pluck('name')->unique();
+                $got = collect($row->lines)->filter(fn ($l) => in_array($l['variant'], $takes($row), true));
+                $missing = collect($row->lines)->reject(fn ($l) => in_array($l['variant'], $takes($row), true))->pluck('name')->unique();
                 $this->giveBackLimit($got->pluck('id')->all());
                 DB::table('order_items')->whereIn('id', $got->pluck('id'))->update(['stock_arrived_at' => now()]);
                 $this->orders->note($order, 'system', __('Stock arrived: :q :u kept for this order. By :n.', ['q' => $gets($row) + 0, 'u' => $unit, 'n' => $by->name]), $by);
@@ -162,7 +167,7 @@ class StockArrival
             }
 
             $this->addToShelf($came, $unit, $by);
-            $out['left'] = round($came->sum() - $chosen->sum($gets), 3);
+            $out['left'] = round($came->sum() - $chosen->concat($extra)->sum($gets), 3);
             foreach ($came as $v => $q) {
                 DB::table('restock_releases')->insert([
                     'variant_id' => $v, 'qty_arrived' => $q,

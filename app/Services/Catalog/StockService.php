@@ -184,6 +184,18 @@ class StockService
     }
 
     /** Less than one whole unit left (e.g. 0.9 of a 1 kg pack) cannot fill an order: Out of stock. */
+    /**
+     * Orders still wait on hold for this size (stock out or pre-order, their line not given stock yet). Then a count
+     * that is up again is the stock kept for the orders Stock arrived let go, not stock for everyone: back In stock by
+     * itself would let all the others go too (review 2026-12-22). They get it through Stock arrived.
+     */
+    private function ordersWaitFor(int $variantId): bool
+    {
+        return DB::table('orders as o')->join('order_items as i', 'i.order_id', '=', 'o.id')
+            ->where('o.status_id', \App\Models\OrderStatus::idFor('hold'))->whereIn('o.hold_reason_id', app(\App\Services\Orders\DeskService::class)->stockWaitReasonIds())
+            ->where('i.variant_id', $variantId)->whereNull('i.stock_arrived_at')->exists();
+    }
+
     private function followAvailability(int $variantId, float $qty, ?User $by, bool $typed = false): void
     {
         // A number typed by a person is only an ask for Out of stock (two people, owner 2026-12-06); packing down to
@@ -194,7 +206,7 @@ class StockService
         $v = DB::table('product_variants')->where('id', $variantId)->first(['availability_status', 'availability_source']);
         if ($qty < 1 && $v->availability_status === 'in_stock') {
             $out($variantId, $qty <= 0 ? __('Stock count reached 0') : __('Less than one left'));
-        } elseif ($qty >= 1 && $v->availability_status === 'out_of_stock' && $v->availability_source === 'stock') {
+        } elseif ($qty >= 1 && $v->availability_status === 'out_of_stock' && $v->availability_source === 'stock' && ! $this->ordersWaitFor($variantId)) {
             $this->products->setAvailability([$variantId], 'in_stock', $by?->id, null, __('Back in stock: :n on the shelf', ['n' => $qty]), 'stock');
         }
         // The sizes made of this one (a full box of 42): out when not enough is left for one, back when there is.
@@ -202,7 +214,7 @@ class StockService
             $enough = $qty >= (float) $pack->stock_units;
             if (! $enough && $pack->availability_status === 'in_stock') {
                 $out((int) $pack->id, __('Not enough left for one: :n on the shelf', ['n' => $qty]));
-            } elseif ($enough && $pack->availability_status === 'out_of_stock' && $pack->availability_source === 'stock') {
+            } elseif ($enough && $pack->availability_status === 'out_of_stock' && $pack->availability_source === 'stock' && ! $this->ordersWaitFor((int) $pack->id)) {
                 $this->products->setAvailability([$pack->id], 'in_stock', $by?->id, null, __('Back in stock: :n on the shelf', ['n' => $qty]), 'stock');
             }
         }

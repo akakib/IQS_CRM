@@ -36,6 +36,10 @@ class AfterSaleController extends Controller
             'extra' => ['nullable', 'array', 'max:20'],
             'extra.*.variant_id' => ['required', 'integer'],
             'extra.*.qty' => ['required', 'numeric', 'min:0.001', 'max:1000'],
+            // A different item: what the customer takes instead, picked in the same popup (owner 2026-12-22).
+            'instead' => ['nullable', 'array', 'max:20'],
+            'instead.*.variant_id' => ['required', 'integer'],
+            'instead.*.qty' => ['required', 'numeric', 'min:0.001', 'max:1000'],
         ], ['note.required' => __('Write what happened (a few words).')]);
         $data['items'] = array_filter($data['items'] ?? [], fn ($q) => (float) $q > 0);
 

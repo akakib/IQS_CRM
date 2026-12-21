@@ -58,17 +58,17 @@
                     money(n) { return Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 }) },
                     pickReason(r) { this.reason = r; this.wePay = r === 'problem' },
                     // More items the customer buys with the exchange (owner 2026-12-08): picked here while talking to them.
-                    extra: @js(collect(old('extra', []))->map(fn ($e) => ['variant_id' => (int) ($e['variant_id'] ?? 0), 'label' => (string) ($e['label'] ?? ''), 'image' => ($e['image'] ?? null) ?: null, 'price' => (float) ($e['price'] ?? 0), 'unit' => (string) ($e['unit'] ?? ''), 'weight_g' => (int) ($e['weight_g'] ?? 0), 'qty' => (float) ($e['qty'] ?? 1)])->values()->all()),
+                    extra: @js(collect(old('instead', old('extra', [])))->map(fn ($e) => ['variant_id' => (int) ($e['variant_id'] ?? 0), 'label' => (string) ($e['label'] ?? ''), 'image' => ($e['image'] ?? null) ?: null, 'price' => (float) ($e['price'] ?? 0), 'unit' => (string) ($e['unit'] ?? ''), 'weight_g' => (int) ($e['weight_g'] ?? 0), 'qty' => (float) ($e['qty'] ?? 1)])->values()->all()),
                     q: '', results: [], active: 0, timer: null, searched: false, newDelivery: {{ \App\Services\Orders\DeliveryCharges::flat() ? (float) settings('delivery.flat_charge') : (float) $order->delivery_charge }}, chargeTimer: null,
                     lineWeight: @js($lineWeight),
                     weight() {
                         const per = { g: 1, kg: 1000, ml: 1, l: 1000 };
-                        let w = 0; for (const id in this.qty) w += (parseFloat(this.qty[id]) || 0) * (this.lineWeight[id] || 0);
+                        let w = 0; if (! this.taking) for (const id in this.qty) w += (parseFloat(this.qty[id]) || 0) * (this.lineWeight[id] || 0); // a different item: only it is sent
                         return w + this.extra.reduce((s, e) => s + (per[e.unit] ? (parseFloat(e.qty) || 0) * per[e.unit] : (e.weight_g || 0) * (parseFloat(e.qty) || 0)), 0);
                     },
                     // The same delivery rules as a new order (zone, weight, total).
                     recharge() {
-                        const w = Math.round(this.weight()), t = this.value + this.extraTotal;
+                        const w = Math.round(this.weight()), t = this.taking ? this.extraTotal : this.value + this.extraTotal;
                         clearTimeout(this.chargeTimer);
                         this.chargeTimer = setTimeout(async () => {
                             try { const c = Number((await (await fetch(@js(route('orders.delivery-charge')) + '?zone_id={{ (int) $order->zone_id }}&weight_g=' + w + '&total=' + t, { headers: { Accept: 'application/json' } })).json()).charge); if (Number.isFinite(c)) this.newDelivery = c; } catch (e) {}
@@ -90,8 +90,12 @@
                         this.q = ''; this.results = []; this.searched = false;
                     },
                     get extraTotal() { return Math.round(this.extra.reduce((t, e) => t + (parseFloat(e.qty) || 0) * e.price, 0) * 100) / 100 },
-                    get collect() { return Math.round((this.extraTotal + (this.wePay ? 0 : this.newDelivery)) * 100) / 100 },
-                }" x-effect="if (! typed) amount = suggested || ''" x-init="$watch(() => kind === 'exchange' ? JSON.stringify([qty, extra]) : '', v => v && recharge())" class="mt-2 flex justify-end">
+                    // A different item picked here (owner 2026-12-22): the pieces' worth pays for it; the rest is collected or given back.
+                    get taking() { return this.change && this.extra.length > 0 },
+                    get credit() { return @js($standIn) ? (parseFloat(this.worth) || 0) : this.value },
+                    get diff() { return Math.round((this.extraTotal - this.credit) * 100) / 100 },
+                    get collect() { return Math.round(((this.taking ? Math.max(0, this.diff) : this.extraTotal) + (this.wePay ? 0 : this.newDelivery)) * 100) / 100 },
+                }" x-effect="if (! typed) amount = suggested || ''" x-init="$watch(() => kind === 'exchange' ? JSON.stringify([qty, extra, change]) : '', v => v && recharge())" class="mt-2 flex justify-end">
                 <button type="button" @click="open = true" class="h-8 rounded-lg border border-primary/40 bg-white px-3 text-xs font-medium text-primary hover:bg-primary-soft">{{ __('Exchange or refund') }}</button>
 
                 <div x-show="open" x-cloak class="fixed inset-0 z-[90] flex items-end justify-center sm:items-center sm:px-4">
@@ -170,8 +174,18 @@
                                         <button type="button" @click="wePay = false" :class="! wePay ? 'border-primary bg-primary-soft text-primary' : 'border-gray-300 text-gray-700'" class="h-8 rounded-lg border px-3 text-xs font-medium">{{ __('Customer pays it') }}</button>
                                     </div>
 
-                                    {{-- More items bought with it: at today's price, paid by the customer on the new parcel. --}}
-                                    <p class="mt-4 text-sm font-medium text-gray-700">{{ __('More items the customer buys') }} <span class="text-xs font-normal text-gray-500">{{ __('(optional)') }}</span></p>
+                                    @if ($standIn)
+                                        <input type="hidden" name="change_items" value="1">
+                                        <p class="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{{ __('This order is from before T5 CRM, so its products are not known here. Pick the real products the customer gets below; or leave it empty and put them on the new order later with Edit order.') }}</p>
+                                    @else
+                                    <label class="mt-4 flex items-center gap-2 text-sm text-gray-700">
+                                        <input type="checkbox" name="change_items" value="1" x-model="change" class="rounded border-gray-300 text-primary focus:ring-primary">
+                                        {{ __('Customer wants a different item or size') }}
+                                    </label>
+                                    @endif
+
+                                    {{-- Same picker, two jobs: a different item taken instead of the pieces, or more items bought with them. --}}
+                                    <p class="mt-4 text-sm font-medium text-gray-700"><span x-text="change ? @js(__('What the customer takes instead')) : @js(__('More items the customer buys'))"></span> <span class="text-xs font-normal text-gray-500">{{ __('(optional)') }}</span></p>
                                     <div class="relative mt-1" @click.outside="results = []; searched = false">
                                         <input x-model="q" @input="search()" type="search" placeholder="{{ __('Type a name, SKU or barcode, then pick from the list') }}"
                                             @keydown.arrow-down.prevent="active = Math.min(active + 1, results.length - 1)" @keydown.arrow-up.prevent="active = Math.max(active - 1, 0)"
@@ -188,15 +202,15 @@
                                     <div x-show="extra.length" x-cloak class="mt-2 divide-y divide-gray-100 rounded-lg border border-gray-200">
                                         <template x-for="(e, i) in extra" :key="e.variant_id">
                                             <div class="flex items-center gap-2 px-3 py-2 text-sm">
-                                                <input type="hidden" :name="'extra[' + i + '][variant_id]'" :value="e.variant_id">
-                                                <input type="hidden" :name="'extra[' + i + '][label]'" :value="e.label">
-                                                <input type="hidden" :name="'extra[' + i + '][image]'" :value="e.image || ''">
-                                                <input type="hidden" :name="'extra[' + i + '][price]'" :value="e.price">
-                                                <input type="hidden" :name="'extra[' + i + '][unit]'" :value="e.unit || ''">
-                                                <input type="hidden" :name="'extra[' + i + '][weight_g]'" :value="e.weight_g || 0">
+                                                <input type="hidden" :name="(change ? 'instead[' : 'extra[') + i + '][variant_id]'" :value="e.variant_id">
+                                                <input type="hidden" :name="(change ? 'instead[' : 'extra[') + i + '][label]'" :value="e.label">
+                                                <input type="hidden" :name="(change ? 'instead[' : 'extra[') + i + '][image]'" :value="e.image || ''">
+                                                <input type="hidden" :name="(change ? 'instead[' : 'extra[') + i + '][price]'" :value="e.price">
+                                                <input type="hidden" :name="(change ? 'instead[' : 'extra[') + i + '][unit]'" :value="e.unit || ''">
+                                                <input type="hidden" :name="(change ? 'instead[' : 'extra[') + i + '][weight_g]'" :value="e.weight_g || 0">
                                                 <x-product-thumb x-src="e.image" />
                                                 <span class="min-w-0 flex-1 text-gray-800"><span x-text="e.label"></span> <span class="text-xs text-gray-500">· ৳<span x-text="money(e.price)"></span></span></span>
-                                                <input type="number" :name="'extra[' + i + '][qty]'" x-model="e.qty" min="0.001" step="any" required class="h-8 w-20 rounded-lg border border-gray-300 px-2 text-right text-sm tabular-nums focus:border-primary focus:outline-none">
+                                                <input type="number" :name="(change ? 'instead[' : 'extra[') + i + '][qty]'" x-model="e.qty" min="0.001" step="any" required class="h-8 w-20 rounded-lg border border-gray-300 px-2 text-right text-sm tabular-nums focus:border-primary focus:outline-none">
                                                 <button type="button" @click="extra.splice(i, 1)" class="flex h-8 w-8 items-center justify-center rounded-lg text-gray-400 hover:bg-gray-100 hover:text-red-600" aria-label="{{ __('Remove') }}">
                                                     <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
                                                 </button>
@@ -206,23 +220,20 @@
 
                                     {{-- What the rider collects on the new parcel. --}}
                                     <div class="mt-3 space-y-1 rounded-lg bg-gray-50 px-3 py-2 text-sm">
-                                        <p x-show="extra.length" x-cloak class="flex justify-between font-medium text-gray-900"><span>{{ __('Customer pays extra') }}</span><span class="tabular-nums">৳<span x-text="money(extraTotal)"></span></span></p>
+                                        <p x-show="extra.length && ! change" x-cloak class="flex justify-between font-medium text-gray-900"><span>{{ __('Customer pays extra') }}</span><span class="tabular-nums">৳<span x-text="money(extraTotal)"></span></span></p>
+                                        <template x-if="taking">
+                                            <div class="space-y-1">
+                                                <p class="flex justify-between text-gray-600"><span>{{ __('New items') }}</span><span class="tabular-nums">৳<span x-text="money(extraTotal)"></span></span></p>
+                                                <p class="flex justify-between text-gray-600"><span>{{ __('Pieces given back pay') }}</span><span class="tabular-nums">৳<span x-text="money(credit)"></span></span></p>
+                                                <p x-show="diff < 0" class="flex justify-between font-medium text-green-700"><span>{{ __('Customer gets back') }}</span><span class="tabular-nums">৳<span x-text="money(-diff)"></span></span></p>
+                                            </div>
+                                        </template>
                                         <p class="flex justify-between text-gray-600"><span>{{ __('Delivery') }}</span><span class="tabular-nums" x-text="wePay ? @js(__('Free')) : '৳' + money(newDelivery)"></span></p>
                                         <p class="flex justify-between border-t border-gray-200 pt-1 font-semibold text-gray-900"><span>{{ __('Rider collects') }}</span><span class="tabular-nums">৳<span x-text="money(collect)"></span></span></p>
                                     </div>
-                                    @if ($standIn)
-                                        <input type="hidden" name="change_items" value="1">
-                                        <p class="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{{ __('This order is from before T5 CRM, so its products are not known here. The new order waits in your Call tab: put the real products on it with Edit order, then confirm.') }}</p>
-                                    @else
-                                    <label class="mt-4 flex items-center gap-2 text-sm text-gray-700">
-                                        <input type="checkbox" name="change_items" value="1" x-model="change" class="rounded border-gray-300 text-primary focus:ring-primary">
-                                        {{ __('Customer wants a different item or size') }}
-                                    </label>
-                                    @endif
                                     <p x-show="! change" class="mt-2 text-xs text-gray-500">{{ __('A new order is made with the same pieces at the same price, paid by the exchange, and the items added above, which the customer pays. Once approved it is confirmed by itself and goes to booking and packaging: no call needed.') }}</p>
-                                    @unless ($standIn)
-                                        <p x-show="change" x-cloak class="mt-2 text-xs text-gray-500">{{ __('The new order waits in your Call tab: change the item or size on it, then confirm. The customer pays or gets back the difference.') }}</p>
-                                    @endunless
+                                    <p x-show="taking" x-cloak class="mt-2 text-xs text-gray-500">{{ __('A new order is made with the items picked above at today\'s price; the pieces given back pay for them. Once approved it is confirmed by itself and goes to booking and packaging: no call needed.') }}</p>
+                                    <p x-show="change && ! taking" x-cloak class="mt-2 text-xs text-gray-500">{{ __('Nothing picked: the new order waits in your Call tab. Change the item or size on it with Edit order, then confirm. The customer pays or gets back the difference.') }}</p>
                                 </div>
                             </template>
 

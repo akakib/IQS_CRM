@@ -37,27 +37,16 @@
                 <span class="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-orange-200 bg-white py-0.5 pl-0.5 pr-2 text-xs"><x-product-thumb :src="$shortImg[$n] ?? null" size="sm" /><span class="min-w-0 truncate">{{ $n }}{{ $s === 'backorder' ? ' ('.__('pre-order, :d days', ['d' => $days($n)]).')' : '' }}</span></span>
             @endforeach
         </div>
-        @if ($preOnly && ! $order->stock_waived_at)
-            <p class="mt-2">{{ $key === 'hold'
-                ? __('It waits in Pre-order and goes when the stock arrives. Not told yet? Call the customer and tell them it comes in about :d days.', ['d' => $days(array_key_first($short))])
-                : __('Tell the customer this item comes in about :d days. They agree: press Confirm, the order waits in Pre-order and goes when the stock arrives.', ['d' => $days(array_key_first($short))]) }}
-                @if ($splitLines) {{ __('They want the other items now: Send available items now.') }}@endif</p>
-            @if ($edit || $splitLines)
-                <div class="mt-2 flex flex-wrap gap-2">
-                    @if ($edit)
-                        <button type="button" @click="$dispatch('open-order-edit')" class="lockable inline-flex items-center gap-1 rounded-lg border border-orange-400 bg-white px-3 py-2 text-xs font-semibold text-orange-900 hover:bg-orange-100">{{ __('Edit order') }}</button>
-                    @endif
-                    @if ($splitLines)
-                        <button type="button" @click="split = true" class="lockable rounded-lg border border-primary bg-primary px-3 py-2 text-xs font-semibold text-white hover:bg-primary-dark">{{ __('Send available items now') }}</button>
-                    @endif
-                </div>
-            @endif
-            @if ($splitWhy)
-                <p class="mt-2 text-xs">{{ __('Send available items now:') }} {{ $splitWhy }}</p>
-            @endif
-        @elseif ($order->stock_waived_at)
+        @if ($order->stock_waived_at)
             <p class="mt-1 font-medium">{{ __('An admin allowed it without stock: it may be confirmed.') }}</p>
         @else
+            @if ($preOnly)
+                {{-- Only pre-order items (owner 2026-12-22): what to tell the customer, and what Confirm does. The buttons stay as they were. --}}
+                <p class="mt-2">{{ $key === 'hold'
+                    ? __('It waits in Pre-order and goes when the stock arrives. Not told yet? Call the customer and tell them it comes in about :d days.', ['d' => $days(array_key_first($short))])
+                    : __('Tell the customer this item comes in about :d days. They agree: press Confirm, the order waits in Pre-order and goes when the stock arrives.', ['d' => $days(array_key_first($short))]) }}
+                    @if ($splitLines) {{ __('They want the other items now: Send available items now.') }}@endif</p>
+            @endif
             @if ($order->stock_waiver_requested_at)
                 <p class="mt-2 rounded-lg bg-white px-3 py-2">{{ __('Asked an admin to send it without stock: ":w"', ['w' => $order->stock_waiver_note]) }} · {{ $order->stock_waiver_requested_at->diffForHumans() }}</p>
             @endif

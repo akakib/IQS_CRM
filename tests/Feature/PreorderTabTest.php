@@ -510,7 +510,7 @@ class PreorderTabTest extends TestCase
         $page = $this->get('/desk?tab=call&order='.$o->id)->assertOk();
         $page->assertSee('Pre-order item')->assertSee('Pre-order order')->assertSee('pre-order, 8-10 days')
             ->assertSee('Tell the customer this item comes in about 8-10 days')->assertSee('Send available items now')
-            ->assertDontSee('Ask admin: send without stock');
+            ->assertSee('Ask admin: send without stock'); // every button it had stays
 
         // The robot never confirms it (it waits for the call); the moderator does after the call, and it waits in Pre-order.
         try {
@@ -578,6 +578,71 @@ class PreorderTabTest extends TestCase
         $this->assertNull($o->fresh()->active_shipment_id);
         $this->assertNull($split->refusal($o->fresh())); // now the oil can go and the dates wait
         $this->assertFalse($desk->canTakeBack($o->fresh(), $mod));
+    }
+    public function test_pre_order_confirm_and_take_back_corner_cases(): void
+    {
+        $machine = app(OrderStateMachine::class);
+        $mod = \App\Models\User::factory()->create(['name' => 'T5 TEST Mod']);
+        $mod->roles()->attach($this->role(['orders.view' => 'own', 'orders.create', 'orders.edit'], [], 'Moderator')->id);
+        $refused = function (callable $do): ?string {
+            try {
+                $do();
+            } catch (\Illuminate\Validation\ValidationException $e) {
+                return collect($e->errors())->flatten()->join(' ');
+            }
+
+            return null;
+        };
+        $pre = app(DeskService::class)->preorderReasonId();
+
+        // 1. The website (webhook) and a rule never confirm a pre-order order: only a person, after the call.
+        $o = $this->moderatorOrder($mod, '01712345721');
+        $this->assertNotNull($refused(fn () => $machine->transition($o->fresh(), 'confirmed', null, 'webhook')));
+        $this->assertNotNull($refused(fn () => $machine->transition($o->fresh(), 'confirmed', null, 'rule')));
+        $this->assertSame('record_verified', $this->statusOf($o));
+
+        // 2. Confirmed by the moderator, then pressed again from Pre-order: it stays waiting and counts once.
+        $machine->transition($o->fresh(), 'confirmed', $mod, 'user');
+        $this->assertSame(['hold', $pre], [$this->statusOf($o), (int) $o->fresh()->hold_reason_id]);
+        $machine->transition($o->fresh(), 'confirmed', $mod, 'user');
+        $this->assertSame(['hold', $pre], [$this->statusOf($o), (int) $o->fresh()->hold_reason_id]);
+        $this->assertEquals(1, (float) $this->dates->fresh()->backorder_taken_qty);
+        $this->assertNull($o->fresh()->active_shipment_id); // never booked while it waits
+
+        // 3. Cancelled: its place on the pre-order count is given back.
+        $machine->transition($o->fresh(), 'cancelled', $this->owner(), 'user', (int) DB::table('status_reasons')->where('reason_type', 'cancel')->value('id'), 'T5 TEST');
+        $this->assertEquals(0, (float) $this->dates->fresh()->backorder_taken_qty);
+
+        // 4. One item pre-order and another out of stock: the moderator is still stopped, in words.
+        $o = $this->moderatorOrder($mod, '01712345722');
+        ProductVariant::firstWhere('sku', 'T5TEST-OIL')->update(['availability_status' => 'out_of_stock']);
+        $this->assertStringContainsString('Out of stock', (string) $refused(fn () => $machine->transition($o->fresh(), 'confirmed', $mod, 'user')));
+        ProductVariant::firstWhere('sku', 'T5TEST-OIL')->update(['availability_status' => 'in_stock']);
+
+        // 5. Take back: only a booking held for stock. Held for another reason, or not booked, there is nothing to take back.
+        $desk = app(DeskService::class);
+        $machine->transition($o->fresh(), 'confirmed', $mod, 'user');
+        $this->assertFalse($desk->canTakeBack($o->fresh(), $mod)); // waits in Pre-order, never booked
+        $this->assertNotNull($refused(fn () => $desk->takeBack($o->fresh(), $mod, 'T5 TEST no booking')));
+        $ship = DB::table('shipments')->insertGetId(['order_id' => $o->id, 'courier' => 'steadfast', 'consignment_id' => 'T5TEST88', 'cod_amount' => 0, 'is_active' => true, 'created_at' => now(), 'updated_at' => now()]);
+        $o->fresh()->forceFill(['active_shipment_id' => $ship, 'hold_reason_id' => (int) DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', 'fake_check')->value('id')])->save();
+        $this->assertFalse($desk->canTakeBack($o->fresh(), $mod)); // held as a fake check: not this step
+        $o->fresh()->forceFill(['hold_reason_id' => $pre])->save();
+        $this->assertTrue($desk->canTakeBack($o->fresh(), $mod));
+
+        // 6. Its label was printed: the packers are told to stop, the label never scans again, and it cannot be confirmed
+        //    again until the parcel is deleted at the courier.
+        DB::table('shipment_labels')->insert(['order_id' => $o->id, 'shipment_id' => $ship, 'order_version' => 1, 'barcode' => 'T5TESTLBL', 'cod_on_label' => 0, 'printed_at' => now(), 'printed_by' => $this->owner()->id, 'created_at' => now(), 'updated_at' => now()]);
+        $desk->takeBack($o->fresh(), $mod, 'T5 TEST customer wants the oil now');
+        $this->assertSame('record_verified', $this->statusOf($o));
+        $this->assertNotNull($o->fresh()->unpack_needed_at);
+        $this->assertSame(0, DB::table('shipment_labels')->where('order_id', $o->id)->whereNull('voided_at')->count());
+        $this->assertNotNull($refused(fn () => $machine->transition($o->fresh(), 'confirmed', $mod, 'user')));
+        $this->assertFalse($desk->canTakeBack($o->fresh(), $mod)); // not twice
+
+        // 7. Stock arrived while it sits in Call after the take back: it is not on the waiting list, nothing is sent by itself.
+        $rows = app(StockArrival::class)->waiting((int) $this->dates->product_id)['rows'];
+        $this->assertFalse(collect($rows)->contains(fn ($r) => (int) $r->id === $o->id));
     }
     public function test_an_order_an_admin_allowed_without_stock_is_not_held_again_on_confirm(): void
     {

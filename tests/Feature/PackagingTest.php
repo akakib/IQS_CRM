@@ -1250,7 +1250,8 @@ class PackagingTest extends TestCase
         $this->get("/products/stock?category={$other->id}")->assertSee($name);
         $child = Category::create(['name' => 'T5 TEST Child', 'slug' => 't5-test-child', 'is_active' => true, 'parent_id' => $nuts->id]);
         $this->dates->product->forceFill(['category_id' => $child->id])->save();
-        $this->get("/products/stock?category={$nuts->id}")->assertSee($name); // a sub-category's products come with it
+        $this->get("/products/stock?category={$nuts->id}")->assertSee($name)->assertDontSee('T5 TEST Child'); // a sub-category's products come with it; the list has main ones only
+        $this->get("/products/stock?category={$child->id}")->assertSee($name)->assertDontSee('>Clear<', false); // a sub-category picked by hand is not kept
         $this->dates->product->forceFill(['category_id' => $other->id])->save();
         $this->get('/products/stock?category=')->assertSee($name)->assertDontSee('>Clear<', false); // All categories: forgotten
         $this->get("/products/stock?category={$nuts->id}");

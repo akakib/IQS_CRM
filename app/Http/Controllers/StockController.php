@@ -43,7 +43,8 @@ class StockController extends Controller
                 $picked > 0 ? $request->session()->put('stock.category', $picked) : $request->session()->forget('stock.category');
             }
             $category = $request->session()->get('stock.category');
-            $categories = Category::where('is_active', true)->orderBy('name')->pluck('name', 'id')->all();
+            // Only the main categories, as on the website menu (owner 2026-12-21); a main one brings its sub-categories' products.
+            $categories = Category::where('is_active', true)->whereNull('parent_id')->orderBy('name')->pluck('name', 'id')->all();
             if ($category && ! isset($categories[$category])) {
                 $request->session()->forget('stock.category'); // stopped or gone since
                 $category = null;

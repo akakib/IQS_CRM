@@ -28,7 +28,7 @@ class RefundController extends Controller
         $owed = DB::table('orders as o')->where('o.refund_due', '>', 0)
             ->when($q !== '', fn ($w) => $w->where(fn ($s) => \App\Support\Phone::orWhereOrder($s->where('o.order_no', strtoupper($q)), $digits)))
             ->orderByDesc('o.updated_at')
-            ->select(['o.id', 'o.order_no', 'o.ship_name', 'o.ship_phone', 'o.status_id', 'o.refund_due', 'o.advance_verified', 'o.customer_id', 'o.updated_at']);
+            ->select(['o.id', 'o.order_no', 'o.ship_name', 'o.ship_phone', 'o.status_id', 'o.refund_due', 'o.advance_verified', 'o.customer_id', 'o.updated_at', 'o.exchange_of_id']);
         $done = DB::table('order_payments as p')->join('orders as o', 'o.id', '=', 'p.order_id')->join('payment_methods as m', 'm.id', '=', 'p.method_id')
             ->leftJoin('users as u', 'u.id', '=', 'p.created_by')->where('p.payment_type', 'refund')
             ->when($q !== '', fn ($w) => $w->where(fn ($s) => \App\Support\Phone::orWhereOrder($s->where('o.order_no', strtoupper($q))->orWhere('p.transaction_id', $q), $digits)))
@@ -38,7 +38,7 @@ class RefundController extends Controller
         return view('payments.refunds', [
             'list' => $list, 'tab' => $tab,
             'rows' => ($tab === 'done' ? $done : $owed)->paginate($list->perPage)->withQueryString(),
-            'owedCount' => DB::table('orders')->where('refund_due', '>', 0)->selectRaw('COUNT(*) as n, COALESCE(SUM(refund_due), 0) as total')->first(),
+            'owedCount' => DB::table('orders')->where('refund_due', '>', 0)->tap(fn ($q) => \App\Services\Orders\RefundService::whereReady($q))->selectRaw('COUNT(*) as n, COALESCE(SUM(refund_due), 0) as total')->first(),
             'methods' => DB::table('payment_methods')->where('is_active', true)->orderBy('id')->pluck('name', 'id')->all(),
             'statuses' => \App\Models\OrderStatus::map(),
         ]);

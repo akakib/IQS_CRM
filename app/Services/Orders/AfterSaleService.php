@@ -401,9 +401,10 @@ class AfterSaleService
         $asker = User::find($case->requested_by) ?? $by;
         // From before T5 CRM: the one stand-in line goes on as 1 piece at the price asked for, until the real products replace it.
         $oldParcel = $lines->count() === 1 && self::hasStandInItem($order->id);
-        $extra = array_map(fn ($e) => ['variant_id' => (int) $e['variant_id'], 'qty' => (float) $e['qty']], json_decode((string) ($case->extra_items ?? ''), true) ?: []);
+        // The price kept from the ask (none on an ask from before 2026-12-22: today's price).
+        $extra = array_map(fn ($e) => ['variant_id' => (int) $e['variant_id'], 'qty' => (float) $e['qty'], 'unit_price' => $e['unit_price'] ?? null], json_decode((string) ($case->extra_items ?? ''), true) ?: []);
         // A different item picked in the popup: it goes on the new order at today's price, and the pieces' worth pays for it.
-        $instead = array_map(fn ($e) => ['variant_id' => (int) $e['variant_id'], 'qty' => (float) $e['qty']], json_decode((string) ($case->instead_items ?? ''), true) ?: []);
+        $instead = array_map(fn ($e) => ['variant_id' => (int) $e['variant_id'], 'qty' => (float) $e['qty'], 'unit_price' => $e['unit_price'] ?? null], json_decode((string) ($case->instead_items ?? ''), true) ?: []);
         $new = $this->orders->create([
             'channel' => $order->channel, 'chat_channel_id' => $order->chat_channel_id, 'phone' => $order->ship_phone, 'alt_phone' => $order->ship_alt_phone,
             'name' => $order->ship_name, 'address_line' => $order->ship_address, 'district' => $order->ship_district, 'thana' => $order->ship_thana,
@@ -456,10 +457,10 @@ class AfterSaleService
     }
 
     /**
-     * More items bought with an exchange: real products, not out of stock, each once.
+     * More items bought with an exchange: real products, not out of stock, each once, at today's price.
      *
      * @param  array<int, array{variant_id: mixed, qty: mixed}>  $rows
-     * @return list<array{variant_id: int, qty: float}>
+     * @return list<array{variant_id: int, qty: float, unit_price: float}>
      */
     private function extraItems(array $rows): array
     {
@@ -475,6 +476,9 @@ class AfterSaleService
         }
         $variants = DB::table('product_variants as v')->join('products as p', 'p.id', '=', 'v.product_id')->whereIn('v.id', array_keys($want))
             ->get(['v.id', 'v.availability_status', 'p.status', 'p.name', 'v.name as variant'])->keyBy('id');
+        // Today's price, kept with the ask: a manager approving later puts the same price on the new order (owner 2026-12-22).
+        $online = DB::table('price_lists')->where('system_key', 'online')->value('id');
+        $prices = \App\Models\VariantPrice::where('price_list_id', $online)->whereIn('variant_id', array_keys($want))->get()->keyBy('variant_id');
         foreach (array_keys($want) as $id) {
             $v = $variants[$id] ?? null;
             if (! $v || $v->status !== 'active') {
@@ -485,7 +489,7 @@ class AfterSaleService
             }
         }
 
-        return array_map(fn ($id) => ['variant_id' => $id, 'qty' => $want[$id]], array_keys($want));
+        return array_map(fn ($id) => ['variant_id' => $id, 'qty' => $want[$id], 'unit_price' => (float) ($prices[$id]?->effective() ?? 0)], array_keys($want));
     }
 
     public function exchangeMethodId(): int

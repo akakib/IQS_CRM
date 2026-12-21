@@ -3,6 +3,7 @@
 namespace App\Services\Orders;
 
 use App\Models\Order;
+use App\Models\OrderStatus;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -107,9 +108,30 @@ class RefundService
         return (int) DB::table('payment_methods')->where('system_key', 'credit')->value('id');
     }
 
+    /**
+     * An exchange parcel still on its way (owner 2026-12-22): what the customer gets back for a cheaper item waits until
+     * they have the new parcel (and the rider brought the old piece). Cancelled or returned, it is owed at once as before.
+     */
+    public static function waitsForDelivery(object $order): bool
+    {
+        return $order->exchange_of_id && ! in_array(OrderStatus::map()[$order->status_id]['key'] ?? null, self::DONE, true);
+    }
+
+    /** The same for a list: orders whose money may be given back now. */
+    public static function whereReady(\Illuminate\Database\Query\Builder|\Illuminate\Database\Eloquent\Builder $q, string $alias = ''): void
+    {
+        $p = $alias ? $alias.'.' : '';
+        $q->where(fn ($w) => $w->whereNull($p.'exchange_of_id')->orWhereIn($p.'status_id', OrderStatus::idsFor(self::DONE)));
+    }
+
+    private const DONE = ['delivered', 'partial_delivered', 'cancelled', 'returned'];
+
     private function locked(Order $order, float $amount): Order
     {
         $order = Order::whereKey($order->id)->lockForUpdate()->firstOrFail();
+        if (self::waitsForDelivery($order)) {
+            throw ValidationException::withMessages(['amount' => __(':no is an exchange parcel not delivered yet: give the money back once the customer has it.', ['no' => $order->order_no])]);
+        }
         if ($amount <= 0 || round($amount, 2) > round((float) $order->refund_due, 2)) {
             throw ValidationException::withMessages(['amount' => __('Owed on this order: ৳:a.', ['a' => number_format((float) $order->refund_due, 2)])]);
         }

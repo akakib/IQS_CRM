@@ -225,7 +225,7 @@
                                             <div class="space-y-1">
                                                 <p class="flex justify-between text-gray-600"><span>{{ __('New items') }}</span><span class="tabular-nums">৳<span x-text="money(extraTotal)"></span></span></p>
                                                 <p class="flex justify-between text-gray-600"><span>{{ __('Pieces given back pay') }}</span><span class="tabular-nums">৳<span x-text="money(credit)"></span></span></p>
-                                                <p x-show="diff < 0" class="flex justify-between font-medium text-green-700"><span>{{ __('Customer gets back') }}</span><span class="tabular-nums">৳<span x-text="money(-diff)"></span></span></p>
+                                                <p x-show="diff < 0" class="flex justify-between font-medium text-green-700"><span>{{ __('Customer gets back, after delivery') }}</span><span class="tabular-nums">৳<span x-text="money(-diff)"></span></span></p>
                                             </div>
                                         </template>
                                         <p class="flex justify-between text-gray-600"><span>{{ __('Delivery') }}</span><span class="tabular-nums" x-text="wePay ? @js(__('Free')) : '৳' + money(newDelivery)"></span></p>

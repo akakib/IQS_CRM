@@ -263,12 +263,13 @@ class AfterSaleCornerTest extends TestCase
         $x = $swap($x, 'E');
         $this->assertEquals([70, 870, 370], [(float) $x->delivery_charge, (float) $x->grand_total, (float) $x->cod_amount]);
 
-        // The 300 difference was given back, then the parcel was cancelled before it left: that 300 stays off the first order.
+        // The 300 difference cannot go back before the parcel is delivered (owner 2026-12-22); cancelled before it left,
+        // nothing was given, so the whole 500 is open again on the first order.
         $o = $this->delivered();
         $x = $swap($this->exchange($o, ['A'], ['change_items' => 1]), 'D');
-        $this->actingAs($this->manager)->post(route('refunds.refund', $x), ['amount' => 300, 'method_id' => (int) DB::table('payment_methods')->where('system_key', 'bkash')->value('id'), 'transaction_id' => 'T5TEST02'])->assertSessionHas('success');
+        $this->actingAs($this->manager)->post(route('refunds.refund', $x), ['amount' => 300, 'method_id' => (int) DB::table('payment_methods')->where('system_key', 'bkash')->value('id'), 'transaction_id' => 'T5TEST02'])->assertSessionHasErrors('amount');
         $this->cancel($x);
-        $this->assertEquals([0.0, 1170.0], [(float) $x->fresh()->refund_due, $this->left($o)]);
+        $this->assertEquals([0.0, 1470.0], [(float) $x->fresh()->refund_due, $this->left($o)]);
     }
 
     public function test_an_exchange_into_a_pre_order_item_waits_in_pre_order_and_goes_when_its_stock_arrives(): void
@@ -356,6 +357,74 @@ class AfterSaleCornerTest extends TestCase
         $this->assertEquals([400, 0, 100], [(float) $x->fresh()->grand_total, (float) $x->fresh()->cod_amount, (float) $x->fresh()->refund_due]);
     }
 
+    public function test_money_back_on_a_cheaper_exchange_waits_until_the_new_parcel_is_delivered(): void
+    {
+        // Owner 2026-12-22: A 500 given back for D 200. The 300 is owed, but only once the customer has the new parcel.
+        $o = $this->delivered();
+        $x = $this->exchange($o, ['A'], ['change_items' => 1, 'instead' => [['variant_id' => $this->v['D']->id, 'qty' => 1]]]);
+        $this->assertEquals(300, (float) $x->refund_due);
+        $this->assertTrue(RefundService::waitsForDelivery($x));
+
+        // Refunds: listed with a note, not counted as owed, and the server refuses both ways in words.
+        $page = $this->actingAs($this->manager)->get(route('refunds.index'))->assertOk();
+        $page->assertSee($x->order_no)->assertSee('Exchange parcel not delivered yet');
+        $this->assertSame(0, (int) $page->viewData('owedCount')->n);
+        $this->actingAs($this->manager)->post(route('refunds.refund', $x), ['amount' => 300, 'method_id' => (int) DB::table('payment_methods')->value('id')])
+            ->assertSessionHasErrors(['amount' => $x->order_no.' is an exchange parcel not delivered yet: give the money back once the customer has it.']);
+        $this->actingAs($this->manager)->post(route('refunds.credit', $x), ['amount' => 300])->assertSessionHasErrors('amount');
+        $this->assertSame(0, DB::table('order_payments')->where('order_id', $x->id)->where('payment_type', 'refund')->count());
+
+        // Delivered: now it can go back.
+        $x->forceFill(['status_id' => OrderStatus::idFor('delivered')])->save();
+        $this->assertFalse(RefundService::waitsForDelivery($x->fresh()));
+        $this->assertSame(1, (int) $this->actingAs($this->manager)->get(route('refunds.index'))->viewData('owedCount')->n);
+        $this->actingAs($this->manager)->post(route('refunds.refund', $x), ['amount' => 300, 'method_id' => (int) DB::table('payment_methods')->value('id')])->assertSessionHasNoErrors();
+        $this->assertEquals(0, (float) $x->fresh()->refund_due);
+
+        // An ordinary order that was paid and cancelled is owed at once, as before.
+        $this->assertFalse(RefundService::waitsForDelivery($o->fresh()));
+    }
+
+    public function test_a_manager_approving_later_keeps_the_price_asked_and_an_item_gone_out_of_stock_waits_instead_of_blocking(): void
+    {
+        $key = fn (Order $x) => OrderStatus::map()[$x->fresh()->status_id]['key'];
+        $online = (int) DB::table('price_lists')->where('system_key', 'online')->value('id');
+        $ask = function (Order $o, array $more = []) {
+            $this->actingAs($this->agent)->post(route('after-sales.ask', $o), $more + ['kind' => 'exchange', 'reason' => 'problem', 'item_back' => 'back', 'note' => 'T5 TEST',
+                'we_pay_delivery' => 1, 'change_items' => 1, 'items' => $this->lines($o, ['A']), 'instead' => [['variant_id' => $this->v['D']->id, 'qty' => 1]]])->assertSessionHasNoErrors();
+
+            return (int) DB::table('after_sales')->where('order_id', $o->id)->latest('id')->value('id');
+        };
+
+        // The price goes up between the ask and the approval: the new order keeps the price the customer was told.
+        $o = $this->delivered();
+        $id = $ask($o, ['extra' => [['variant_id' => $this->v['C']->id, 'qty' => 1]]]);
+        DB::table('variant_prices')->where('price_list_id', $online)->whereIn('variant_id', [$this->v['D']->id, $this->v['C']->id])->update(['regular_price' => 999, 'sale_price' => null]);
+        $x = $this->svc->decide($id, true, $this->manager);
+        $this->assertEquals([200.0], DB::table('order_items')->where('order_id', $x->id)->pluck('unit_price')->map(fn ($p) => (float) $p)->all());
+        $this->assertEquals([200, 0, 300], [(float) $x->fresh()->grand_total, (float) $x->fresh()->cod_amount, (float) $x->fresh()->refund_due]);
+
+        // Not ticked 'different item': the extra item keeps its asked price too.
+        $o = $this->delivered();
+        DB::table('variant_prices')->where('price_list_id', $online)->where('variant_id', $this->v['C']->id)->update(['regular_price' => 300]);
+        $this->actingAs($this->agent)->post(route('after-sales.ask', $o), ['kind' => 'exchange', 'reason' => 'problem', 'item_back' => 'back', 'note' => 'T5 TEST',
+            'we_pay_delivery' => 1, 'items' => $this->lines($o, ['A']), 'extra' => [['variant_id' => $this->v['C']->id, 'qty' => 1]]])->assertSessionHasNoErrors();
+        $id = (int) DB::table('after_sales')->where('order_id', $o->id)->value('id');
+        DB::table('variant_prices')->where('price_list_id', $online)->where('variant_id', $this->v['C']->id)->update(['regular_price' => 999]);
+        $x = $this->svc->decide($id, true, $this->manager);
+        $this->assertEquals(300.0, (float) DB::table('order_items')->where('order_id', $x->id)->where('variant_id', $this->v['C']->id)->value('unit_price'));
+        $this->assertEquals(300, (float) $x->fresh()->cod_amount);
+
+        // The item goes out of stock before the approval: the approval still makes the order, which waits for the item.
+        $o = $this->delivered();
+        DB::table('variant_prices')->where('price_list_id', $online)->where('variant_id', $this->v['D']->id)->update(['regular_price' => 200]);
+        $id = $ask($o);
+        $this->v['D']->forceFill(['availability_status' => 'out_of_stock'])->save();
+        $x = $this->svc->decide($id, true, $this->manager);
+        $this->assertNotNull($x);
+        $this->assertContains($key($x), ['hold', 'record_verified']);
+        $this->assertNotContains($key($x), ['confirmed', 'ready_for_packaging']); // never booked without the item
+    }
     public function test_an_exchange_can_take_more_items_and_the_customer_pays_only_the_extra(): void
     {
         // Owner 2026-12-08 (IQ11741): pieces with a problem come back, and the customer buys one more of A while on

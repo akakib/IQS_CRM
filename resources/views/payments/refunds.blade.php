@@ -32,6 +32,10 @@
                         <p class="text-xs text-gray-500"><span class="font-mono">{{ $o->ship_phone }}</span> · {{ __($statuses[$o->status_id]['name'] ?? '') }} · {{ __('paid ৳:a', ['a' => number_format((float) $o->advance_verified)]) }}</p>
                     </div>
                     <p class="text-lg font-semibold tabular-nums text-red-700">৳{{ number_format((float) $o->refund_due) }}</p>
+                    @if (\App\Services\Orders\RefundService::waitsForDelivery($o))
+                        {{-- An exchange parcel on its way: the money goes back once the customer has it (owner 2026-12-22). --}}
+                        <p class="rounded-lg bg-amber-50 px-3 py-1.5 text-xs text-amber-800 sm:max-w-56">{{ __('Exchange parcel not delivered yet: give it back once the customer has it.') }}</p>
+                    @else
                     <div class="flex gap-2">
                         <x-button type="button" size="sm" @click="$dispatch('open-modal', 'refund-{{ $o->id }}')">{{ __('Give back') }}</x-button>
                         @if ($o->customer_id)
@@ -40,6 +44,7 @@
                             </form>
                         @endif
                     </div>
+                    @endif
                 </div>
 
                 <x-modal :id="'refund-'.$o->id" :title="__('Give back on :no', ['no' => $o->order_no])" persistent>

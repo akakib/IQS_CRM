@@ -231,6 +231,153 @@ class PreorderTabTest extends TestCase
         $this->assertContains($key($c), ['confirmed', 'ready_for_packaging']);
     }
 
+    /** @return array{0: Product, 1: ProductVariant, 2: ProductVariant, 3: ProductVariant} a product in pieces with sizes 100 g, 250 g, 500 g, all Pre-order */
+    private function threeSizes(): array
+    {
+        $product = Product::factory()->withVariant(300, ['sku' => 'T5TEST-CH100', 'name' => '100 g'])->create(['name' => 'T5 TEST Choco']);
+        $small = ProductVariant::firstWhere('sku', 'T5TEST-CH100');
+        $online = DB::table('price_lists')->where('system_key', 'online')->value('id');
+        [$mid, $big] = collect(['250 g' => 'T5TEST-CH250', '500 g' => 'T5TEST-CH500'])->map(function ($sku, $name) use ($product, $online) {
+            $v = ProductVariant::create(['product_id' => $product->id, 'sku' => $sku, 'name' => $name, 'unit' => 'pcs', 'pack_qty' => 1,
+                'search_text' => ProductVariant::searchTextFor($product->name, $name, $sku)]);
+            DB::table('variant_prices')->insert(['variant_id' => $v->id, 'price_list_id' => $online, 'regular_price' => 500]);
+
+            return $v;
+        })->values()->all();
+        foreach ([$small, $mid, $big] as $v) {
+            $v->update(['availability_status' => 'backorder', 'backorder_limit_qty' => 100]);
+        }
+
+        return [$product, $small, $mid, $big];
+    }
+
+    /** @param array<int, float> $items variant => qty */
+    private function sizeOrder(string $phone, array $items): Order
+    {
+        $order = app(OrderService::class)->create([
+            'channel' => 'messenger', 'phone' => $phone, 'name' => 'T5 TEST Buyer', 'address_line' => 'Road 1', 'thana' => 'Mirpur',
+            'zone_id' => DB::table('delivery_zones')->where('system_key', 'inside_dhaka')->value('id'),
+            'items' => collect($items)->map(fn ($q, $v) => ['variant_id' => $v, 'qty' => $q])->values()->all(),
+        ], $this->owner());
+        app(OrderStateMachine::class)->transition($order->fresh(), 'record_verified', null, 'system');
+        app(OrderStateMachine::class)->transition($order->fresh(), 'confirmed', null, 'system');
+
+        return $order->fresh();
+    }
+
+    private function statusOf(Order $o): string
+    {
+        return OrderStatus::map()[$o->fresh()->status_id]['key'];
+    }
+
+    public function test_stock_arrived_by_size_refuses_every_wrong_ask_and_moves_nothing(): void
+    {
+        [$product, $small, $mid, $big] = $this->threeSizes();
+        $a = $this->sizeOrder('01712345691', [$mid->id => 2]);
+        $b = $this->sizeOrder('01712345692', [$big->id => 3]);
+        $this->actingAs($this->owner());
+        $url = '/desk/stock-arrived/'.$product->id;
+        $taken = $mid->fresh()->backorder_taken_qty;
+
+        $this->post($url, ['orders' => [$a->id]])->assertSessionHasErrors('came');                                     // no size ticked
+        $this->post($url, ['came' => [$mid->id => 0], 'orders' => [$a->id]])->assertSessionHasErrors('came.'.$mid->id); // nothing came
+        $this->post($url, ['came' => [$mid->id => 5, $big->id => 2], 'orders' => [$a->id, $b->id]])->assertSessionHasErrors('came'); // 500 g short, 250 g fine
+        $this->post($url, ['came' => [$mid->id => 5], 'orders' => [$a->id], 'in_stock' => [$big->id]])->assertSessionHasErrors('in_stock'); // In stock of a size that did not come
+        $this->post($url, ['came' => [$mid->id => 5], 'orders' => [$a->id], 'left' => [$mid->id => 3]])->assertSessionHasErrors('left'); // left without In stock
+        $this->post($url, ['came' => [$mid->id => 5], 'orders' => [$a->id], 'in_stock' => [$mid->id], 'left' => [$mid->id => -1]])->assertSessionHasErrors('left.'.$mid->id);
+        $this->post($url, ['came' => [$mid->id => 5]])->assertSessionHasErrors('orders');                               // nobody ticked, nothing made In stock
+        $this->post($url, ['came' => [9999999 => 5], 'orders' => [$a->id]])->assertSessionHasErrors('came');            // not a size of it
+        $other = ProductVariant::firstWhere('sku', 'T5TEST-DATE');
+        $this->post($url, ['came' => [$other->id => 5], 'orders' => [$a->id]])->assertSessionHasErrors('came');         // another product's size
+        // Someone made the size In stock meanwhile: the old popup is refused.
+        $big->update(['availability_status' => 'in_stock']);
+        $this->post($url, ['came' => [$big->id => 3], 'orders' => [$b->id]])->assertSessionHasErrors('came');
+        $big->update(['availability_status' => 'backorder']);
+
+        foreach ([$a, $b] as $o) {
+            $this->assertSame('hold', $this->statusOf($o));
+        }
+        $this->assertSame($taken, $mid->fresh()->backorder_taken_qty);
+        $this->assertSame(0, DB::table('order_items')->whereNotNull('stock_arrived_at')->count());
+        $this->assertSame(0, DB::table('restock_releases')->count());
+        $this->assertSame('backorder', $mid->fresh()->availability_status);
+    }
+
+    public function test_how_many_left_counts_the_size_and_packing_takes_it_out_of_stock(): void
+    {
+        [$product, $small, $mid, $big] = $this->threeSizes();
+        $a = $this->sizeOrder('01712345691', [$mid->id => 2]);
+        $b = $this->sizeOrder('01712345692', [$mid->id => 1, $small->id => 1]); // still waits for 100 g
+        $c = $this->sizeOrder('01712345693', [$mid->id => 1]);                 // not ticked, goes by In stock
+        $this->actingAs($this->owner());
+
+        // 5 came, a and b ticked, In stock with 1 left: the count is 1 + what a, b and c take (4).
+        $this->post('/desk/stock-arrived/'.$product->id, ['came' => [$mid->id => 5], 'orders' => [$a->id, $b->id], 'in_stock' => [$mid->id], 'left' => [$mid->id => 1]])
+            ->assertSessionHasNoErrors()->assertSessionHas('success', fn ($m) => str_contains($m, 'In stock again: 250 g') && str_contains($m, '1 more order waiting for it went too'));
+        $this->assertEquals(5.000, $mid->fresh()->stock_qty);
+        $this->assertSame('in_stock', $mid->fresh()->availability_status);
+        $this->assertSame('backorder', $small->fresh()->availability_status);
+        $this->assertSame('hold', $this->statusOf($b));
+        $this->assertContains($this->statusOf($c), ['confirmed', 'ready_for_packaging']);
+
+        // Packing a and c takes 3; 2 left (b's one and the spare), still In stock.
+        $stock = app(\App\Services\Catalog\StockService::class);
+        foreach ([$a, $c] as $o) {
+            $stock->settleOrder($o->fresh(), $stock->itemsOf($o->fresh()), 'unpacked', $this->owner());
+        }
+        $this->assertEquals(2.000, $mid->fresh()->stock_qty);
+        $this->assertSame('in_stock', $mid->fresh()->availability_status);
+
+        // A new order takes the spare, then b is packed when its 100 g comes: 0 left, Out of stock by itself.
+        $d = $this->sizeOrder('01712345694', [$mid->id => 1]);
+        $stock->settleOrder($d->fresh(), $stock->itemsOf($d->fresh()), 'unpacked', $this->owner());
+        $this->post('/desk/stock-arrived/'.$product->id, ['came' => [$small->id => 1], 'orders' => [$b->id]])->assertSessionHasNoErrors();
+        $stock->settleOrder($b->fresh(), $stock->itemsOf($b->fresh()), 'unpacked', $this->owner());
+        $this->assertEquals(0.000, $mid->fresh()->stock_qty);
+        $this->assertSame('out_of_stock', $mid->fresh()->availability_status);
+
+        // A size that takes its stock from another size has no count of its own: refused, nothing moves.
+        [$p2] = [Product::factory()->withVariant(100, ['sku' => 'T5TEST-BOX', 'name' => 'Box of 10'])->create(['name' => 'T5 TEST Box'])];
+        $box = ProductVariant::firstWhere('sku', 'T5TEST-BOX');
+        $one = ProductVariant::create(['product_id' => $p2->id, 'sku' => 'T5TEST-ONE', 'name' => 'Single', 'unit' => 'pcs', 'pack_qty' => 1,
+            'stock_of_variant_id' => $box->id, 'stock_units' => 0.1, 'search_text' => 'single']);
+        DB::table('variant_prices')->insert(['variant_id' => $one->id, 'price_list_id' => DB::table('price_lists')->where('system_key', 'online')->value('id'), 'regular_price' => 12]);
+        $one->update(['availability_status' => 'backorder', 'backorder_limit_qty' => 100]);
+        $e = $this->sizeOrder('01712345695', [$one->id => 2]);
+        $this->post('/desk/stock-arrived/'.$p2->id, ['came' => [$one->id => 5], 'orders' => [$e->id], 'in_stock' => [$one->id], 'left' => [$one->id => 3]])->assertSessionHasErrors('left');
+        $this->assertSame('hold', $this->statusOf($e));
+        $this->assertSame('backorder', $one->fresh()->availability_status);
+        // Without how many left it goes, the shelf of the box gets what came (5 singles = half a box).
+        DB::table('product_variants')->where('id', $box->id)->update(['stock_qty' => 1]);
+        $this->post('/desk/stock-arrived/'.$p2->id, ['came' => [$one->id => 5], 'orders' => [$e->id]])->assertSessionHasNoErrors();
+        $this->assertEquals(1.500, $box->fresh()->stock_qty);
+    }
+
+    public function test_a_size_nobody_waits_for_can_be_made_in_stock_and_a_booked_parcel_goes_back_to_packing(): void
+    {
+        [$product, $small, $mid, $big] = $this->threeSizes();
+        $a = $this->sizeOrder('01712345691', [$mid->id => 1]);
+        $this->actingAs($this->owner());
+        $page = $this->get('/desk?tab=preorder&product='.$product->id)->assertOk()->assertSee('nobody waits');
+
+        // 500 g came, nobody waits for it, ticked In stock: done, a keeps waiting for 250 g.
+        $this->post('/desk/stock-arrived/'.$product->id, ['came' => [$big->id => 6], 'in_stock' => [$big->id], 'left' => [$big->id => 6]])->assertSessionHasNoErrors();
+        $this->assertSame('in_stock', $big->fresh()->availability_status);
+        $this->assertEquals(6.000, $big->fresh()->stock_qty);
+        $this->assertSame('hold', $this->statusOf($a));
+
+        // A booked parcel a packer set aside for 250 g goes back to packing; one that waited 9 days is called first.
+        $ship = DB::table('shipments')->insertGetId(['order_id' => $a->id, 'courier' => 'steadfast', 'consignment_id' => 'T5TEST9', 'cod_amount' => 0, 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('orders')->where('id', $a->id)->update(['active_shipment_id' => $ship, 'packaging_sent_at' => now()]);
+        $old = $this->sizeOrder('01712345692', [$mid->id => 1]);
+        DB::table('orders')->where('id', $old->id)->update(['created_at' => now()->subDays(9)]);
+        $this->post('/desk/stock-arrived/'.$product->id, ['came' => [$mid->id => 2], 'orders' => [$a->id, $old->id]])->assertSessionHasNoErrors();
+        $this->assertSame('ready_for_packaging', $this->statusOf($a));
+        $this->assertSame('record_verified', $this->statusOf($old));
+        $this->assertSame('backorder', $mid->fresh()->availability_status); // not ticked In stock
+        $this->assertSame('0.000', $mid->fresh()->backorder_taken_qty);      // their pre-order limit given back
+    }
+
     public function test_a_new_item_date_moves_the_waiting_orders_and_tells_their_moderator_once(): void
     {
         $order = $this->preorder('01712345671', 2);

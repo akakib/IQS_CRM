@@ -463,8 +463,9 @@ class DeskController extends Controller
             'came' => ['required', 'array', 'max:50'], 'came.*' => ['required', 'numeric', 'min:0.001', 'max:1000000'],
             'orders' => ['nullable', 'array', 'max:2000'], 'orders.*' => ['integer'],
             'in_stock' => ['nullable', 'array', 'max:50'], 'in_stock.*' => ['integer'],
+            'left' => ['nullable', 'array', 'max:50'], 'left.*' => ['nullable', 'numeric', 'min:0', 'max:1000000'],
         ], ['came.required' => __('Tick the sizes that came and write how much of each.')]);
-        $out = app(\App\Services\Orders\StockArrival::class)->release($product, $data['came'], $data['orders'] ?? [], $request->user(), $data['in_stock'] ?? []);
+        $out = app(\App\Services\Orders\StockArrival::class)->release($product, $data['came'], $data['orders'] ?? [], $request->user(), $data['in_stock'] ?? [], $data['left'] ?? []);
         $parts = array_filter([
             $out['released'] ? __(':n to booking', ['n' => count($out['released'])]) : null,
             $out['called'] ? __(':n to Call first (waited 7 days or more)', ['n' => count($out['called'])]) : null,

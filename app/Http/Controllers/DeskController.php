@@ -683,7 +683,7 @@ class DeskController extends Controller
             // The one duplicate rule (OrderService::openDuplicateOf), read from the list already loaded: open, inside the Settings window.
             'openDuplicates' => $duplicates->filter(fn ($d) => ! (OrderStatus::map()[$d->status_id]['final'] ?? false) && OrderStatus::map()[$d->status_id]['key'] !== 'cancelled'
                 && $d->created_at >= now()->subHours((int) settings('orders.duplicate_window_hours'))->toDateTimeString())->take(1)->values(),
-            'parcel' => $parcel = $order->active_shipment_id ? DB::table('shipments')->where('id', $order->active_shipment_id)->first(['consignment_id', 'courier', 'courier_status']) : null,
+            'parcel' => $parcel = $order->active_shipment_id ? DB::table('shipments')->where('id', $order->active_shipment_id)->first(['consignment_id', 'courier', 'courier_status', 'collected_amount', 'final_at', 'created_at']) : null,
             'consignment' => $parcel?->consignment_id,
         ];
     }

@@ -568,7 +568,14 @@
                             // Already paid (advance or website gateway): shown with its TrxID on both layouts. One query, the open order only.
                             $paid = \Illuminate\Support\Facades\DB::table('order_payments as p')->join('payment_methods as m', 'm.id', '=', 'p.method_id')
                                 ->where('p.order_id', $order->id)->where('p.payment_type', 'advance')->where('p.status', '!=', 'rejected')
-                                ->orderBy('p.id')->get(['p.amount', 'p.transaction_id', 'p.status', 'm.name as method']);
+                                ->orderBy('p.id')->get(['p.amount', 'p.transaction_id', 'p.status', 'm.name as method', 'p.created_at']);
+                            // Delivered, but the courier collected less than the COD (COD changed in the courier's panel, money sent
+                            // another way, IQ13388): said in red until a checked payment made after booking covers the gap.
+                            $parcelOut = $detail['parcel'] ?? null;
+                            $codGap = $parcelOut && $parcelOut->final_at && $parcelOut->collected_amount !== null
+                                && \App\Models\OrderStatus::map()[$order->status_id]['key'] === 'delivered'
+                                ? round((float) $order->cod_amount - (float) $parcelOut->collected_amount) : 0;
+                            $codGapPaid = $codGap >= 1 ? (float) $paid->where('status', 'verified')->where('created_at', '>', $parcelOut->created_at)->sum('amount') : 0;
                         @endphp
                         <div class="rounded-xl border border-gray-200 bg-white p-4 sm:hidden">
                             <div class="flex justify-between gap-3">
@@ -588,6 +595,7 @@
                                 <div class="shrink-0 text-right">
                                     <p class="text-xl font-semibold tabular-nums text-gray-900">{{ $money($order->grand_total) }}</p>
                                     <p class="text-xs font-bold text-gray-500">{{ __('COD :c', ['c' => $money($order->cod_amount)]) }}</p>
+                                    @if ($codGap >= 1)<p class="text-xs font-semibold {{ $codGapPaid + 1 > $codGap ? 'text-gray-500' : 'text-red-600' }}">{{ $codGapPaid + 1 > $codGap ? __('Courier collected :a; the rest came by payment', ['a' => $money($parcelOut->collected_amount)]) : __('Courier collected only :a of COD :c. Find where :d went.', ['a' => $money($parcelOut->collected_amount), 'c' => $money($order->cod_amount), 'd' => $money($codGap - $codGapPaid)]) }}</p>@endif
                                     <p class="text-xs font-bold text-gray-500">{{ __('delivery :d', ['d' => $money($order->delivery_charge)]) }}</p>
                                 </div>
                             </div>
@@ -668,6 +676,7 @@
                             <div class="shrink-0 text-right">
                                 <p class="text-xl font-semibold tabular-nums text-gray-900 sm:text-2xl">{{ $money($order->grand_total) }}</p>
                                 <p class="text-xs font-bold text-gray-500">{{ __('COD :c · delivery :d', ['c' => $money($order->cod_amount), 'd' => $money($order->delivery_charge)]) }}</p>
+                                @if ($codGap >= 1)<p class="text-xs font-semibold {{ $codGapPaid + 1 > $codGap ? 'text-gray-500' : 'text-red-600' }}">{{ $codGapPaid + 1 > $codGap ? __('Courier collected :a; the rest came by payment', ['a' => $money($parcelOut->collected_amount)]) : __('Courier collected only :a of COD :c. Find where :d went.', ['a' => $money($parcelOut->collected_amount), 'c' => $money($order->cod_amount), 'd' => $money($codGap - $codGapPaid)]) }}</p>@endif
                                 {{-- Booked by mistake, wider screens: beside Give to someone when that bar shows, else here, under the amount. Phone: in the courier box below. --}}
                                 @unless ($reassign)<x-take-back :order="$order" class="mt-2 flex justify-end text-left" /><x-return-ask :order="$order" mode="button" class="mt-2 flex justify-end text-left" />@endunless
                                 <x-after-sale :order="$order" class="mt-2 text-right" />

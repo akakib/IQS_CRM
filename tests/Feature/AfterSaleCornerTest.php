@@ -123,6 +123,27 @@ class AfterSaleCornerTest extends TestCase
         app(OrderStateMachine::class)->transition($x->fresh(), 'cancelled', $this->manager, 'user', (int) DB::table('status_reasons')->where('reason_type', 'cancel')->value('id'), 'T5 TEST cancel');
     }
 
+    public function test_a_delivered_parcel_the_courier_collected_less_for_says_so_in_red_until_a_payment_covers_it(): void
+    {
+        // IQ13388: the COD was set to 0 in the courier's panel and the rider was to send the money by bKash.
+        $o = $this->delivered();
+        $sid = DB::table('shipments')->insertGetId(['order_id' => $o->id, 'courier' => 'steadfast', 'consignment_id' => 'T5TEST1', 'cod_amount' => $o->cod_amount,
+            'collected_amount' => 0, 'courier_status' => 'delivered', 'is_active' => true, 'final_at' => now(), 'created_at' => now()->subDay(), 'updated_at' => now()]);
+        $o->forceFill(['active_shipment_id' => $sid])->save();
+        $cod = number_format((float) $o->cod_amount);
+        $this->actingAs($this->manager)->get('/desk?order='.$o->id)->assertOk()->assertSee('Courier collected only ৳0 of COD ৳'.$cod.'. Find where ৳'.$cod.' went.');
+
+        // Found in bKash and put on the order, checked: no longer red.
+        $method = (int) DB::table('payment_methods')->where('system_key', 'bkash')->value('id');
+        DB::table('order_payments')->insert(['order_id' => $o->id, 'payment_type' => 'advance', 'method_id' => $method, 'amount' => $o->cod_amount,
+            'status' => 'verified', 'counts_now' => true, 'created_at' => now(), 'updated_at' => now()]);
+        $this->get('/desk?order='.$o->id)->assertOk()->assertDontSee('Find where')->assertSee('Courier collected ৳0; the rest came by payment');
+
+        // A parcel collected in full says nothing.
+        DB::table('shipments')->where('id', $sid)->update(['collected_amount' => $o->cod_amount]);
+        $this->get('/desk?order='.$o->id)->assertOk()->assertDontSee('Courier collected');
+    }
+
     public function test_the_worth_of_exchanged_pieces_cannot_also_be_refunded(): void
     {
         $o = $this->delivered();

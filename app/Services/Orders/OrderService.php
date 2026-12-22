@@ -615,7 +615,11 @@ class OrderService
             $short = $order->stock_waived_at ? [] : $this->stockIssues($order);
             $machine->transition($order, ($this->resumeTarget($order) === 'confirmed' || $called) && ! $duplicate && ! $short ? 'confirmed' : 'record_verified', null, 'rule', null,
                 $duplicate ? __('Advance received. Same customer has :no open: merge or confirm by hand.', ['no' => $duplicate])
-                    : ($short ? __('Advance received, but out of stock: :i. Change the item, hold it, or ask an admin.', ['i' => implode(', ', array_keys($short))]) : __('Advance received')));
+                    : ($short ? (in_array('out_of_stock', $short, true)
+                        ? __('Advance received, but out of stock: :i. Change the item, hold it, or ask an admin.', ['i' => implode(', ', array_keys($short))])
+                        // Only a pre-order item (owner 2026-12-22): one call to say the days, then Confirm puts it in Pre-order.
+                        : __('Advance received. Pre-order item: :i. Tell the customer the days, then Confirm: it waits in Pre-order.', ['i' => implode(', ', array_keys($short))]))
+                    : __('Advance received')));
         }
     }
 

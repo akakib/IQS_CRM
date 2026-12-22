@@ -198,4 +198,19 @@ class Units
     {
         return (int) round(self::measured($unit) ? $qty * self::GRAMS_PER[$unit] : ($weightEach ?? 0) * $qty);
     }
+
+    /**
+     * One piece in grams: its weight when set, else its size when that is in grams (a "250 g" pack with no weight
+     * typed weighs 250 g). 0 = not known. For what waits for stock (kg on the Pre-order tab); delivery keeps weight_g.
+     */
+    public static function pieceGrams(int|float|string|null $weightG, int|float|string|null $sizeQty, ?string $sizeUnit): float
+    {
+        return (float) $weightG > 0 ? (float) $weightG : ($sizeUnit === 'g' && (float) $sizeQty > 0 ? (float) $sizeQty : 0.0);
+    }
+
+    /** The same for a whole order line, in SQL ($i = order_items alias, $v = product_variants alias). */
+    public static function lineGramsSql(string $i, string $v): string
+    {
+        return "(CASE WHEN COALESCE({$i}.weight_g, 0) > 0 THEN {$i}.weight_g WHEN {$v}.size_unit = 'g' AND {$v}.size_qty > 0 THEN {$i}.qty * {$v}.size_qty ELSE 0 END)";
+    }
 }

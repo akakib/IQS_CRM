@@ -256,6 +256,27 @@ class AdvanceHoldTest extends TestCase
         $this->assertTrue(DB::table('order_notes')->where('order_id', $held->id)->where('body', 'like', '%Advance received, but out of stock%')->exists());
     }
 
+    public function test_advance_paid_on_a_pre_order_order_goes_to_call_and_confirm_puts_it_in_pre_order(): void
+    {
+        // Owner 2026-12-22: an order waiting for its advance with a pre-order item: the money in, it comes to Call with
+        // what to tell the customer; after the call Confirm puts it in Pre-order, counted, never booked.
+        $held = $this->web(9);
+        $this->actingAs($this->mod)->post('/desk/next');
+        $this->variant->update(['availability_status' => 'backorder']);
+        $this->post("/orders/{$held->id}/payments", ['called' => 1, 'advance' => ['method_id' => $this->bkash(), 'amount' => (float) $held->advance_required, 'transaction_id' => 'PREPAY1']])
+            ->assertSessionHas('success');
+        $this->assertSame('record_verified', $this->key($held));
+        $this->assertTrue(DB::table('order_notes')->where('order_id', $held->id)->where('body', 'like', '%Advance received. Pre-order item:%Tell the customer the days%')->exists());
+        $this->assertFalse(DB::table('order_notes')->where('order_id', $held->id)->where('body', 'like', '%out of stock%')->exists());
+        $this->get("/desk?tab=call&order={$held->id}")->assertOk()->assertSee('Pre-order order');
+
+        app(OrderStateMachine::class)->transition($held->fresh(), 'confirmed', $this->mod, 'user');
+        $this->assertSame('hold', $this->key($held));
+        $this->assertSame('awaiting_stock', DB::table('status_reasons')->where('id', $held->fresh()->hold_reason_id)->value('system_key'));
+        $this->assertSame(0, DB::table('shipments')->where('order_id', $held->id)->count());
+        $this->assertEquals((float) DB::table('order_items')->where('order_id', $held->id)->where('variant_id', $this->variant->id)->sum('qty'), (float) $this->variant->fresh()->backorder_taken_qty);
+    }
+
     public function test_an_admins_send_without_stock_ends_when_the_items_change(): void
     {
         $order = $this->web(3);

@@ -131,14 +131,16 @@ class DeskService
      */
     public function preorderCards(callable $scope): \Illuminate\Support\Collection
     {
+        $g = \App\Support\Units::lineGramsSql('i', 'v'); // a pack with no weight typed counts by its size (250 g)
+
         return DB::table('order_items as i')->join('orders', 'orders.id', '=', 'i.order_id')
             ->join('product_variants as v', 'v.id', '=', 'i.variant_id')->join('products as p', 'p.id', '=', 'v.product_id')
             ->tap($scope)->where('orders.status_id', OrderStatus::idFor('hold'))->whereIn('orders.hold_reason_id', $this->stockWaitReasonIds())
             ->whereIn('v.availability_status', ['backorder', 'out_of_stock'])->whereNull('i.stock_arrived_at')
             ->groupBy('p.id', 'p.name', 'p.image_url')
-            ->selectRaw('p.id, p.name, p.image_url, COUNT(DISTINCT orders.id) as orders, COALESCE(SUM(i.weight_g), 0) as grams, SUM(i.qty) as qty,
-                COALESCE(SUM(CASE WHEN v.availability_status = \'out_of_stock\' THEN i.weight_g END), 0) as out_grams, SUM(CASE WHEN v.availability_status = \'out_of_stock\' THEN 1 ELSE 0 END) as out_lines,
-                SUM(CASE WHEN COALESCE(i.weight_g, 0) = 0 THEN 1 ELSE 0 END) as unweighed, MAX(v.expected_restock_date) as expected,
+            ->selectRaw('p.id, p.name, p.image_url, COUNT(DISTINCT orders.id) as orders, COALESCE(SUM('.$g.'), 0) as grams, SUM(i.qty) as qty,
+                COALESCE(SUM(CASE WHEN v.availability_status = \'out_of_stock\' THEN '.$g.' END), 0) as out_grams, SUM(CASE WHEN v.availability_status = \'out_of_stock\' THEN 1 ELSE 0 END) as out_lines,
+                SUM(CASE WHEN '.$g.' = 0 THEN 1 ELSE 0 END) as unweighed, MAX(v.expected_restock_date) as expected,
                 MAX(v.backorder_limit_qty) as limit_qty, MAX(v.backorder_taken_qty) as taken_qty,
                 COUNT(DISTINCT CASE WHEN '.OrderService::notToldSql('orders').' THEN orders.id END) as not_told')
             ->orderByRaw('MIN(orders.created_at)')->get();

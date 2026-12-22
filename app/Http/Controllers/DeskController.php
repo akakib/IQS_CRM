@@ -181,9 +181,15 @@ class DeskController extends Controller
         $select[] = "SUM(CASE WHEN moderator_id = ? AND channel = 'web' AND status_id IN (?, ?) THEN 1 ELSE 0 END) as n_active";
         $select[] = 'SUM(CASE WHEN moderator_id = ? AND action_due_at IS NOT NULL THEN 1 ELSE 0 END) as n_timed';
         $bindings = array_merge($bindings, [$user->id, $s('new'), $s('record_verified'), $user->id]);
+        // Speed (owner 2026-12-22): the ended stages count only their dates (today's unless dates or a search are given),
+        // so the old ended orders are not read at all: the open ones, plus the ended ones of those days, through the
+        // (status_id, updated_at) index. The counts are the same as reading every order.
+        $endedIds = [$s('delivered'), $s('partial_delivered'), $s('returned'), $s('cancelled')];
+        $endedDated = $range !== 'open' || $term === '';
         $counts = (array) DB::table('orders')->tap($scope)
-            ->whereIn('status_id', [$s('new'), $s('record_verified'), $s('no_answer'), $s('hold'), $s('confirmed'), ...$packaging,
-                $s('handed_over'), $s('in_transit'), $s('delivered'), $s('partial_delivered'), $s('returned'), $s('cancelled')])
+            ->where(fn ($w) => $w->whereIn('orders.status_id', [$s('new'), $s('record_verified'), $s('no_answer'), $s('hold'), $s('confirmed'), ...$packaging, $s('handed_over'), $s('in_transit')])
+                ->orWhere(fn ($e) => $e->whereIn('orders.status_id', $endedIds)
+                    ->when($endedDated, fn ($d) => $d->whereBetween('orders.updated_at', [$from->toDateTimeString(), $to->copy()->endOfDay()->toDateTimeString()]))))
             ->selectRaw(implode(', ', $select), $bindings)->first();
         $counts = collect($counts)->mapWithKeys(fn ($n, $k) => [substr($k, 2) => (int) $n])->all();
 
@@ -206,7 +212,7 @@ class DeskController extends Controller
         if ($pre) {
             $keep += array_filter(['psort' => $psort === 'oldest' ? null : $psort, 'product' => $preProduct]);
         }
-        $waitingSql = "SELECT COALESCE(SUM(wi.weight_g), 0) FROM order_items wi JOIN product_variants wv ON wv.id = wi.variant_id WHERE wi.order_id = orders.id AND wi.stock_arrived_at IS NULL AND wv.availability_status IN ('backorder', 'out_of_stock')";
+        $waitingSql = 'SELECT COALESCE(SUM('.\App\Support\Units::lineGramsSql('wi', 'wv').'), 0) FROM order_items wi JOIN product_variants wv ON wv.id = wi.variant_id WHERE wi.order_id = orders.id AND wi.stock_arrived_at IS NULL AND wv.availability_status IN (\'backorder\', \'out_of_stock\')';
         $productOf = fn ($q) => $q->whereExists(fn ($e) => $e->from('order_items as fi')->join('product_variants as fv', 'fv.id', '=', 'fi.variant_id')
             ->whereColumn('fi.order_id', 'orders.id')->whereNull('fi.stock_arrived_at')->where('fv.product_id', $preProduct)->whereIn('fv.availability_status', ['backorder', 'out_of_stock']));
         $preCards = $pre ? $this->desk->preorderCards($scope) : collect();

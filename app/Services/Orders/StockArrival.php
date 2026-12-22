@@ -6,6 +6,7 @@ use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Models\User;
 use App\Services\Catalog\ProductService;
+use App\Support\Units;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -33,7 +34,7 @@ class StockArrival
     ) {}
 
     /**
-     * Who waits for this product, with how much each needs of it (grams when every line has a weight, else pieces),
+     * Who waits for this product, with how much each needs of it (grams when every line has a weight or a size in grams, else pieces),
      * per size too: a size that did not come leaves its orders waiting (owner 2026-12-21).
      *
      * @return array{unit: string, rows: Collection, sizes: Collection}
@@ -48,11 +49,11 @@ class StockArrival
                 ->orWhere(fn ($b) => $b->where('o.hold_reason_id', $setAside)->whereNotNull('o.packaging_sent_at')->whereNotNull('o.active_shipment_id')))
             ->whereIn('o.id', DB::table('order_items as x')->join('product_variants as xv', 'xv.id', '=', 'x.variant_id')->where('xv.product_id', $productId)->select('x.order_id'))
             ->get(['o.id', 'o.order_no', 'o.ship_name', 'o.grand_total', 'o.created_at', 'o.hold_reason_id', 'o.hold_expected_date', 'o.active_shipment_id', 'o.packaging_sent_at',
-                'v.product_id', 'v.id as variant_id', 'i.id as line_id', 'i.weight_g', 'i.qty', 'i.name_snapshot']);
+                'v.product_id', 'v.id as variant_id', 'i.id as line_id', DB::raw(Units::lineGramsSql('i', 'v').' as grams'), 'i.qty', 'i.name_snapshot']);
 
         $mine = $lines->where('product_id', $productId);
-        $unit = $mine->isNotEmpty() && $mine->every(fn ($l) => (float) $l->weight_g > 0) ? 'kg' : 'pcs';
-        $amount = fn ($l) => $unit === 'kg' ? (float) $l->weight_g / 1000 : (float) $l->qty;
+        $unit = $mine->isNotEmpty() && $mine->every(fn ($l) => (float) $l->grams > 0) ? 'kg' : 'pcs';
+        $amount = fn ($l) => $unit === 'kg' ? (float) $l->grams / 1000 : (float) $l->qty;
         $pre = $this->desk->preorderReasonId();
         $rows = $lines->groupBy('id')->map(function ($ls) use ($productId, $amount, $pre) {
             $o = $ls->first();
@@ -254,12 +255,13 @@ class StockArrival
             if (! $size) {
                 continue;
             }
-            $shelf = DB::table('product_variants')->where('id', $size->stock_of_variant_id ?: $size->id)->lockForUpdate()->first(['id', 'stock_qty', 'weight_g']);
+            $shelf = DB::table('product_variants')->where('id', $size->stock_of_variant_id ?: $size->id)->lockForUpdate()->first(['id', 'stock_qty', 'weight_g', 'size_qty', 'size_unit']);
             if (! $shelf || ($shelf->stock_qty === null && $shelf->id !== $size->id)) {
                 continue;
             }
             // In kg: packs of the shelf's weight. In pieces: a pack that uses a shared shelf is its stock units of it (as packing counts).
-            $add = $unit === 'kg' ? ((float) $shelf->weight_g > 0 ? $q * 1000 / (float) $shelf->weight_g : 0)
+            $each = Units::pieceGrams($shelf->weight_g, $shelf->size_qty, $shelf->size_unit);
+            $add = $unit === 'kg' ? ($each > 0 ? $q * 1000 / $each : 0)
                 : ($shelf->id === $size->id ? $q : $q * (float) ($size->stock_units ?: 1));
             if ($add <= 0) {
                 continue;

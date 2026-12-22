@@ -51,6 +51,10 @@ class AvailabilityEffects
             }
             $wasBooked = OrderStatus::map()[$order->status_id]['key'] === 'ready_for_packaging';
             $this->machine->transition($order, 'hold', null, 'system', $reasonId, $to === 'backorder' ? __('Item became pre-order') : __('Item went out of stock'));
+            if ($to === 'backorder') {
+                // Confirmed already, so ConfirmationEffects will not count it: it goes on the pre-order count here (once per line).
+                app(\App\Services\Catalog\PreorderLimit::class)->take($order->id);
+            }
             if ($wasBooked) {
                 $this->orders->note($order, 'courier', __('Booked parcel is on hold: cancel or keep the Steadfast booking.'), null);
             }

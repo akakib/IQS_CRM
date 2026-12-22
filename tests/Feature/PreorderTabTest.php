@@ -664,4 +664,101 @@ class PreorderTabTest extends TestCase
         app(\App\Services\Catalog\ProductService::class)->setAvailability([$this->dates->id], 'out_of_stock', $this->owner()->id);
         $this->assertNotSame('hold', OrderStatus::map()[$order->fresh()->status_id]['key']);
     }
+
+    public function test_a_pack_with_a_size_in_grams_and_no_weight_waits_in_kg_and_what_came_is_counted_in_packs(): void
+    {
+        // Owner 2026-12-22: the fig packs (100 g, 250 g) have no weight typed, so the Pre-order card said pieces.
+        [$product, $small, $mid, $big] = $this->threeSizes();
+        foreach ([[$small, 100], [$mid, 250], [$big, 500]] as [$v, $g]) {
+            DB::table('product_variants')->where('id', $v->id)->update(['size_qty' => $g, 'size_unit' => 'g']);
+        }
+        $a = $this->sizeOrder('01712345711', [$mid->id => 2]);   // 0.5 kg
+        $b = $this->sizeOrder('01712345712', [$small->id => 5]); // 0.5 kg
+        $this->assertSame(0, (int) DB::table('order_items')->where('order_id', $a->id)->sum('weight_g')); // the delivery weight is not touched
+        $this->actingAs($this->owner());
+        $page = $this->get('/desk?tab=preorder')->assertOk()->assertSee('1 kg');
+        $card = $page->viewData('preCards')->firstWhere('id', $product->id);
+        $this->assertEquals(1000, (float) $card->grams);
+        $this->assertSame(0, (int) $card->unweighed);
+        $this->assertEquals(500, (float) $page->viewData('list')->firstWhere('id', $a->id)->waiting_g);
+        $wait = app(StockArrival::class)->waiting($product->id);
+        $this->assertSame('kg', $wait['unit']);
+        $this->assertEquals(0.5, $wait['rows']->firstWhere('id', $a->id)->need);
+
+        // 1 kg of the 250 g size came: 4 packs on its count, and a goes.
+        $this->post('/desk/stock-arrived/'.$product->id, ['came' => [$mid->id => 1], 'orders' => [$a->id]])->assertSessionHasNoErrors();
+        $this->assertEquals(4.000, $mid->fresh()->stock_qty);
+        $this->assertNotSame('hold', $this->statusOf($a));
+        $this->assertSame('hold', $this->statusOf($b));
+
+        // A size with no weight and no size keeps the product in pieces, as before.
+        DB::table('product_variants')->where('id', $big->id)->update(['size_qty' => null, 'size_unit' => null]);
+        $this->sizeOrder('01712345713', [$big->id => 1]);
+        $this->assertSame('pcs', app(StockArrival::class)->waiting($product->id)['unit']);
+    }
+
+    public function test_orders_already_confirmed_go_on_the_count_when_their_item_becomes_pre_order(): void
+    {
+        // Owner 2026-12-22: the fig became Pre-order with confirmed orders open; they were held but not counted.
+        $this->dates->update(['availability_status' => 'in_stock', 'backorder_limit_qty' => null, 'backorder_taken_qty' => 0, 'expected_restock_date' => null]);
+        $confirmed = $this->preorder('01712345721', 3); // confirmed while in stock: nothing on the count
+        $inCall = app(OrderService::class)->create([
+            'channel' => 'messenger', 'phone' => '01712345722', 'name' => 'T5 TEST Buyer', 'address_line' => 'Road 1', 'thana' => 'Mirpur',
+            'zone_id' => DB::table('delivery_zones')->where('system_key', 'inside_dhaka')->value('id'),
+            'items' => [['variant_id' => $this->dates->id, 'qty' => 2]],
+        ], $this->owner());
+        app(OrderStateMachine::class)->transition($inCall->fresh(), 'record_verified', null, 'system');
+        $this->assertNotSame('hold', $this->statusOf($confirmed));
+        $this->assertEquals(0, (float) $this->dates->fresh()->backorder_taken_qty);
+
+        $taken = fn () => (float) $this->dates->fresh()->backorder_taken_qty;
+        $onLine = fn (Order $o) => (float) DB::table('order_items')->where('order_id', $o->id)->value('backorder_qty');
+        app(\App\Services\Catalog\ProductService::class)->setAvailability([$this->dates->id], 'backorder', $this->owner()->id);
+        $this->assertSame('hold', $this->statusOf($confirmed));
+        $this->assertSame(app(DeskService::class)->preorderReasonId(), (int) $confirmed->fresh()->hold_reason_id);
+        $this->assertEquals(3, $onLine($confirmed));
+        $this->assertEquals(3, $taken()); // the order still in Call is not counted yet
+        $this->assertSame('record_verified', $this->statusOf($inCall));
+        $this->assertEquals(0, $onLine($inCall));
+
+        // Confirmed after the call: counted then, and never twice.
+        app(OrderStateMachine::class)->transition($inCall->fresh(), 'confirmed', $this->owner(), 'user');
+        $this->assertEquals(5, $taken());
+        app(\App\Services\Catalog\PreorderLimit::class)->take($confirmed->id);
+        app(\App\Services\Catalog\PreorderLimit::class)->take($inCall->id);
+        $this->assertEquals(5, $taken());
+
+        // Cancelled: its 3 come back.
+        app(OrderStateMachine::class)->transition($confirmed->fresh(), 'cancelled', $this->owner(), 'user', (int) DB::table('status_reasons')->where('reason_type', 'cancel')->value('id'), 'T5 TEST');
+        $this->assertEquals(2, $taken());
+
+        // With a limit the open orders already fill: counted, and the item is sold out for new pre-orders.
+        DB::table('product_variants')->where('id', $this->dates->id)->update(['availability_status' => 'in_stock', 'backorder_taken_qty' => 0, 'backorder_limit_qty' => 4]);
+        app(\App\Services\Catalog\PreorderLimit::class)->forget($this->dates->id);
+        $big = $this->preorder('01712345723', 4);
+        app(\App\Services\Catalog\ProductService::class)->setAvailability([$this->dates->id], 'backorder', $this->owner()->id);
+        $this->assertSame('hold', $this->statusOf($big));
+        $this->assertEquals(4, $onLine($big));
+        $this->assertSame('out_of_stock', $this->dates->fresh()->availability_status);
+    }
+
+    public function test_the_tab_counts_read_only_the_ended_orders_of_the_day_and_stay_right(): void
+    {
+        $wait = $this->preorder('01712345731', 1);
+        $old = $this->preorder('01712345732', 1);
+        $new = $this->preorder('01712345733', 1);
+        DB::table('orders')->where('id', $old->id)->update(['status_id' => OrderStatus::idFor('delivered'), 'updated_at' => now()->subDays(3)]);
+        DB::table('orders')->where('id', $new->id)->update(['status_id' => OrderStatus::idFor('delivered'), 'updated_at' => now()]);
+        $this->actingAs($this->owner());
+        $counts = fn (string $q) => $this->get('/desk?'.$q)->assertOk()->viewData('counts');
+        // Open view: what waits whatever its day, and today's ended orders only.
+        $this->assertSame(1, $counts('tab=preorder')['preorder']);
+        $this->assertSame(1, $counts('tab=preorder')['delivered']);
+        $this->assertSame([$new->id], $this->get('/desk?tab=delivered')->viewData('list')->pluck('id')->all());
+        // A search finds the old one too; picked dates count by those days.
+        $this->assertSame(1, $counts('q='.$old->order_no)['delivered']);
+        $this->assertSame(1, $counts('q='.$old->order_no)['found']);
+        $this->assertSame(2, $counts('range=30&tab=delivered')['delivered']);
+        $this->assertSame(0, $counts('range=yesterday&tab=delivered')['delivered']);
+    }
 }

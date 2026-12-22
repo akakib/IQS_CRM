@@ -33,7 +33,7 @@ class ConfirmationEffects
         }
 
         $items = DB::table('order_items as i')->join('product_variants as v', 'v.id', '=', 'i.variant_id')
-            ->where('i.order_id', $order->id)->whereNull('i.stock_arrived_at')->get(['i.id', 'i.variant_id', 'i.qty', 'i.backorder_qty', 'i.name_snapshot', 'v.availability_status', 'v.backorder_limit_qty', 'v.backorder_taken_qty']);
+            ->where('i.order_id', $order->id)->whereNull('i.stock_arrived_at')->get(['i.variant_id', 'i.name_snapshot', 'v.availability_status']);
 
         $out = $items->where('availability_status', 'out_of_stock');
         $pre = $items->where('availability_status', 'backorder');
@@ -45,27 +45,7 @@ class ConfirmationEffects
         }
 
         if ($pre->isNotEmpty()) {
-            foreach ($pre as $line) {
-                // A line counts once, however often its order is confirmed (held and confirmed again): only what it
-                // has not put on the count yet, remembered on the line so a cancel gives it back (PreorderLimit).
-                $add = round((float) $line->qty - (float) ($line->backorder_qty ?? 0), 3);
-                if ($add <= 0) {
-                    continue;
-                }
-                DB::table('order_items')->where('id', $line->id)->update(['backorder_qty' => (float) $line->qty]);
-                $taken = (float) DB::table('product_variants')->where('id', $line->variant_id)->lockForUpdate()->value('backorder_taken_qty') + $add;
-                $update = ['backorder_taken_qty' => $taken];
-                if ($line->backorder_limit_qty !== null && $taken >= (float) $line->backorder_limit_qty) {
-                    $update['availability_status'] = 'out_of_stock';
-                    $update['availability_source'] = 'auto';
-                    DB::table('availability_events')->insert([
-                        'variant_id' => $line->variant_id, 'from_status' => 'backorder', 'to_status' => 'out_of_stock',
-                        'source' => 'auto', 'note' => 'Pre-order limit reached', 'created_at' => now(),
-                    ]);
-                    app(\App\Services\Catalog\ChannelSync::class)->queue($line->variant_id, ['stock_status']);
-                }
-                ProductVariant::whereKey($line->variant_id)->update($update);
-            }
+            app(\App\Services\Catalog\PreorderLimit::class)->take($order->id); // each line once; the limit may make the item Out of stock
             $expected = ProductVariant::whereIn('id', $pre->pluck('variant_id'))->max('expected_restock_date');
             $this->hold($order, 'awaiting_stock', __('Pre-order: :i', ['i' => $pre->pluck('name_snapshot')->join(', ')]));
             if ($expected) {

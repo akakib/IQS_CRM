@@ -254,6 +254,14 @@ class HotlineTest extends TestCase
         $res = $this->get('/dashboard');
         $this->assertSame(['messenger' => 1], $res->viewData('money')['confirmedBy']);
         $res->assertSee('title="Messenger"', false)->assertDontSee('title="Website"', false)->assertDontSee('title="Phone call"', false);
+        // Under Confirmed: how many of them wait for their stock now; nothing is written when there are none.
+        $res->assertDontSee('Pre-order: ');
+        $was = DB::table('orders')->where('id', $this->order->id)->first(['status_id', 'hold_reason_id']);
+        DB::table('orders')->where('id', $this->order->id)->update(['status_id' => \App\Models\OrderStatus::idFor('hold'), 'hold_reason_id' => DB::table('status_reasons')->where('system_key', 'awaiting_stock')->value('id')]);
+        $res = $this->get('/dashboard');
+        $this->assertSame([1, 1], [(int) $res->viewData('money')['confirmed']->n, (int) $res->viewData('money')['confirmed']->preorder]);
+        $res->assertSee('Pre-order: 1');
+        DB::table('orders')->where('id', $this->order->id)->update((array) $was);
         // The P&L shares the same day's cost over the same confirmed orders, so the two never disagree.
         app(AdCostService::class)->refreshCostDays();
         $this->assertEquals([1, 6350.0], [(int) DB::table('ad_cost_days')->value('orders'), (float) DB::table('ad_cost_days')->value('per_order')]);

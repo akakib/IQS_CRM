@@ -74,6 +74,10 @@
                         @endforeach
                     </div>
                 @endif
+                {{-- Of the confirmed, how many wait for their stock now (owner 2026-12-23). Left out when none. --}}
+                @if ((int) $money['confirmed']->preorder > 0)
+                    <p class="mt-1 text-xs tabular-nums text-amber-700" title="{{ __('Confirmed, waiting for stock') }}">{{ __('Pre-order: :n', ['n' => number_format($money['confirmed']->preorder)]) }}</p>
+                @endif
             </x-stat-tile>
             <x-stat-tile soft :label="__('Packed')" :value="number_format($money['packed']->n)" :hint="$tk($money['packed']->money)" :href="$sr('packed')" />
             <x-stat-tile soft :label="__('Handed over')" :value="number_format($money['handed']->n)" :hint="$tk($money['handed']->money)" />

@@ -35,7 +35,9 @@ class HomeMoney
             ->selectRaw('COUNT(*) as n, COALESCE(SUM(COALESCE(NULLIF(collected_amount, 0), cod_amount)), 0) as money')->first();
 
         return [
-            'confirmed' => $step('confirmed'),
+            // preorder: how many of them wait only for their stock now (the Pre-order tab), shown under Confirmed (owner 2026-12-23).
+            'confirmed' => DB::table('orders as o')->joinSub($this->sales->stage('confirmed', $from, $to), 's', 's.order_id', '=', 'o.id')
+                ->selectRaw('COUNT(*) as n, COALESCE(SUM(o.grand_total), 0) as money, COALESCE(SUM(CASE WHEN '.SalesReport::waitsForStockSql('o.').' THEN 1 ELSE 0 END), 0) as preorder')->first(),
             // Under Confirmed: how many came from each channel (owner 2026-12-08).
             'confirmedBy' => DB::table('orders as o')->joinSub($this->sales->stage('confirmed', $from, $to), 's', 's.order_id', '=', 'o.id')
                 ->groupBy('o.channel')->selectRaw('o.channel, COUNT(*) as n')->pluck('n', 'channel')->map(fn ($n) => (int) $n)->all(),

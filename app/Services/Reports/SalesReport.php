@@ -58,13 +58,16 @@ class SalesReport
      * again, when it counts on the day of its first confirm), here and so in everything that reads this: the tiles, where
      * the orders came from, by day, by person, the dashboard and the Telegram summaries. $withCancelled = as it was,
      * for the line that says how many were left out.
+     * An order that waits only for its stock (pre-order, stock out) is not such a hold: the customer said yes, so it
+     * stays counted on its confirm day (owner 2026-12-22). See onHoldSql().
      *
      * @return array{order_id: int, at: string}
      */
     public function stage(string $stage, string $from, string $to, bool $withCancelled = false): Builder
     {
         $range = [$from.' 00:00:00', $to.' 23:59:59'];
-        $cancelled = OrderStatus::idsFor(['cancelled', 'hold']) ?: [0]; // left out: cancelled, and on hold now
+        // Left out: cancelled, and on hold now (but not a hold that only waits for stock).
+        $leftOut = '(status_id IN ('.(implode(',', array_map('intval', OrderStatus::idsFor(['cancelled']))) ?: '0').') OR '.self::onHoldSql().')';
         // Given to the rider: the shop day, which runs to 6 the next morning (HANDOVER_DAY_ENDS).
         $shopDays = [$from.' 0'.self::HANDOVER_DAY_ENDS.':00:00', Carbon::parse($to)->addDay()->toDateString().' 0'.(self::HANDOVER_DAY_ENDS - 1).':59:59'];
         // An exchange parcel (orders.exchange_of_id) sends again what was already sold: no new order and no new sale, so
@@ -72,17 +75,34 @@ class SalesReport
         // The rest of a split order (orders.split_of_id) is the same sale sent later: its money counts, but it is no new
         // order, so the order counts below take only split_of_id IS NULL (owner 2026-12-19).
         $event = fn (array $keys, ?array $in = null, bool $sale = true) => DB::table('order_events')->whereIn('to_status_id', OrderStatus::idsFor($keys))->whereBetween('created_at', $in ?? $range)
-            ->when(! $withCancelled, fn ($q) => $q->whereNotIn('order_id', DB::table('orders')->select('id')->whereIn('status_id', $cancelled)))
+            ->when(! $withCancelled, fn ($q) => $q->whereNotIn('order_id', DB::table('orders')->select('id')->whereRaw($leftOut)))
             ->when($sale, fn ($q) => $q->whereNotIn('order_id', DB::table('orders')->select('id')->whereNotNull('exchange_of_id')))
             ->groupBy('order_id')->selectRaw('order_id, MIN(created_at) as at');
 
         return match ($stage) {
-            'packed' => DB::table('orders')->whereBetween('packed_at', $range)->when(! $withCancelled, fn ($q) => $q->whereNotIn('status_id', $cancelled))->selectRaw('id as order_id, packed_at as at'),
+            'packed' => DB::table('orders')->whereBetween('packed_at', $range)->when(! $withCancelled, fn ($q) => $q->whereRaw('NOT '.$leftOut))->selectRaw('id as order_id, packed_at as at'),
             'delivered' => $event(['delivered', 'partial_delivered']),
             // Given to the rider (the dashboard's top card; not a Sales report tile).
             'handed_over' => $event(['handed_over'], $shopDays, false),
             default => $event(['confirmed']),
         };
+    }
+
+    /**
+     * SQL: this order is on hold now in the way that takes it out of the sales counts. A hold that only waits for
+     * stock (pre-order, stock out: the Pre-order tab) is not one. $prefix: the orders table's alias with its dot.
+     */
+    public static function onHoldSql(string $prefix = ''): string
+    {
+        return '('.$prefix.'status_id IN ('.(implode(',', array_map('intval', OrderStatus::idsFor(['hold']))) ?: '0').') AND NOT '.self::waitsForStockSql($prefix).')';
+    }
+
+    /** SQL: on hold now only because an item is pre-order or out of stock (the Pre-order tab). */
+    public static function waitsForStockSql(string $prefix = ''): string
+    {
+        $reasons = implode(',', array_map('intval', app(\App\Services\Orders\DeskService::class)->stockWaitReasonIds())) ?: '0';
+
+        return '('.$prefix.'status_id IN ('.(implode(',', array_map('intval', OrderStatus::idsFor(['hold']))) ?: '0').') AND '.$prefix.'hold_reason_id IS NOT NULL AND '.$prefix.'hold_reason_id IN ('.$reasons.'))';
     }
 
     /**
@@ -134,11 +154,14 @@ class SalesReport
     {
         $now = fn (string $key) => 'COALESCE(SUM(CASE WHEN o.split_of_id IS NULL AND o.status_id IN ('.implode(',', array_map('intval', OrderStatus::idsFor([$key]) ?: [0])).') THEN 1 ELSE 0 END), 0)';
         $moneyNow = fn (string $key) => 'COALESCE(SUM(CASE WHEN o.status_id IN ('.implode(',', array_map('intval', OrderStatus::idsFor([$key]) ?: [0])).') THEN o.grand_total ELSE 0 END), 0)';
+        // On hold and so left out: not the orders that only wait for stock (they stay counted).
+        $held = 'COALESCE(SUM(CASE WHEN o.split_of_id IS NULL AND '.self::onHoldSql('o.').' THEN 1 ELSE 0 END), 0)';
+        $heldMoney = 'COALESCE(SUM(CASE WHEN '.self::onHoldSql('o.').' THEN o.grand_total ELSE 0 END), 0)';
         $out = [];
         foreach (array_keys(self::STAGES) as $stage) {
             $orders = DB::table('orders as o')->joinSub($this->stage($stage, $from, $to, true), 's', 's.order_id', '=', 'o.id')
-                ->selectRaw('COALESCE(SUM(CASE WHEN o.split_of_id IS NULL THEN 1 ELSE 0 END), 0) as orders, COALESCE(SUM(o.grand_total), 0) as money, '.$now('cancelled').' as cancelled, '.$now('hold').' as hold, '.$now('returned').' as returned, '
-                    .$moneyNow('cancelled').' as cancelled_money, '.$moneyNow('hold').' as hold_money')
+                ->selectRaw('COALESCE(SUM(CASE WHEN o.split_of_id IS NULL THEN 1 ELSE 0 END), 0) as orders, COALESCE(SUM(o.grand_total), 0) as money, '.$now('cancelled').' as cancelled, '.$held.' as hold, '.$now('returned').' as returned, '
+                    .$moneyNow('cancelled').' as cancelled_money, '.$heldMoney.' as hold_money')
                 ->first();
             $amount = $this->items($stage, $from, $to)->selectRaw($this->gramsSql().' as grams, '.$this->mlSql().' as ml')->first();
             $out[$stage] = ['orders' => (int) $orders->orders - (int) $orders->cancelled - (int) $orders->hold, 'money' => (float) $orders->money - (float) $orders->cancelled_money - (float) $orders->hold_money,

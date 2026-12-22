@@ -27,6 +27,8 @@ class RoasReport
 
         $confirmedOrLater = implode(',', array_map('intval', OrderStatus::groupIds('confirmed_or_later'))) ?: '0'; // a returned order was confirmed too
         $delivered = implode(',', array_map('intval', OrderStatus::groupIds('delivered'))) ?: '0';
+        // Confirmed and now waiting only for its stock (pre-order): the customer said yes, it is confirmed money too (owner 2026-12-22).
+        $waits = '(confirmed_at IS NOT NULL AND '.SalesReport::waitsForStockSql().')';
 
         $orders = DB::table('orders')->where('channel', '!=', 'b2b')->whereNull('exchange_of_id')->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59'])
             ->groupByRaw('DATE(created_at)')
@@ -35,7 +37,7 @@ class RoasReport
                 SUM(CASE WHEN split_of_id IS NULL AND channel = 'messenger' THEN 1 ELSE 0 END) as messenger,
                 SUM(CASE WHEN split_of_id IS NULL AND channel IN ('whatsapp', 'phone') THEN 1 ELSE 0 END) as other,
                 SUM(grand_total) as placed,
-                SUM(CASE WHEN status_id IN ($confirmedOrLater) THEN grand_total ELSE 0 END) as confirmed,
+                SUM(CASE WHEN status_id IN ($confirmedOrLater) OR $waits THEN grand_total ELSE 0 END) as confirmed,
                 SUM(CASE WHEN status_id IN ($delivered) THEN grand_total ELSE 0 END) as delivered")
             ->get()->keyBy(fn ($r) => substr((string) $r->d, 0, 10));
 

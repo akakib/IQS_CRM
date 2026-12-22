@@ -140,7 +140,17 @@ class SalesReportTest extends TestCase
         $this->assertSame(1, $sales->count('confirmed', today()->toDateString(), today()->toDateString()));
         $this->get(route('sales-report.index'))->assertSee('1 on hold (')->assertSee('not counted. With it: 3 orders')->assertDontSee('Since then');
         $this->get(route('sales-report.orders', ['all' => 1]))->assertSee('1 order')->assertDontSee($c->order_no);
-        DB::table('orders')->where('id', $c->id)->update(['status_id' => OrderStatus::idFor('confirmed')]);
+        $roas = fn () => (float) app(\App\Services\Reports\RoasReport::class)->build(today()->toDateString(), today()->toDateString())['totals']['confirmed'];
+        $roasHeld = $roas();
+        // The same hold, but only waiting for its stock (pre-order): the customer said yes, so it stays a sale (owner 2026-12-22).
+        DB::table('orders')->where('id', $c->id)->update(['hold_reason_id' => DB::table('status_reasons')->where('reason_type', 'hold')->where('system_key', 'awaiting_stock')->value('id')]);
+        $waits = $sales->summary(today()->toDateString(), today()->toDateString())['confirmed'];
+        $this->assertSame([2, 3, 1, 0], [$waits['orders'], $waits['all_orders'], $waits['cancelled'], $waits['hold']]);
+        $this->assertSame(2, $sales->count('confirmed', today()->toDateString(), today()->toDateString()));
+        $this->get(route('sales-report.index'))->assertDontSee('on hold (');
+        $this->assertEqualsWithDelta((float) $c->fresh()->grand_total, $roas() - $roasHeld, 0.01); // ROAS: its money is confirmed money again
+        $this->get(route('sales-report.orders', ['all' => 1]))->assertSee('2 orders')->assertSee($c->order_no);
+        DB::table('orders')->where('id', $c->id)->update(['status_id' => OrderStatus::idFor('confirmed'), 'hold_reason_id' => null]);
         // The CN of a booked order is in the Orders sheet (owner 2026-12-05).
         $ship = DB::table('shipments')->insertGetId(['order_id' => $a->id, 'courier' => 'steadfast', 'consignment_id' => '327700999', 'cod_amount' => 0, 'is_active' => true, 'booked_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
         DB::table('orders')->where('id', $a->id)->update(['active_shipment_id' => $ship]);

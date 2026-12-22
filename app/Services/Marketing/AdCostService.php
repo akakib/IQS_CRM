@@ -351,7 +351,7 @@ class AdCostService
     /**
      * Each day's ad cost shared equally over the orders confirmed that day, midnight to midnight (owner 2026-12-07):
      * the same count as the dashboard's Confirmed tile (SalesReport stage confirmed: no exchange parcels, and not
-     * cancelled or on hold now). Days with nothing confirmed keep their cost visible here but add nothing to any order.
+     * cancelled or on hold now; an order that waits only for its stock counts). Days with nothing confirmed keep their cost visible here but add nothing to any order.
      */
     public function refreshCostDays(?string $from = null): void
     {

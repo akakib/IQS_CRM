@@ -552,6 +552,51 @@ class PreorderTabTest extends TestCase
         $this->assertSame(0, (int) $this->get('/desk?tab=preorder')->viewData('list')->firstWhere('id', $o->id)->not_told); // the row's mark is gone
     }
 
+    public function test_an_order_a_person_made_while_the_item_already_waited_is_told_and_a_website_order_is_not(): void
+    {
+        // Owner 2026-12-22: the mark said "not told" for the rest of a split and for an order taken in a chat, both
+        // made with the customer on the line while the item was pre-order already. Only a real gap shows now.
+        $this->dates->update(['availability_status' => 'in_stock']);
+        app(\App\Services\Catalog\ProductService::class)->setAvailability([$this->dates->id], 'backorder', $this->owner()->id);
+        $this->travel(1)->minutes();
+        Product::factory()->withVariant(300, ['sku' => 'T5TEST-OIL', 'stock_qty' => 50])->create(['name' => 'T5 TEST Oil']);
+        $oil = ProductVariant::firstWhere('sku', 'T5TEST-OIL');
+        $make = fn (string $channel, string $phone, ?\App\Models\User $by) => app(OrderService::class)->create([
+            'channel' => $channel, 'phone' => $phone, 'name' => 'T5 TEST Buyer', 'address_line' => 'Road 1', 'thana' => 'Mirpur',
+            'zone_id' => DB::table('delivery_zones')->where('system_key', 'inside_dhaka')->value('id'),
+            'items' => [['variant_id' => $this->dates->id, 'qty' => 1], ['variant_id' => $oil->id, 'qty' => 1]],
+        ], $by);
+        $hold = function (Order $o) {
+            app(OrderStateMachine::class)->transition($o->fresh(), 'record_verified', null, 'system');
+            app(OrderStateMachine::class)->transition($o->fresh(), 'confirmed', $this->owner(), 'user');
+            $this->assertSame('hold', $this->statusOf($o));
+        };
+
+        $site = $make('web', '01712345711', null); // from the website: nobody talked to this customer
+        $hold($site);
+        $chat = $make('messenger', '01712345712', $this->owner()); // taken in a chat while it was pre-order
+        $hold($chat);
+        $first = $make('web', '01712345713', null); // from the website, then split on the call
+        app(OrderStateMachine::class)->transition($first->fresh(), 'record_verified', null, 'system');
+        $rest = app(\App\Services\Orders\SplitDelivery::class)->split($first->fresh(), $this->owner());
+        $this->assertSame('hold', $this->statusOf($rest));
+
+        $this->actingAs($this->owner());
+        $card = fn () => (int) $this->get('/desk?tab=preorder')->viewData('preCards')->firstWhere('name', 'T5 TEST Dates')->not_told;
+        $rows = fn () => $this->get('/desk?tab=preorder')->viewData('list')->pluck('not_told', 'id')->map(fn ($n) => (int) $n)->all();
+        $this->assertSame(1, $card());
+        $this->assertEquals([$site->id => 1, $chat->id => 0, $rest->id => 0], array_intersect_key($rows(), [$site->id => 0, $chat->id => 0, $rest->id => 0]));
+
+        // The item changes again later (pre-order to out of stock): what they were told is old, all three show.
+        $this->travel(1)->minutes();
+        app(\App\Services\Catalog\ProductService::class)->setAvailability([$this->dates->id], 'out_of_stock', $this->owner()->id);
+        $this->assertSame(3, $card());
+        // A talk after that clears one.
+        $this->travel(1)->minutes();
+        app(OrderService::class)->note($rest->fresh(), 'call', 'Called (0:40): Talked', $this->owner());
+        $this->assertSame(2, $card());
+    }
+
     public function test_a_booked_order_held_for_stock_can_give_its_booking_back_and_send_the_other_items_now(): void
     {
         $mod = \App\Models\User::factory()->create(['name' => 'T5 TEST Mod']);

@@ -21,7 +21,8 @@
 
 @if ($own || $others->isNotEmpty())
     <div {{ $attributes->class(['flex flex-col gap-2 rounded-xl border px-4 text-sm sm:flex-row sm:items-center sm:gap-3', 'py-3' => $own, 'py-2 text-xs' => ! $own, 'border-amber-200 bg-amber-50 text-amber-900' => $own, 'border-gray-200 bg-white text-gray-700' => ! $own]) }}>
-        <p class="min-w-0 sm:flex-1">
+        <div class="min-w-0 sm:flex-1">
+        <p>
             @if ($own)
                 <b>{{ __('Own delivery') }}:</b> {{ __('our own rider takes this order. Nothing is booked at the courier.') }}
                 @if (auth()->user()?->can('orders.own_delivery'))<a href="{{ route('own-delivery.index') }}" class="underline">{{ __('Open Own delivery') }}</a>@endif
@@ -31,6 +32,11 @@
                 {{ __('Goes with the courier. Customer near the shop? Our own rider can take it.') }}
             @endif
         </p>
+        {{-- Why it cannot be changed now: under the line, so it never squeezes it in a narrow panel. --}}
+        @if ($refusal)
+            <p class="mt-1 text-xs">{{ $refusal }}</p>
+        @endif
+        </div>
         @foreach ($others as $key => $label)
             @php
                 $toOwn = $key === \App\Services\Courier\OwnDelivery::COURIER;
@@ -48,8 +54,5 @@
             </form>
             <x-confirm-modal :id="'delivery-by-confirm-'.$key" :verb="$verb" :danger="false" :message="$message" />
         @endforeach
-        @if ($refusal)
-            <p class="text-xs">{{ $refusal }}</p>
-        @endif
     </div>
 @endif

@@ -36,11 +36,12 @@ class OwnDeliveryController extends Controller
             'waiting' => 'o.status_id IN ('.implode(',', $s(['new', 'record_verified', 'no_answer', 'hold', 'confirmed', 'ready_for_packaging'])).')',
             'ready' => 'o.status_id IN ('.implode(',', $s(['packed', 'ready_for_pickup'])).')',
             'out' => 'o.status_id IN ('.implode(',', $s(['handed_over', 'in_transit'])).") AND sh.courier = 'own' AND sh.final_at IS NULL",
-        ])->map(fn ($sql, $k) => "COALESCE(SUM(CASE WHEN $sql THEN 1 ELSE 0 END), 0) as $k")->implode(', '))->first();
+        // n_ before each name: "out" alone is a reserved word in MySQL.
+        ])->map(fn ($sql, $k) => "COALESCE(SUM(CASE WHEN $sql THEN 1 ELSE 0 END), 0) as n_$k")->implode(', '))->first();
 
         $tab = $request->query('tab');
         if (! in_array($tab, self::TABS, true)) {
-            $tab = $counts->out ? 'out' : ($counts->ready ? 'ready' : ($counts->waiting ? 'waiting' : 'out'));
+            $tab = $counts->n_out ? 'out' : ($counts->n_ready ? 'ready' : ($counts->n_waiting ? 'waiting' : 'out'));
         }
         $rows = $where[$tab]($base())
             ->leftJoin('users as u', 'u.id', '=', 'sh.own_done_by')

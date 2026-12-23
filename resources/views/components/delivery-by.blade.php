@@ -13,13 +13,13 @@
 @endphp
 
 @if ($own || ($may && $open && ! $refusal))
-    <div {{ $attributes->class(['flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border px-4 py-3 text-sm', 'border-amber-200 bg-amber-50 text-amber-900' => $own, 'border-gray-200 bg-white text-gray-700' => ! $own]) }}>
+    <div {{ $attributes->class(['flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border px-4 text-sm', 'py-3' => $own, 'py-2 text-xs' => ! $own, 'border-amber-200 bg-amber-50 text-amber-900' => $own, 'border-gray-200 bg-white text-gray-700' => ! $own]) }}>
         <p class="min-w-0 flex-1">
             @if ($own)
                 <b>{{ __('Own delivery') }}:</b> {{ __('our own rider takes this order. Nothing is booked at the courier.') }}
                 @if ($may)<a href="{{ route('own-delivery.index') }}" class="underline">{{ __('Open Own delivery') }}</a>@endif
             @else
-                {{ __('This order goes with the courier. For a customer near the shop, our own rider can take it instead.') }}
+                {{ __('Goes with the courier. Customer near the shop? Our own rider can take it.') }}
             @endif
         </p>
         @if ($may && $open && ! $refusal)

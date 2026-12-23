@@ -196,7 +196,7 @@ class OwnDeliveryTest extends TestCase
         // On the order page: switched to the courier and back while it has no parcel; a moderator may not.
         $order = $this->order('01866666666', 'courier');
         $this->actingAs($this->moderator)->post("/orders/{$order->id}/delivery-by", ['delivery_by' => 'own'])->assertForbidden();
-        $this->actingAs($this->boss)->get("/orders/{$order->id}")->assertOk()->assertSee('our own rider can take it instead');
+        $this->actingAs($this->boss)->get("/orders/{$order->id}")->assertOk()->assertSee('Our own rider can take it.');
         $this->post("/orders/{$order->id}/delivery-by", ['delivery_by' => 'own'])->assertSessionHas('success');
         $this->assertSame('own', $order->fresh()->delivery_by);
         $this->assertTrue(DB::table('order_notes')->where('order_id', $order->id)->where('body', 'like', 'Delivery changed to Own delivery%')->exists());

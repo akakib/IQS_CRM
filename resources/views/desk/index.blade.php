@@ -624,6 +624,8 @@
                 <x-courier-cancel :order="$order" />
                 <x-return-ask :order="$order" mode="banner" />
                 <x-advance-wait :order="$order" />
+                {{-- Own delivery (owner 2026-12-23): said to everyone; a manager chooses it here before the order has a parcel. --}}
+                <x-delivery-by :order="$order" class="mb-3" />
                 {{-- Opened from Order activity: where the parcel is, in the courier's words, and its tracking link. --}}
                 @if ($embed)<x-parcel-track :order="$order" class="mb-3" />@endif
 

@@ -2,9 +2,9 @@
     $input = 'w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-primary focus:outline-none';
     $url = fn (string $t) => route('own-delivery.index', ['tab' => $t]);
     $tabs = [
-        'waiting' => [__('Not packed yet'), $url('waiting'), (int) $counts->waiting],
-        'ready' => [__('To give'), $url('ready'), (int) $counts->ready],
-        'out' => [__('With the rider'), $url('out'), (int) $counts->out],
+        'waiting' => [__('Not packed yet'), $url('waiting'), (int) $counts->n_waiting],
+        'ready' => [__('To give'), $url('ready'), (int) $counts->n_ready],
+        'out' => [__('With the rider'), $url('out'), (int) $counts->n_out],
         'done' => [__('Finished'), $url('done')],
     ];
     $where = fn ($o) => implode(', ', array_filter([$o->ship_address, $o->ship_thana, $o->ship_district]));

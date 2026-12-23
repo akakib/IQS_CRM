@@ -95,6 +95,8 @@ class OrderService
                 'ship_district' => $address->district,
                 'ship_thana' => $address->thana,
                 'zone_id' => $address->zone_id,
+                // Our own rider takes it, not the courier (Own delivery): nothing is booked at Steadfast for it.
+                'delivery_by' => ($data['delivery_by'] ?? null) === 'own' ? 'own' : 'courier',
                 'customer_note' => $data['customer_note'] ?? null,
                 'utm' => $data['utm'] ?? null,
                 'fbp' => $data['fbp'] ?? null,
@@ -262,9 +264,9 @@ class OrderService
             DB::table('shipments')->where('id', $order->active_shipment_id)->update(['is_active' => false]);
             $order->forceFill(['active_shipment_id' => null, 'taken_back_at' => null])->save();
         }
-        $this->note($order, 'courier', $how === 'courier'
+        $this->note($order, 'courier', $how === 'own' ? __('Own delivery parcel closed: nothing to delete at the courier.') : ($how === 'courier'
             ? __(':c confirmed the parcel is cancelled (CN :cn).', ['c' => $pending['courier'], 'cn' => $pending['cn'] ?? '-'])
-            : __('Parcel deleted at :c by hand (CN :cn), confirmed by :n.', ['c' => $pending['courier'], 'cn' => $pending['cn'] ?? '-', 'n' => $by?->name ?? '-']), $by);
+            : __('Parcel deleted at :c by hand (CN :cn), confirmed by :n.', ['c' => $pending['courier'], 'cn' => $pending['cn'] ?? '-', 'n' => $by?->name ?? '-'])), $by);
     }
 
     public function note(Order $order, string $type, string $body, ?User $by, array $meta = []): void

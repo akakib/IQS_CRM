@@ -829,7 +829,9 @@ class DeskService
         $rows = DB::table('orders')->where('booking_state', 'queued')->where('status_id', OrderStatus::idFor('confirmed'))
             ->where('booking_claimed_at', '<', now()->subMinutes(self::STALE_MINUTES))->limit(10)->get(['id', 'order_no', 'moderator_id', 'booking_claim']);
         foreach ($rows as $row) {
-            $booked = app(CourierManager::class)->driver()->invoiceBooked(BookingService::invoiceFor(Order::find($row->id)));
+            // An own delivery is never at the courier: it is simply tried again.
+            $order = Order::find($row->id);
+            $booked = $order->delivery_by === 'own' ? false : app(CourierManager::class)->driver()->invoiceBooked(BookingService::invoiceFor($order));
             $release = DB::table('orders')->where('id', $row->id)->where('booking_claim', $row->booking_claim);
             if ($booked === false) {
                 $release->update(['booking_claim' => null, 'booking_claimed_at' => null, 'book_after' => null, 'updated_at' => now()]);
@@ -1009,7 +1011,8 @@ class DeskService
             app(OrderStateMachine::class)->transition($fresh, 'record_verified', $by, 'system', null, $held
                 ? __('Booking taken back while it waited for stock: :w', ['w' => $why]) : __('Booked by mistake: :w', ['w' => $why]));
 
-            $this->notifications->send('courier_cancel_needed', __('Delete :no at the courier', ['no' => $fresh->order_no]),
+            // An own delivery has no parcel at a courier: nothing to delete there, the order is free to confirm again at once.
+            app(\App\Services\Courier\OwnDelivery::class)->dropIfOwn($fresh, $by) ?: $this->notifications->send('courier_cancel_needed', __('Delete :no at the courier', ['no' => $fresh->order_no]),
                 ($held ? __('Taken back by :n (it waits for stock, CN :cn). Delete it in the courier panel, then press "Deleted" on the order.', ['n' => $by->name, 'cn' => $cn ?? '-'])
                     : __('Taken back by :n (booked by mistake, CN :cn). Delete it in the courier panel, then press "Deleted" on the order.', ['n' => $by->name, 'cn' => $cn ?? '-'])), [
                     'link' => route('orders.show', $fresh), 'subject' => ['order', $fresh->id], 'priority' => 'urgent',
@@ -1184,7 +1187,8 @@ class DeskService
             DB::table('shipment_labels')->where('order_id', $order->id)->whereNull('voided_at')
                 ->update(['voided_at' => now(), 'void_reason' => __('Order cancelled'), 'updated_at' => now()]);
             $cn = DB::table('shipments')->where('id', $order->active_shipment_id)->value('consignment_id');
-            $this->notifications->send('courier_cancel_needed', __('Delete :no at the courier', ['no' => $order->order_no]),
+            // An own delivery has no parcel at a courier: nothing to delete there, the step is done by itself.
+            app(\App\Services\Courier\OwnDelivery::class)->dropIfOwn($order, $actor) ?: $this->notifications->send('courier_cancel_needed', __('Delete :no at the courier', ['no' => $order->order_no]),
                 __('Cancelled after booking (CN :cn). Delete it in the courier panel, then press "Deleted" on the order.', ['cn' => $cn ?? '-'])
                     .($order->packed_at ? ' '.__('It was packed: open the box and put the items back.') : ''), [
                         'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'priority' => 'urgent',

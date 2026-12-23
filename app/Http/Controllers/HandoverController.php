@@ -248,6 +248,7 @@ class HandoverController extends Controller
             // Ready but not scanned in this handover.
             'missing' => DB::table('orders as o')->leftJoin('shipments as sh', 'sh.id', '=', 'o.active_shipment_id')
                 ->whereIn('o.status_id', OrderStatus::idsFor(['packed', 'ready_for_pickup']))->whereNotIn('o.id', $handed->pluck('id'))
+                ->where('o.delivery_by', '!=', 'own') // an own delivery is given on its own page, never to the courier's rider
                 ->orderByDesc('o.created_at')->orderByDesc('o.id')->limit(500)
                 ->selectRaw('o.id, o.order_no, o.ship_name, o.ship_district, o.ship_thana, o.cod_amount, sh.consignment_id,
                     (SELECT COUNT(*) FROM order_items i WHERE i.order_id = o.id) as items')->get(),

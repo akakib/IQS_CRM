@@ -207,6 +207,13 @@ class ScanService
             return $this->log('handover', $sessionId, $code, $order, $label, $early, $by);
         }
 
+        // Own delivery: our own rider takes it, never the courier's rider (and the other way round).
+        $ownSession = DB::table('handover_sessions')->where('id', $sessionId)->value('courier') === \App\Services\Courier\OwnDelivery::COURIER;
+        if (($order->delivery_by === 'own') !== $ownSession) {
+            return $this->log('handover', $sessionId, $code, $order, $label, $this->fail('blocked', $ownSession
+                ? __(':no goes with the courier, not our own rider.', ['no' => $order->order_no])
+                : __('Do not give :no to this rider: it is an Own delivery. A manager gives it to our own rider on the Own delivery page.', ['no' => $order->order_no])), $by);
+        }
         if ($order->courier_mismatch_at) {
             return $this->log('handover', $sessionId, $code, $order, $label, $this->fail('blocked', __('Do not hand over: the courier has a different COD (৳:c, order ৳:o). A manager checks it first.', [
                 'c' => number_format((float) $order->courier_mismatch_cod), 'o' => number_format((float) $order->cod_amount)])), $by);

@@ -187,6 +187,10 @@ class OrderEditor
         if ($order->active_shipment_id) {
             // Only a real change of the cash to collect has to be updated at the courier (by hand); the label is re-issued either way.
             $courierAction = abs($oldCod - (float) $order->cod_amount) > 0.001 ? 'update_cod' : ($a->edit_class === 'label' ? 'reprint_label' : 'none');
+            // An own delivery has no courier panel to change the COD in: the new label carries it, nothing waits on a person.
+            if ($courierAction === 'update_cod' && $order->delivery_by === 'own') {
+                $courierAction = 'reprint_label';
+            }
         }
         DB::table('order_amendments')->where('id', $amendmentId)->update([
             'to_version' => $version, 'applied_at' => now(), 'courier_action' => $courierAction, 'updated_at' => now(),

@@ -17,6 +17,7 @@ use Illuminate\Support\Facades\DB;
  *   delivery  what the courier charged us, paid or not by the customer: the payout statement's
  *             charge, else the courier's own (webhook), else the order's delivery charge
  *   cod_fee   courier COD fee % on the cash collected
+ *   own delivery (our own rider, shipments.courier = own): delivery is what the rider was paid (typed, else 0), no COD fee
  *   packaging per shipped order (setting)
  *   ad_cost   the order's share of the ad cost of the day it was confirmed (ad_cost_days: the day's FIFO taka over the
  *             orders confirmed that day, owner 2026-12-07); an exchange parcel gets none
@@ -75,8 +76,8 @@ class OrderProfit
                 (CASE WHEN $isDelivered THEN $collected + o.advance_verified ELSE o.advance_verified END) - $refunds - $exchangeCredit as revenue,
                 COALESCE(o.return_charge, 0) + $lostItems as returns,
                 CASE WHEN NOT $isDelivered THEN 0 WHEN $received THEN $keptCost ELSE $cogs * (CASE WHEN $share < 1 THEN $share ELSE 1 END) - $goodBack END as cogs,
-                COALESCE(s.payout_charge, s.delivery_charge, o.delivery_charge) as delivery,
-                CASE WHEN $isDelivered THEN $collected * $pct ELSE 0 END as cod_fee,
+                CASE WHEN s.courier = 'own' THEN COALESCE(s.delivery_charge, 0) ELSE COALESCE(s.payout_charge, s.delivery_charge, o.delivery_charge) END as delivery,
+                CASE WHEN $isDelivered AND COALESCE(s.courier, '') != 'own' THEN $collected * $pct ELSE 0 END as cod_fee,
                 $packaging as packaging,
                 CASE WHEN o.confirmed_at IS NULL OR o.exchange_of_id IS NOT NULL OR o.split_of_id IS NOT NULL THEN 0 ELSE COALESCE(ad.per_order, 0) END as ad_cost");
     }

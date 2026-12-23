@@ -35,6 +35,7 @@ use App\Http\Controllers\OrderActivityController;
 use App\Http\Controllers\OrderController;
 use App\Http\Controllers\OrderExportController;
 use App\Http\Controllers\OrderSearchController;
+use App\Http\Controllers\OwnDeliveryController;
 use App\Http\Controllers\OrderSettingsController;
 use App\Http\Controllers\PackagingController;
 use App\Http\Controllers\PackerReportController;
@@ -228,6 +229,14 @@ Route::middleware('auth')->group(function () {
     Route::post('/orders/{order}/return-ask', [OrderController::class, 'returnAsk'])->middleware('can:orders.edit')->name('orders.return-ask');
     Route::post('/orders/{order}/courier-told', [OrderController::class, 'courierTold'])->middleware('can:orders.approve')->name('orders.courier-told');
     Route::post('/orders/{order}/take-back', [OrderController::class, 'takeBack'])->middleware('can:orders.edit')->name('orders.take-back');
+    // Own delivery (owner 2026-12-23): our own rider takes the order, not the courier. Cash comes in by hand: a manager's page.
+    Route::middleware('can:orders.own_delivery')->group(function () {
+        Route::post('/orders/{order}/delivery-by', [OwnDeliveryController::class, 'choose'])->name('orders.delivery-by');
+        Route::get('/own-delivery', [OwnDeliveryController::class, 'index'])->name('own-delivery.index');
+        Route::post('/own-delivery/give', [OwnDeliveryController::class, 'give'])->name('own-delivery.give');
+        Route::post('/own-delivery/{order}/finish', [OwnDeliveryController::class, 'finish'])->name('own-delivery.finish');
+        Route::post('/own-delivery/{order}/undo', [OwnDeliveryController::class, 'undo'])->name('own-delivery.undo');
+    });
     Route::get('/orders/{order}/edit', [OrderController::class, 'edit'])->middleware('can:orders.edit')->name('orders.edit');
     Route::post('/orders/{order}/amend', [OrderController::class, 'amend'])->middleware('can:orders.edit')->name('orders.amend');
     Route::post('/orders/{order}/merge', [OrderController::class, 'merge'])->middleware('can:orders.edit')->name('orders.merge');

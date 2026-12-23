@@ -18,6 +18,7 @@ class ResyncCourierStatus extends Command
     {
         $shipments = DB::table('shipments as s')->join('orders as o', 'o.id', '=', 's.order_id')
             ->where('s.is_active', true)->whereNull('s.final_at')->whereNotNull('s.consignment_id')
+            ->where('s.courier', '!=', \App\Services\Courier\OwnDelivery::COURIER) // our own rider: nothing to ask the courier
             ->orderBy('s.updated_at')->limit((int) $this->option('limit'))
             ->get(['s.id', 's.consignment_id', 's.failed_checks', 'o.order_no']);
 

@@ -12,7 +12,7 @@ return [
         'locations' => ['view', 'create', 'edit', 'delete'],
         'products' => ['view', 'create', 'edit', 'delete', 'availability', 'stock_out'],
         'customers' => ['view', 'create', 'edit', 'import'],
-        'orders' => ['view', 'create', 'edit', 'approve', 'export', 'reassign', 'take'],
+        'orders' => ['view', 'create', 'edit', 'approve', 'export', 'reassign', 'take', 'own_delivery'],
         'payments' => ['verify'],
         'shipping' => ['view', 'create'],
         'hotline' => ['view', 'create'],

@@ -6,6 +6,7 @@ use App\Models\Order;
 use App\Models\OrderStatus;
 use App\Models\User;
 use App\Services\Courier\Data\BookingRequest;
+use App\Services\Courier\Data\BookingResult;
 use App\Services\NotificationService;
 use App\Services\Orders\DeskService;
 use App\Services\Orders\OrderService;
@@ -38,7 +39,8 @@ class BookingService
         $result = ['booked' => [], 'failed' => [], 'kind' => []];
         // An address the courier cannot take is not sent at all: it fails at once with what to do (addressProblem).
         foreach ($orders as $no => $o) {
-            if ($problem = self::addressProblem($o)) {
+            // Own delivery: our rider reads the address on the label, so the courier's address rules do not apply.
+            if ($o->delivery_by !== 'own' && ($problem = self::addressProblem($o))) {
                 $result['failed'][$no] = $problem;
                 $result['kind'][$no] = 'rejected';
                 $orders->forget($no);
@@ -64,16 +66,25 @@ class BookingService
             return $result;
         }
 
+        // Own delivery (owner 2026-12-23): our own rider takes it, so nothing is sent to the courier. The order still gets
+        // a parcel of its own (courier "own", number OWN-<order no>), so its label, packaging and money work as always.
+        $own = $orders->filter(fn (Order $o) => $o->delivery_by === 'own')->mapWithKeys(fn (Order $o) => [$invoices[$o->order_no] => true])->all();
+        $responses = [];
+        foreach (array_keys($own) as $invoice) {
+            $responses[$invoice] = new BookingResult(invoice: $invoice, ok: true, consignmentId: OwnDelivery::PREFIX.$invoice, status: 'pending');
+        }
+        $forCourier = array_values(array_filter($requests, fn (BookingRequest $r) => ! isset($own[$r->invoice])));
         $driver = $this->courier->driver();
         try {
-            $responses = $driver->bookBulk($requests);
+            $responses += $forCourier ? $driver->bookBulk($forCourier) : [];
         } catch (\Throwable $e) {
             foreach ($orders->keys() as $no) {
+                if (isset($own[$invoices[$no]])) {
+                    continue; // an own delivery never waits for the courier
+                }
                 $result['failed'][$no] = $e->getMessage();
                 $result['kind'][$no] = str_contains($e->getMessage(), 'keys are missing') ? 'auth' : 'temporary';
             }
-
-            return $result;
         }
 
         foreach ($responses as $sent => $r) {
@@ -90,11 +101,12 @@ class BookingService
             }
 
             try {
-                $movedTo = DB::transaction(function () use ($order, $r, $by, $driver) {
+                $courierName = isset($own[$sent]) ? OwnDelivery::COURIER : $driver->name();
+                $movedTo = DB::transaction(function () use ($order, $r, $by, $courierName) {
                     $now = OrderStatus::map()[Order::whereKey($order->id)->lockForUpdate()->value('status_id')];
                     DB::table('shipments')->where('order_id', $order->id)->where('is_active', true)->update(['is_active' => false, 'updated_at' => now()]);
                     $shipmentId = DB::table('shipments')->insertGetId([
-                        'order_id' => $order->id, 'courier' => $driver->name(), 'consignment_id' => $r->consignmentId,
+                        'order_id' => $order->id, 'courier' => $courierName, 'consignment_id' => $r->consignmentId,
                         'tracking_code' => $r->trackingCode, 'tracking_link' => is_string($r->trackingLink) && str_starts_with($r->trackingLink, 'https://') ? mb_substr($r->trackingLink, 0, 255) : null, 'cod_amount' => $order->cod_amount, 'courier_status' => $r->status,
                         'booked_by' => $by?->id, 'booked_at' => now(), 'is_active' => true, 'raw_booking' => json_encode($r->raw),
                         'created_at' => now(), 'updated_at' => now(),
@@ -102,7 +114,9 @@ class BookingService
                     $order->forceFill(['active_shipment_id' => $shipmentId, 'pickup_date' => $order->pickup_date ?? now()->toDateString(),
                         'booking_state' => 'none', 'booking_error' => null, 'packaging_sent_at' => now()])->save();
                     $this->issueLabel($order, $shipmentId, $by, null);
-                    $this->orders->note($order, 'courier', __('Booked with :c · CN :cn · COD ৳:cod', ['c' => ucfirst($driver->name()), 'cn' => $r->consignmentId, 'cod' => $order->cod_amount]), $by);
+                    $this->orders->note($order, 'courier', $courierName === OwnDelivery::COURIER
+                        ? __('Own delivery: nothing booked at the courier. Our rider collects ৳:cod.', ['cod' => $order->cod_amount])
+                        : __('Booked with :c · CN :cn · COD ৳:cod', ['c' => ucfirst($courierName), 'cn' => $r->consignmentId, 'cod' => $order->cod_amount]), $by);
                     if ($now['key'] !== 'confirmed') {
                         return $now['name']; // moved while the courier was booking: the parcel is real, the order stays where it went
                     }
@@ -111,7 +125,9 @@ class BookingService
                     return null;
                 });
                 $result['booked'][] = $invoice;
-                if ($movedTo) {
+                if ($movedTo && $courierName === OwnDelivery::COURIER) {
+                    app(OwnDelivery::class)->dropIfOwn($order, $by); // cancelled meanwhile: no courier to delete it at
+                } elseif ($movedTo) {
                     $this->bookedAfterMove($order->fresh(), (string) $r->consignmentId, $movedTo);
                 }
             } catch (\Throwable $e) {

@@ -167,6 +167,7 @@ class OrderController extends Controller
             'items.*.pack_of' => ['nullable', Rule::in(Units::PACK_OF)],
             'order_discount' => ['nullable', 'numeric', 'min:0'],
             'customer_note' => ['nullable', 'string', 'max:500'],
+            'delivery_by' => ['nullable', Rule::in(['courier', 'own'])],
             'advance.method_id' => ['nullable', 'integer'],
             'advance.amount' => ['nullable', 'numeric', 'min:0'],
             'advance.transaction_id' => ['nullable', 'string', 'max:100'],
@@ -179,6 +180,10 @@ class OrderController extends Controller
             if (! $chat) {
                 throw ValidationException::withMessages(['chat_channel_id' => __('This chat channel is not yours.')]);
             }
+        }
+
+        if (($data['delivery_by'] ?? null) === 'own' && ! $request->user()->can('orders.own_delivery')) {
+            throw ValidationException::withMessages(['delivery_by' => __('You are not allowed to choose Own delivery. Ask a manager.')]);
         }
 
         $order = $this->orders->create($data, $request->user());

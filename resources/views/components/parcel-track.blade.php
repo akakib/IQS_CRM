@@ -23,6 +23,15 @@
         'cancelled' => __('Cancelled: coming back to us.'),
         default => __('Not known yet.'),
     };
+    // Own delivery: no courier speaks, a person says what happened on the Own delivery page.
+    if ($s && $s->courier === 'own') {
+        $means = match ($status) {
+            'delivered' => __('Delivered by our own rider.'),
+            'partial_delivered' => __('Partly delivered by our own rider.'),
+            'cancelled' => __('Came back with our own rider.'),
+            default => __('Own delivery: packed as usual, then given to our own rider on the Own delivery page.'),
+        };
+    }
     $link = $s && is_string($s->tracking_link) && str_starts_with($s->tracking_link, 'https://') ? $s->tracking_link : null;
 @endphp
 

@@ -38,6 +38,7 @@
     <x-advance-wait :order="$order" />
     <x-stock-issue :order="$order" />
     <x-split-parts :order="$order" class="mb-3" />
+    <x-delivery-by :order="$order" class="mb-3" />
     <x-parcel-track :order="$order" class="mb-4" />
 
     <div class="grid gap-6 xl:grid-cols-3">

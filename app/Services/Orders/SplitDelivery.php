@@ -156,7 +156,7 @@ class SplitDelivery
                 'keep_prices' => true, 'delivery_charge' => $restDelivery,
                 'ad_source' => $order->ad_source, 'ad_code' => $order->ad_code,
                 'customer_note' => __('Rest of :no', ['no' => DB::table('orders')->where('id', $root)->value('order_no')]),
-                'split_of_id' => $root,
+                'split_of_id' => $root, 'delivery_by' => $order->delivery_by,
             ], $by);
 
             // The waiting lines move as they are: price, custom size, cost and what they put on a pre-order limit.

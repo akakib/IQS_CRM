@@ -266,6 +266,21 @@
                     </div>
                 </x-card>
 
+                {{-- Own delivery (owner 2026-12-23): our own rider takes it, so nothing is booked at the courier. A manager's choice. --}}
+                @can('orders.own_delivery')
+                    <x-card :title="__('Who delivers')">
+                        <div x-data="{ by: @js(old('delivery_by', 'courier')) }">
+                            <input type="hidden" name="delivery_by" :value="by">
+                            <div class="flex flex-wrap gap-2">
+                                <button type="button" @click="by = 'courier'" class="rounded-full border px-3 py-1 text-xs" :class="by === 'courier' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('Courier (Steadfast)') }}</button>
+                                <button type="button" @click="by = 'own'" class="rounded-full border px-3 py-1 text-xs" :class="by === 'own' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('Own delivery (our rider)') }}</button>
+                            </div>
+                            <p x-show="by === 'own'" x-cloak class="mt-2 text-xs text-amber-800">{{ __('Nothing is booked at Steadfast. It is packed as usual, then given to our own rider on the Own delivery page.') }}</p>
+                            @error('delivery_by')<p class="mt-1 text-sm text-red-600">{{ $message }}</p>@enderror
+                        </div>
+                    </x-card>
+                @endcan
+
                 <x-card :title="__('Products')">
                     <div class="relative mb-4" @click.outside="results = []">
                         <input x-ref="search" x-model="q" @input="search()" type="search" placeholder="{{ __('Search product, SKU or barcode') }}"

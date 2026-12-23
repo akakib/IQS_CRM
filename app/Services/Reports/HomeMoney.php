@@ -29,6 +29,7 @@ class HomeMoney
         // Steadfast will pay (our own sum, beside Steadfast's balance so the two can be compared, owner 2026-12-08):
         // delivered, the courier has the cash, and it is not in a payout yet (as Payments > COD counts it).
         $atCourier = DB::table('shipments')->whereNotNull('final_at')->where('collected_amount', '>', 0)->whereNull('payout_id')
+            ->where('courier', '!=', \App\Services\Courier\OwnDelivery::COURIER) // own delivery cash is in our hands, never in a payout
             ->selectRaw('COUNT(*) as n, COALESCE(SUM(collected_amount - COALESCE(delivery_charge, 0)), 0) as money')->first();
         // The rider says delivered but has not paid the cash in, so Steadfast has not approved it (not in its balance yet).
         $riderHas = DB::table('shipments')->whereIn('courier_status', ['delivered_approval_pending', 'partial_delivered_approval_pending'])->whereNull('payout_id')

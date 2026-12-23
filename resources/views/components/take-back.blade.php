@@ -15,11 +15,11 @@
                 <h3 class="text-base font-semibold text-gray-900">{{ __('Take :no back to Call?', ['no' => $order->order_no]) }}</h3>
                 <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-gray-600">
                     <li>{{ __('The label stops working, so it can never be packed or sent.') }}</li>
-                    <li>{{ __('Delete the parcel in the courier panel, then press Deleted on the order.') }}</li>
+                    @unless ($order->delivery_by === 'own')<li>{{ __('Delete the parcel in the courier panel, then press Deleted on the order.') }}</li>@endunless
                     @if ($order->packer_id || $order->packed_at)
                         <li class="font-medium text-red-700">{{ __('A packer already started it: they are told to open the box and put the items back.') }}</li>
                     @endif
-                    <li>{{ __('It can be confirmed again only after the parcel is deleted.') }}</li>
+                    @unless ($order->delivery_by === 'own')<li>{{ __('It can be confirmed again only after the parcel is deleted.') }}</li>@endunless
                 </ul>
                 @if ($heldBooked)
                     <p class="mt-2 text-sm text-gray-600">{{ __('For a customer who wants the other items now, or cancels: after Deleted, Send available items now or Cancel on the order.') }}</p>

@@ -57,10 +57,12 @@
                 </div>
                 <div class="cod"><span>COD</span>৳{{ number_format((float) ($l->cod_on_label ?? $o->cod_amount)) }}</div>
             </div>
-            @if ($l)<div class="cn"><span>{{ ucfirst($l->courier) }} CN</span><b>{{ $l->consignment_id }}</b></div>@endif
+            {{-- Own delivery: no courier number. Our own rider has no booking to read, so the label carries the customer's phone. --}}
+            @if ($l && $l->courier === 'own')<div class="cn"><span>{{ __('OWN DELIVERY') }}</span><b>{{ $o->order_no }}</b></div>
+            @elseif ($l)<div class="cn"><span>{{ ucfirst($l->courier) }} CN</span><b>{{ $l->consignment_id }}</b></div>@endif
             <div class="to">
                 {{-- No customer phone on the sticker (owner 2026-11-26): the courier has it from the booking. --}}
-                <b>{{ $o->ship_name }}</b><br>
+                <b>{{ $o->ship_name }}</b>@if ($l && $l->courier === 'own') · <b>{{ $o->ship_phone }}</b>@endif<br>
                 {{-- The full address: the district by name (not the website's BD-10 code), a part the address already says only once, any phone number taken out. --}}
                 {{ \App\Support\LabelAddress::of($o) }}
             </div>

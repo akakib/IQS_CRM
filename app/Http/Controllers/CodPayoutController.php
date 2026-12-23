@@ -26,7 +26,8 @@ class CodPayoutController extends Controller
         $q = strtoupper(trim($list->search));
 
         $base = fn () => DB::table('shipments as s')->join('orders as o', 'o.id', '=', 's.order_id')
-            ->whereNotNull('s.final_at')->where('s.collected_amount', '>', 0);
+            ->whereNotNull('s.final_at')->where('s.collected_amount', '>', 0)
+            ->where('s.courier', '!=', \App\Services\Courier\OwnDelivery::COURIER); // our own rider's cash is in hand: no courier pays it
         $mismatch = fn ($w) => $w->whereNotNull('s.payout_id')->whereRaw('ABS(s.payout_collected - s.collected_amount) >= 1');
         $query = match ($tab) {
             'mismatch' => $mismatch($base()),

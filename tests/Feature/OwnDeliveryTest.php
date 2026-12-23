@@ -166,7 +166,9 @@ class OwnDeliveryTest extends TestCase
         $own = $this->booked('01833333333');
         $this->packIt($own);
         $this->post('/own-delivery/give', ['order_ids' => [$own->id], 'rider_name' => 'Jamal']);
-        $reason = DB::table('status_reasons')->where('reason_type', 'return')->where('is_active', true)->value('id');
+        $unset = DB::table('status_reasons')->where('reason_type', 'return')->where('system_key', 'unclassified')->value('id');
+        $this->post("/own-delivery/{$own->id}/finish", ['outcome' => 'returned', 'reason_id' => $unset])->assertSessionHasErrors('reason_id'); // a person says the real reason
+        $reason = DB::table('status_reasons')->where('reason_type', 'return')->where('is_active', true)->where(fn ($q) => $q->whereNull('system_key')->orWhere('system_key', '!=', 'unclassified'))->value('id');
         $this->post("/own-delivery/{$own->id}/finish", ['outcome' => 'returned', 'cash' => 900, 'reason_id' => $reason])->assertSessionHas('success');
         $this->assertSame('returned', $this->key($own));
         $s = DB::table('shipments')->where('order_id', $own->id)->first();

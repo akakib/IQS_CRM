@@ -54,7 +54,7 @@ class OwnDeliveryController extends Controller
         return view('own-delivery.index', [
             'tab' => $tab, 'counts' => $counts, 'rows' => $rows, 'statuses' => OrderStatus::map(),
             'riders' => $tab === 'ready' ? DB::table('riders')->orderByDesc('last_used_at')->orderBy('name')->limit(100)->get(['name', 'phone'])->map(fn ($r) => ['name' => $r->name, 'phone' => (string) $r->phone])->values() : collect(),
-            'reasons' => $tab === 'out' ? DB::table('status_reasons')->where('reason_type', 'return')->where('is_active', true)->orderBy('sort_order')->pluck('label_en', 'id')->map(fn ($l) => __($l))->all() : [],
+            'reasons' => $tab === 'out' ? DB::table('status_reasons')->where('reason_type', 'return')->where('is_active', true)->where(fn ($q) => $q->whereNull('system_key')->orWhere('system_key', '!=', 'unclassified'))->orderBy('sort_order')->pluck('label_en', 'id')->map(fn ($l) => __($l))->all() : [],
             // What the finished ones listed brought in (the whole 30 days, not only this page).
             'total' => $tab === 'done' ? $where['done']($base())->selectRaw('COUNT(*) as n, COALESCE(SUM(sh.collected_amount), 0) as cash, COALESCE(SUM(sh.delivery_charge), 0) as cost')->first() : null,
         ]);

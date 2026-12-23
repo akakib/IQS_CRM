@@ -13,8 +13,8 @@
 @endphp
 
 @if ($own || ($may && $open && ! $refusal))
-    <div {{ $attributes->class(['flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border px-4 text-sm', 'py-3' => $own, 'py-2 text-xs' => ! $own, 'border-amber-200 bg-amber-50 text-amber-900' => $own, 'border-gray-200 bg-white text-gray-700' => ! $own]) }}>
-        <p class="min-w-0 flex-1">
+    <div {{ $attributes->class(['flex flex-col gap-2 rounded-xl border px-4 text-sm sm:flex-row sm:items-center sm:gap-3', 'py-3' => $own, 'py-2 text-xs' => ! $own, 'border-amber-200 bg-amber-50 text-amber-900' => $own, 'border-gray-200 bg-white text-gray-700' => ! $own]) }}>
+        <p class="min-w-0 sm:flex-1">
             @if ($own)
                 <b>{{ __('Own delivery') }}:</b> {{ __('our own rider takes this order. Nothing is booked at the courier.') }}
                 @if ($may)<a href="{{ route('own-delivery.index') }}" class="underline">{{ __('Open Own delivery') }}</a>@endif
@@ -23,7 +23,7 @@
             @endif
         </p>
         @if ($may && $open && ! $refusal)
-            <form method="POST" action="{{ route('orders.delivery-by', $order) }}" id="delivery-by-form">@csrf
+            <form method="POST" action="{{ route('orders.delivery-by', $order) }}" id="delivery-by-form" class="shrink-0">@csrf
                 <input type="hidden" name="delivery_by" value="{{ $own ? 'courier' : 'own' }}">
                 <x-button type="button" size="sm" variant="secondary" class="lockable" @click="$dispatch('open-confirm', { id: 'delivery-by-confirm', form: 'delivery-by-form', label: {{ \Illuminate\Support\Js::from($order->order_no) }} })">{{ $own ? __('Send with the courier') : __('Own delivery') }}</x-button>
             </form>

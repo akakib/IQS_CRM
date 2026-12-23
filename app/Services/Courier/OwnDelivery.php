@@ -146,7 +146,8 @@ class OwnDelivery
             $cod = (float) $fresh->cod_amount;
             if ($outcome === 'returned') {
                 $cash = 0.0;
-                if (! $reasonId || ! DB::table('status_reasons')->where('id', $reasonId)->where('reason_type', 'return')->where('is_active', true)->exists()) {
+                if (! $reasonId || ! DB::table('status_reasons')->where('id', $reasonId)->where('reason_type', 'return')->where('is_active', true)
+                    ->where(fn ($q) => $q->whereNull('system_key')->orWhere('system_key', '!=', 'unclassified'))->exists()) {
                     throw ValidationException::withMessages(['reason_id' => __('Choose why it came back.')]);
                 }
             } else {

@@ -52,38 +52,145 @@ class OwnDelivery
         return $s && $s->courier === self::COURIER ? $s : null;
     }
 
-    /** Why who delivers cannot be changed now (null: it can). Only before the order has a parcel. */
-    public function changeRefusal(Order $order): ?string
+    /**
+     * Who can deliver an order. Today the courier (Steadfast) and our own rider; another courier is one more line here
+     * (and its driver), the choice on New order and the change on the order read this list.
+     *
+     * @return array<string, string> orders.delivery_by => what people read
+     */
+    public static function choices(): array
+    {
+        return ['courier' => __('Courier (Steadfast)'), self::COURIER => __('Own delivery (our rider)')];
+    }
+
+    /** Steps where a booked order may still change who delivers it: before the parcel has left us. */
+    public const CHANGE_AT = ['ready_for_packaging', 'packed', 'ready_for_pickup', 'handed_over'];
+
+    /**
+     * May this person change who delivers this order now? Before it has a parcel: whoever may touch it. Once booked it
+     * follows the rule of "Booked by mistake": a manager at any step, the moderator who holds it only until a packer
+     * started it.
+     */
+    public function mayChange(Order $order, User $user): bool
+    {
+        if (! $this->mayTouch($order, $user)) {
+            return false;
+        }
+
+        return ! $order->active_shipment_id || $user->can('orders.approve')
+            || (! $order->packer_id && ! $order->packed_at && (int) $order->moderator_id === (int) $user->id
+                && OrderStatus::map()[$order->status_id]['key'] === 'ready_for_packaging');
+    }
+
+    /**
+     * Why who delivers cannot be changed to $to now (null: it can). Before the order has a parcel it is only a choice.
+     * A booked order can still change while the parcel is with us (owner 2026-12-23): a courier parcel up to Handed over
+     * (scanned out here, not yet moving at the courier), an own delivery parcel until it is given to our rider.
+     */
+    public function changeRefusal(Order $order, ?string $to = null): ?string
     {
         $status = OrderStatus::map()[$order->status_id];
+        $to ??= $order->delivery_by === self::COURIER ? 'courier' : self::COURIER;
+        $own = $this->parcel($order);
 
         return match (true) {
-            (bool) $order->active_shipment_id => $this->parcel($order)
-                ? __('This order already has its own delivery parcel. Take the booking back first, then change it.')
-                : __('This order is already booked at the courier. Take the booking back first (and delete it at the courier), then change it.'),
-            $order->booking_state === 'queued' || $order->booking_claim => __('The courier is being booked right now. Try again in a few seconds.'),
+            $order->booking_state === 'queued' || (bool) $order->booking_claim => __('The courier is being booked right now. Try again in a few seconds.'),
             $status['key'] === 'cancelled' || $status['final'] => __('This order is :s: who delivers it cannot be changed.', ['s' => $status['name']]),
             (bool) $order->taken_back_at => __('The old parcel still stands at the courier: delete it there and press "Deleted" first.'),
+            ! $order->active_shipment_id => null,
+            // One order, one parcel at the courier: the one it had must be gone there before another is booked.
+            $to !== self::COURIER && $this->orders->replacedCourierParcel($order) !== null => __('The old courier parcel still stands: delete it at the courier and press "Deleted" first. Then it can be booked again.'),
+            (bool) $own && ! in_array($status['key'], ['ready_for_packaging', 'packed', 'ready_for_pickup'], true) => __('Our own rider already has this parcel: who delivers it cannot be changed now.'),
+            ! in_array($status['key'], self::CHANGE_AT, true) => $status['group'] === 'courier'
+                ? __('The courier is already moving this parcel: who delivers it cannot be changed now.')
+                : __('This order is :s: who delivers it cannot be changed now.', ['s' => $status['name']]),
             default => null,
         };
     }
 
-    /** Who delivers: our own rider or the courier. Refused once the order has a parcel. */
+    /**
+     * Who delivers: our own rider or the courier. Before the order has a parcel it is only a choice (the parcel is made
+     * when the order is confirmed). A booked order gets its new parcel and a new label at once and stays at its step:
+     *   to Own delivery  nothing is sent anywhere; the courier's parcel is closed here and waits to be deleted in the
+     *                    courier panel ("Deleted" on the order, as after a cancel). Handed over: it is with our rider now.
+     *   to the courier   booked at the courier now; if the courier refuses, nothing changes and the reason is shown.
+     * The packers are told when a label is already printed or the box is packed.
+     */
     public function choose(Order $order, string $deliveryBy, User $by): void
     {
-        DB::transaction(function () use ($order, $deliveryBy, $by) {
+        $old = DB::transaction(function () use ($order, $deliveryBy, $by) {
             $fresh = Order::whereKey($order->id)->lockForUpdate()->firstOrFail();
             if ($fresh->delivery_by === $deliveryBy) {
-                return;
+                return false;
             }
-            if ($why = $this->changeRefusal($fresh)) {
+            if ($why = $this->changeRefusal($fresh, $deliveryBy)) {
                 throw ValidationException::withMessages(['delivery_by' => $why]);
             }
+            if ($fresh->active_shipment_id && ! $this->mayChange($fresh, $by)) {
+                throw ValidationException::withMessages(['delivery_by' => __('A packer already started this order: ask a manager to change who delivers it.')]);
+            }
+            $old = $fresh->active_shipment_id ? DB::table('shipments')->where('id', $fresh->active_shipment_id)->first() : null;
             $fresh->forceFill(['delivery_by' => $deliveryBy])->save();
-            $this->orders->note($fresh, 'courier', $deliveryBy === self::COURIER
-                ? __('Delivery changed to Own delivery (our own rider, nothing booked at the courier) by :n.', ['n' => $by->name])
-                : __('Delivery changed to the courier by :n.', ['n' => $by->name]), $by);
+            if (! $old) {
+                $this->orders->note($fresh, 'courier', $deliveryBy === self::COURIER
+                    ? __('Delivery changed to Own delivery (our own rider, nothing booked at the courier) by :n.', ['n' => $by->name])
+                    : __('Delivery changed to the courier by :n.', ['n' => $by->name]), $by);
+            }
+
+            return $old;
         });
+        if (! $old) {
+            return;
+        }
+
+        // Booked already: the new parcel now. Outside the lock, because a courier is asked over the network.
+        $was = $order->delivery_by;
+        $label = DB::table('shipment_labels')->where('order_id', $order->id)->whereNull('voided_at')->orderByDesc('id')->first(['barcode', 'printed_at', 'applied_at']);
+        $result = app(BookingService::class)->book([$order->id], $by, true);
+        $fresh = $order->fresh();
+        if (! in_array($order->order_no, $result['booked'], true) || (int) $fresh->active_shipment_id === (int) $old->id) {
+            DB::table('orders')->where('id', $order->id)->where('active_shipment_id', $old->id)->update(['delivery_by' => $was]);
+            throw ValidationException::withMessages(['delivery_by' => __('Not changed: :why', ['why' => $result['failed'][$order->order_no] ?? __('the new parcel could not be made. Try again.')])]);
+        }
+
+        $key = OrderStatus::map()[$fresh->status_id]['key'];
+        $oldCourier = ucfirst((string) $old->courier);
+        if ($deliveryBy === self::COURIER) {
+            // The courier's parcel is left behind: it waits to be deleted at the courier by a person.
+            DB::table('shipments')->where('id', $old->id)->update(['delete_asked_at' => now(), 'updated_at' => now()]);
+            // Nothing waits on the courier panel any more: a COD still to change there, a COD it disagreed on.
+            DB::table('order_amendments')->where('order_id', $order->id)->where('courier_action', 'update_cod')->whereNull('courier_action_done_at')
+                ->update(['courier_action_done_at' => now(), 'updated_at' => now()]);
+            DB::table('orders')->where('id', $order->id)->update(['courier_mismatch_at' => null, 'courier_mismatch_cod' => null]);
+            if (in_array($key, ['handed_over', 'in_transit'], true)) {
+                DB::table('shipments')->where('id', $fresh->active_shipment_id)->update(['own_given_at' => now(), 'updated_at' => now()]);
+            }
+            $this->orders->note($fresh, 'courier', __('Changed to Own delivery after booking by :n. The :c parcel (CN :cn) is closed here: delete it in the :c panel.', ['n' => $by->name, 'c' => $oldCourier, 'cn' => $old->consignment_id ?? '-']), $by);
+            app(\App\Services\NotificationService::class)->send('courier_cancel_needed', __('Delete :no at the courier', ['no' => $order->order_no]),
+                __('Changed to Own delivery by :n (CN :cn). Delete it in the courier panel, then press "Deleted" on the order.', ['n' => $by->name, 'cn' => $old->consignment_id ?? '-']), [
+                    'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'priority' => 'urgent',
+                    'user_ids' => array_values(array_unique(array_filter([$fresh->moderator_id, $by->id, ...app(\App\Services\Orders\DeskService::class)->managerIds()]))),
+                ]);
+        } else {
+            // An own delivery parcel has nothing to delete anywhere: it is closed at once.
+            DB::table('shipments')->where('id', $old->id)->update(['cancelled_at' => now(), 'updated_at' => now()]);
+            $this->orders->note($fresh, 'courier', __('Changed from Own delivery to the courier after booking by :n. The own delivery parcel is closed.', ['n' => $by->name]), $by);
+        }
+
+        // The packers hear at once what it means for a label already printed or a box already packed.
+        $new = DB::table('shipment_labels')->where('order_id', $order->id)->whereNull('voided_at')->orderByDesc('id')->value('barcode');
+        $to = $deliveryBy === self::COURIER ? __('Own delivery') : __('the courier');
+        $title = match (true) {
+            ! in_array($key, ['ready_for_packaging', 'packed', 'ready_for_pickup'], true) => null,
+            $key !== 'ready_for_packaging' || $label?->applied_at || $fresh->packaging_started_at => __(':no now goes with :to: replace the label', ['no' => $order->order_no, 'to' => $to]),
+            (bool) $label?->printed_at => __(':no now goes with :to: print the new label', ['no' => $order->order_no, 'to' => $to]),
+            default => null,
+        };
+        if ($title) {
+            app(\App\Services\NotificationService::class)->send('order_needs_repack', $title, __('Old label :o, new label :n.', ['o' => $label->barcode ?? '-', 'n' => $new]), [
+                'link' => route('packaging.index'), 'subject' => ['order', $order->id], 'priority' => 'urgent',
+            ]);
+        }
     }
 
     /**

@@ -25,12 +25,14 @@ class BookingService
 
     /**
      * @param  list<int>  $orderIds
+     * @param  bool  $swap  who delivers was changed after booking (OwnDelivery::choose): the order is past Confirmed, it
+     *                      gets its new parcel and label and stays at the step it is on
      * @return array{booked: list<string>, failed: array<string, string>}
      */
-    public function book(array $orderIds, ?User $by): array
+    public function book(array $orderIds, ?User $by, bool $swap = false): array
     {
         $confirmed = OrderStatus::idFor('confirmed');
-        $orders = Order::whereIn('id', $orderIds)->where('status_id', $confirmed)->get()->keyBy('order_no');
+        $orders = Order::whereIn('id', $orderIds)->when(! $swap, fn ($q) => $q->where('status_id', $confirmed))->get()->keyBy('order_no');
         $hotline = (string) settings('store.hotline');
         // While the CRM is being tried out, parcels carry a mark before the name (Settings > Courier; empty: none).
         $prefix = trim((string) settings('courier.name_prefix'));
@@ -102,7 +104,7 @@ class BookingService
 
             try {
                 $courierName = isset($own[$sent]) ? OwnDelivery::COURIER : $driver->name();
-                $movedTo = DB::transaction(function () use ($order, $r, $by, $courierName) {
+                $movedTo = DB::transaction(function () use ($order, $r, $by, $courierName, $swap) {
                     $now = OrderStatus::map()[Order::whereKey($order->id)->lockForUpdate()->value('status_id')];
                     DB::table('shipments')->where('order_id', $order->id)->where('is_active', true)->update(['is_active' => false, 'updated_at' => now()]);
                     $shipmentId = DB::table('shipments')->insertGetId([
@@ -112,11 +114,14 @@ class BookingService
                         'created_at' => now(), 'updated_at' => now(),
                     ]);
                     $order->forceFill(['active_shipment_id' => $shipmentId, 'pickup_date' => $order->pickup_date ?? now()->toDateString(),
-                        'booking_state' => 'none', 'booking_error' => null, 'packaging_sent_at' => now()])->save();
+                        'booking_state' => 'none', 'booking_error' => null, 'packaging_sent_at' => $swap ? ($order->packaging_sent_at ?? now()) : now()])->save();
                     $this->issueLabel($order, $shipmentId, $by, null);
                     $this->orders->note($order, 'courier', $courierName === OwnDelivery::COURIER
                         ? __('Own delivery: nothing booked at the courier. Our rider collects ৳:cod.', ['cod' => $order->cod_amount])
                         : __('Booked with :c · CN :cn · COD ৳:cod', ['c' => ucfirst($courierName), 'cn' => $r->consignmentId, 'cod' => $order->cod_amount]), $by);
+                    if ($swap && in_array($now['key'], OwnDelivery::CHANGE_AT, true)) {
+                        return null; // who delivers changed: it stays at its step, with the new parcel and label
+                    }
                     if ($now['key'] !== 'confirmed') {
                         return $now['name']; // moved while the courier was booking: the parcel is real, the order stays where it went
                     }

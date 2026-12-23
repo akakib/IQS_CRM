@@ -251,9 +251,36 @@ class OrderService
             'packed' => $order->packed_at !== null || $order->unpack_needed_at !== null, 'taken_back' => (bool) $order->taken_back_at] : null;
     }
 
+    /**
+     * Who delivers was changed to Own delivery after the courier was booked (OwnDelivery::choose): the old parcel still
+     * stands at the courier until someone deletes it there and presses "Deleted".
+     *
+     * @return array{id: int, courier: string, cn: ?string, packed: bool, taken_back: bool, replaced: bool}|null
+     */
+    public function replacedCourierParcel(Order $order): ?array
+    {
+        // Only an own delivery can have one: it cannot go back to the courier until that parcel is deleted there
+        // (OwnDelivery::changeRefusal), so an order going with the courier never does. No query for the everyday order.
+        if ($order->delivery_by === 'courier') {
+            return null;
+        }
+        $shipment = DB::table('shipments')->where('order_id', $order->id)->whereNotNull('delete_asked_at')->whereNull('cancelled_at')
+            ->orderByDesc('id')->first(['id', 'courier', 'consignment_id']);
+
+        return $shipment ? ['id' => (int) $shipment->id, 'courier' => ucfirst((string) $shipment->courier), 'cn' => $shipment->consignment_id,
+            'packed' => false, 'taken_back' => false, 'replaced' => true] : null;
+    }
+
     /** The booking was deleted at the courier (by hand, or the courier said so). */
     public function markCourierCancelled(Order $order, ?User $by, string $how = 'hand'): void
     {
+        // The parcel an own delivery replaced: only a person (or the courier) says it is gone, never the own parcel's closing.
+        if ($how !== 'own' && ($old = $this->replacedCourierParcel($order))) {
+            DB::table('shipments')->where('id', $old['id'])->update(['cancelled_at' => now(), 'updated_at' => now()]);
+            $this->note($order, 'courier', $how === 'courier'
+                ? __(':c confirmed the parcel is cancelled (CN :cn).', ['c' => $old['courier'], 'cn' => $old['cn'] ?? '-'])
+                : __('Parcel deleted at :c by hand (CN :cn), confirmed by :n.', ['c' => $old['courier'], 'cn' => $old['cn'] ?? '-', 'n' => $by?->name ?? '-']), $by);
+        }
         $pending = $this->pendingCourierCancel($order);
         if (! $pending) {
             return;

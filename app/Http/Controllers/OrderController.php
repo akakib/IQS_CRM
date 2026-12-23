@@ -167,7 +167,7 @@ class OrderController extends Controller
             'items.*.pack_of' => ['nullable', Rule::in(Units::PACK_OF)],
             'order_discount' => ['nullable', 'numeric', 'min:0'],
             'customer_note' => ['nullable', 'string', 'max:500'],
-            'delivery_by' => ['nullable', Rule::in(['courier', 'own'])],
+            'delivery_by' => ['nullable', Rule::in(array_keys(\App\Services\Courier\OwnDelivery::choices()))],
             'advance.method_id' => ['nullable', 'integer'],
             'advance.amount' => ['nullable', 'numeric', 'min:0'],
             'advance.transaction_id' => ['nullable', 'string', 'max:100'],

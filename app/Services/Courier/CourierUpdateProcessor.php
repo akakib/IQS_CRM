@@ -85,6 +85,13 @@ class CourierUpdateProcessor
 
         $order = Order::find($shipment->order_id);
         if (! $shipment->is_active) {
+            // Replaced by an own delivery and still to delete at the courier: its "cancelled" is the Deleted step.
+            if ($order && ! empty($shipment->delete_asked_at) && ! $shipment->cancelled_at && $u->type === 'delivery_status' && $u->status === 'cancelled') {
+                $this->orders->markCourierCancelled($order, null, 'courier');
+                $this->mark($eventId, null);
+
+                return 'cancel_confirmed';
+            }
             $this->mark($eventId, null);
 
             return 'inactive_shipment'; // an old booking (rebooked); ignore its updates

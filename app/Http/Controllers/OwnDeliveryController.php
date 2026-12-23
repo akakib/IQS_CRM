@@ -110,12 +110,16 @@ class OwnDeliveryController extends Controller
     /** On the order page: our own rider or the courier, before the order has a parcel. */
     public function choose(Order $order, Request $request, OwnDelivery $own): RedirectResponse
     {
-        $data = $request->validate(['delivery_by' => ['required', Rule::in(['courier', OwnDelivery::COURIER])]]);
+        $data = $request->validate(['delivery_by' => ['required', Rule::in(array_keys(OwnDelivery::choices()))]]);
         abort_unless($own->mayTouch($order, $request->user()), 403, __('This order is not yours.'));
+        $booked = (bool) $order->active_shipment_id;
         $own->choose($order, $data['delivery_by'], $request->user());
 
-        return back()->with('success', $data['delivery_by'] === OwnDelivery::COURIER
-            ? __('Own delivery: our own rider takes :no. Nothing will be booked at the courier.', ['no' => $order->order_no])
-            : __(':no goes with the courier again.', ['no' => $order->order_no]));
+        return back()->with('success', match (true) {
+            $data['delivery_by'] === OwnDelivery::COURIER && $booked => __(':no is an Own delivery now, with a new label. Delete its old parcel in the courier panel, then press "Deleted" on the order.', ['no' => $order->order_no]),
+            $data['delivery_by'] === OwnDelivery::COURIER => __('Own delivery: our own rider takes :no. Nothing will be booked at the courier.', ['no' => $order->order_no]),
+            $booked => __(':no is booked at the courier now, with a new label.', ['no' => $order->order_no]),
+            default => __(':no goes with the courier again.', ['no' => $order->order_no]),
+        });
     }
 }

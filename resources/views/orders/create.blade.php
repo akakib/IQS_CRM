@@ -272,8 +272,9 @@
                         <div x-data="{ by: @js(old('delivery_by', 'courier')) }">
                             <input type="hidden" name="delivery_by" :value="by">
                             <div class="flex flex-wrap gap-2">
-                                <button type="button" @click="by = 'courier'" class="rounded-full border px-3 py-1 text-xs" :class="by === 'courier' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('Courier (Steadfast)') }}</button>
-                                <button type="button" @click="by = 'own'" class="rounded-full border px-3 py-1 text-xs" :class="by === 'own' ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ __('Own delivery (our rider)') }}</button>
+                                @foreach (\App\Services\Courier\OwnDelivery::choices() as $key => $label)
+                                    <button type="button" @click="by = @js($key)" class="rounded-full border px-3 py-1 text-xs" :class="by === @js($key) ? 'border-primary bg-primary text-white' : 'border-gray-300 text-gray-600'">{{ $label }}</button>
+                                @endforeach
                             </div>
                             <p x-show="by === 'own'" x-cloak class="mt-2 text-xs text-amber-800">{{ __('Nothing is booked at Steadfast. It is packed as usual, then given to our own rider on the Own delivery page.') }}</p>
                             @error('delivery_by')<p class="mt-1 text-sm text-red-600">{{ $message }}</p>@enderror

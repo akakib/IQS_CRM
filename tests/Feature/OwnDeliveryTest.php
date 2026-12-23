@@ -217,10 +217,117 @@ class OwnDeliveryTest extends TestCase
         $this->assertSame('own', $order->fresh()->delivery_by);
         $this->assertTrue(DB::table('order_notes')->where('order_id', $order->id)->where('body', 'like', 'Delivery changed to Own delivery%')->exists());
 
-        // Booked at the courier already: refused, with what to do.
-        $booked = $this->booked('01877777777', 'courier');
-        $this->post("/orders/{$booked->id}/delivery-by", ['delivery_by' => 'own'])->assertSessionHasErrors('delivery_by');
-        $this->assertSame('courier', $booked->fresh()->delivery_by);
+    }
+
+    public function test_a_booked_order_changes_to_own_delivery_and_back_with_a_new_label_and_the_old_parcel_to_delete(): void
+    {
+        $this->actingAs($this->boss);
+        $order = $this->booked('01877777777', 'courier');
+        DB::table('orders')->where('id', $order->id)->update(['moderator_id' => $this->moderator->id]);
+        $old = DB::table('shipments')->where('order_id', $order->id)->first();
+        $oldLabel = DB::table('shipment_labels')->where('order_id', $order->id)->whereNull('voided_at')->value('barcode');
+        $this->get("/orders/{$order->id}")->assertOk()->assertSee('Booked at the courier (CN '.$old->consignment_id.')');
+
+        // The moderator who holds it, before any packer touched it: Own delivery. A new parcel and label, the same step.
+        $this->actingAs($this->moderator)->post("/orders/{$order->id}/delivery-by", ['delivery_by' => 'own'])->assertSessionHas('success');
+        $order = $order->fresh();
+        $parcel = DB::table('shipments')->where('id', $order->active_shipment_id)->first();
+        $this->assertSame(['own', 'own', OwnDelivery::PREFIX.$order->order_no, 'ready_for_packaging'], [$order->delivery_by, $parcel->courier, $parcel->consignment_id, $this->key($order)]);
+        $left = DB::table('shipments')->where('id', $old->id)->first();
+        $this->assertSame([0, true, true], [(int) $left->is_active, $left->delete_asked_at !== null, $left->cancelled_at === null]);
+        $newLabel = DB::table('shipment_labels')->where('order_id', $order->id)->whereNull('voided_at')->value('barcode');
+        $this->assertNotSame($oldLabel, $newLabel);
+        $this->assertNotNull(DB::table('shipment_labels')->where('barcode', $oldLabel)->value('voided_at'));
+        // In the history, with who did it; the old parcel waits to be deleted at the courier; the people are told.
+        $note = DB::table('order_notes')->where('order_id', $order->id)->where('body', 'like', 'Changed to Own delivery after booking by Mod.%')->first();
+        $this->assertSame($this->moderator->id, (int) $note->user_id);
+        $this->assertStringContainsString('CN '.$old->consignment_id, $note->body);
+        $this->assertEqualsCanonicalizing([$this->boss->id, $this->moderator->id], DB::table('app_notifications')->where('title', 'Delete '.$order->order_no.' at the courier')->pluck('user_id')->map(fn ($id) => (int) $id)->all());
+        $this->actingAs($this->boss)->get("/orders/{$order->id}")->assertOk()->assertSee('changed to Own delivery after booking')->assertSee('CN '.$old->consignment_id)->assertSee('Changed to Own delivery after booking by Mod.');
+        $this->get('/own-delivery?tab=waiting')->assertOk()->assertSee($order->order_no);
+
+        // Back to the courier: not while its old parcel still stands there.
+        $this->post("/orders/{$order->id}/delivery-by", ['delivery_by' => 'courier'])->assertSessionHasErrors('delivery_by');
+        $this->assertSame('own', $order->fresh()->delivery_by);
+        $this->post("/orders/{$order->id}/courier-cancelled")->assertSessionHas('success');
+        $this->assertNotNull(DB::table('shipments')->where('id', $old->id)->value('cancelled_at'));
+        $this->assertSame($order->active_shipment_id, $order->fresh()->active_shipment_id); // the own parcel is not touched by it
+        $this->get("/orders/{$order->id}")->assertOk()->assertDontSee('changed to Own delivery after booking');
+
+        // The courier refuses: nothing changes and the reason is said.
+        \Illuminate\Support\Facades\Cache::put('fake-courier:fail', 'temporary');
+        $this->post("/orders/{$order->id}/delivery-by", ['delivery_by' => 'courier'])->assertSessionHasErrors('delivery_by');
+        $this->assertSame(['own', $order->active_shipment_id], [$order->fresh()->delivery_by, $order->fresh()->active_shipment_id]);
+        $this->assertSame($newLabel, DB::table('shipment_labels')->where('order_id', $order->id)->whereNull('voided_at')->value('barcode'));
+
+        // It answers: booked at the courier now (a new invoice, the first one was deleted there), a new label, the own parcel closed.
+        $this->post("/orders/{$order->id}/delivery-by", ['delivery_by' => 'courier'])->assertSessionHas('success');
+        $order = $order->fresh();
+        $third = DB::table('shipments')->where('id', $order->active_shipment_id)->first();
+        $this->assertSame(['courier', 'ready_for_packaging'], [$order->delivery_by, $this->key($order)]);
+        $this->assertNotSame('own', $third->courier);
+        $this->assertNotNull(DB::table('shipments')->where('id', $parcel->id)->value('cancelled_at'));
+        $this->assertNotSame($newLabel, DB::table('shipment_labels')->where('order_id', $order->id)->whereNull('voided_at')->value('barcode'));
+        $this->assertTrue(DB::table('order_notes')->where('order_id', $order->id)->where('body', 'like', 'Changed from Own delivery to the courier after booking by Boss.%')->exists());
+        $this->assertNull(app(OrderService::class)->replacedCourierParcel($order));
+        $this->assertSame(0, $this->get('/own-delivery?tab=waiting')->assertOk()->viewData('rows')->total());
+    }
+
+    public function test_a_packed_or_handed_over_courier_order_changes_to_own_delivery_by_a_manager_and_is_finished_by_our_rider(): void
+    {
+        $packer = User::factory()->create(['name' => 'Packer']);
+        $packer->roles()->attach(DB::table('roles')->where('system_key', 'packaging')->value('id'));
+        app(PermissionService::class)->bump();
+        $this->actingAs($this->boss);
+        $order = $this->booked('01833333331', 'courier');
+        DB::table('orders')->where('id', $order->id)->update(['moderator_id' => $this->moderator->id]);
+        $this->packIt($order);
+        $stock = DB::table('stock_movements')->where('reference_id', $order->id)->count();
+
+        // Packed: the moderator asks a manager (the rule of Booked by mistake); the manager changes it, it stays Packed.
+        $this->actingAs($this->moderator)->post("/orders/{$order->id}/delivery-by", ['delivery_by' => 'own'])->assertSessionHasErrors('delivery_by');
+        $this->assertSame('courier', $order->fresh()->delivery_by);
+        $this->actingAs($this->boss)->post("/orders/{$order->id}/delivery-by", ['delivery_by' => 'own'])->assertSessionHas('success');
+        $this->assertSame(['own', 'packed'], [$order->fresh()->delivery_by, $this->key($order)]);
+        $this->assertSame($stock, DB::table('stock_movements')->where('reference_id', $order->id)->count()); // the stock is not moved again
+        $this->assertTrue(DB::table('app_notifications')->where('title', $order->order_no.' now goes with Own delivery: replace the label')->where('user_id', $packer->id)->exists());
+        $this->get('/own-delivery?tab=ready')->assertOk()->assertSee($order->order_no);
+        $this->post('/own-delivery/give', ['order_ids' => [$order->id], 'rider_name' => 'Jamal'])->assertSessionHas('success');
+        $this->post("/own-delivery/{$order->id}/finish", ['outcome' => 'delivered', 'cash' => (float) $order->fresh()->cod_amount])->assertSessionHas('success');
+        $this->assertSame('delivered', $this->key($order));
+
+        // Handed over (scanned out here, still with us): it is with our rider at once, and finished on the Own delivery page.
+        $out = $this->booked('01833333332', 'courier');
+        $this->packIt($out);
+        $sm = app(OrderStateMachine::class);
+        $sm->transition($out->fresh(), 'ready_for_pickup', $this->boss, 'scan');
+        $sm->transition($out->fresh(), 'handed_over', $this->boss, 'scan');
+        $cn = DB::table('shipments')->where('id', $out->fresh()->active_shipment_id)->value('consignment_id');
+        $this->post("/orders/{$out->id}/delivery-by", ['delivery_by' => 'own'])->assertSessionHas('success');
+        $out = $out->fresh();
+        $parcel = DB::table('shipments')->where('id', $out->active_shipment_id)->first();
+        $this->assertSame(['own', 'handed_over', true], [$parcel->courier, $this->key($out), $parcel->own_given_at !== null]);
+        $this->get('/own-delivery?tab=out')->assertOk()->assertSee($out->order_no);
+        // The courier itself says the old parcel is cancelled: that is the Deleted step, the own parcel is not touched.
+        $this->assertNotNull(app(OrderService::class)->replacedCourierParcel($out));
+        app(\App\Services\Courier\CourierUpdateProcessor::class)->apply(new \App\Services\Courier\Data\CourierUpdate(type: 'delivery_status', consignmentId: (string) $cn, invoice: $out->order_no, status: 'cancelled'));
+        $this->assertNull(app(OrderService::class)->replacedCourierParcel($out));
+        $this->assertSame('handed_over', $this->key($out));
+        $this->post("/own-delivery/{$out->id}/finish", ['outcome' => 'delivered', 'cash' => (float) $out->cod_amount])->assertSessionHas('success');
+        $this->assertSame('delivered', $this->key($out));
+        // Our rider has it: it cannot go to the courier from here.
+        $mine = $this->booked('01833333333');
+        $this->packIt($mine);
+        $this->post('/own-delivery/give', ['order_ids' => [$mine->id], 'rider_name' => 'Jamal'])->assertSessionHas('success');
+        $this->post("/orders/{$mine->id}/delivery-by", ['delivery_by' => 'courier'])->assertSessionHasErrors('delivery_by');
+        $this->assertSame('own', $mine->fresh()->delivery_by);
+
+        // The courier already moves it: not from here.
+        $moving = $this->booked('01833333334', 'courier');
+        $this->packIt($moving);
+        $sm->transition($moving->fresh(), 'in_transit', null, 'system');
+        $this->post("/orders/{$moving->id}/delivery-by", ['delivery_by' => 'own'])->assertSessionHasErrors('delivery_by');
+        $this->assertSame('courier', $moving->fresh()->delivery_by);
     }
 
     public function test_cancel_and_take_back_never_wait_for_a_courier_delete(): void

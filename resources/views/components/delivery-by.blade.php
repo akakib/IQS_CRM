@@ -1,12 +1,12 @@
 {{-- Who delivers this order: the courier, or our own rider (Own delivery, owner 2026-12-23). An own delivery says so to
-     everyone, so nobody looks for a CN. Someone with orders.own_delivery changes it here, only before the order has a
-     parcel (OwnDelivery::changeRefusal).
+     everyone, so nobody looks for a CN. A manager, or the moderator who holds the order (OwnDelivery::mayTouch), changes
+     it here, only before the order has a parcel (OwnDelivery::changeRefusal).
      <x-delivery-by :order="$order" /> --}}
 @props(['order'])
 
 @php
     $own = $order->delivery_by === \App\Services\Courier\OwnDelivery::COURIER;
-    $may = auth()->user()?->can('orders.own_delivery');
+    $may = auth()->user() && app(\App\Services\Courier\OwnDelivery::class)->mayTouch($order, auth()->user());
     $refusal = $may ? app(\App\Services\Courier\OwnDelivery::class)->changeRefusal($order) : null;
     $status = \App\Models\OrderStatus::map()[$order->status_id];
     $open = ! $status['final'] && $status['key'] !== 'cancelled';

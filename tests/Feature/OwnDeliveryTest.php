@@ -184,20 +184,34 @@ class OwnDeliveryTest extends TestCase
 
     public function test_who_delivers_is_chosen_by_a_manager_before_the_parcel_exists(): void
     {
-        // New order form: a moderator has no choice and is refused; the owner chooses Own delivery.
-        $this->actingAs($this->moderator)->get('/orders/create')->assertOk()->assertDontSee('Own delivery (our rider)');
+        // New order form: someone without the permission (a packer) has no choice and is refused; a moderator and the owner choose it.
         $payload = ['channel' => 'messenger', 'ad_source' => array_key_first(Order::SOURCES), 'phone' => '01855555555', 'name' => 'T5 TEST', 'address_line' => 'Road 2',
             'items' => [['variant_id' => $this->dates->id, 'qty' => 1]], 'delivery_by' => 'own'];
+        $plain = User::factory()->create(['name' => 'Plain']);
+        $role = \App\Models\Role::create(['name' => 'Order taker', 'system_key' => null]);
+        foreach (['orders.view' => 'all', 'orders.create' => 'all'] as $key => $scope) {
+            DB::table('role_permissions')->insert(['role_id' => $role->id, 'permission_id' => DB::table('permissions')->where('key', $key)->value('id'), 'data_scope' => $scope]);
+        }
+        $plain->roles()->attach($role->id);
+        app(PermissionService::class)->bump();
+        $this->actingAs($plain)->get('/orders/create')->assertOk()->assertDontSee('Own delivery (our rider)');
         $this->post('/orders', $payload)->assertSessionHasErrors('delivery_by');
         $this->assertSame(0, Order::count());
-        $this->actingAs($this->boss)->get('/orders/create')->assertOk()->assertSee('Own delivery (our rider)');
+        $this->actingAs($this->moderator)->get('/orders/create')->assertOk()->assertSee('Own delivery (our rider)');
         $this->post('/orders', $payload)->assertSessionHasNoErrors();
         $made = Order::firstOrFail();
         $this->assertSame('own', $made->delivery_by);
+        $this->actingAs($this->boss)->get('/orders/create')->assertOk()->assertSee('Own delivery (our rider)');
 
         // On the order page: switched to the courier and back while it has no parcel; a moderator may not.
         $order = $this->order('01866666666', 'courier');
+        // A moderator: only on an order they hold.
         $this->actingAs($this->moderator)->post("/orders/{$order->id}/delivery-by", ['delivery_by' => 'own'])->assertForbidden();
+        $this->actingAs($plain)->post("/orders/{$order->id}/delivery-by", ['delivery_by' => 'own'])->assertForbidden();
+        $this->assertSame('courier', $order->fresh()->delivery_by);
+        DB::table('orders')->where('id', $order->id)->update(['moderator_id' => $this->moderator->id]);
+        $this->actingAs($this->moderator)->post("/orders/{$order->id}/delivery-by", ['delivery_by' => 'own'])->assertSessionHas('success');
+        $this->post("/orders/{$order->id}/delivery-by", ['delivery_by' => 'courier'])->assertSessionHas('success');
         $this->actingAs($this->boss)->get("/orders/{$order->id}")->assertOk()->assertSee('Our own rider can take it.');
         $this->post("/orders/{$order->id}/delivery-by", ['delivery_by' => 'own'])->assertSessionHas('success');
         $this->assertSame('own', $order->fresh()->delivery_by);
@@ -235,9 +249,40 @@ class OwnDeliveryTest extends TestCase
         $this->assertNotNull(DB::table('shipments')->where('order_id', $own->id)->orderByDesc('id')->value('cancelled_at'));
     }
 
-    public function test_the_page_is_for_those_allowed_only(): void
+    public function test_a_moderator_works_only_the_own_deliveries_they_hold_and_a_manager_all(): void
     {
-        $this->actingAs($this->moderator)->get('/own-delivery')->assertForbidden();
+        $packer = User::factory()->create(['name' => 'Packer']);
+        $packer->roles()->attach(DB::table('roles')->where('system_key', 'packaging')->value('id'));
+        app(PermissionService::class)->bump();
+        $this->actingAs($packer)->get('/own-delivery')->assertForbidden();
         $this->actingAs($this->boss)->get('/own-delivery')->assertOk()->assertSee('No parcel is out with our own rider.');
+
+        $this->actingAs($this->boss);
+        $mine = $this->booked('01911111111');
+        $other = $this->booked('01922222222');
+        $this->packIt($mine);
+        $this->packIt($other);
+        DB::table('orders')->where('id', $mine->id)->update(['moderator_id' => $this->moderator->id]);
+        DB::table('orders')->where('id', $other->id)->update(['moderator_id' => $this->boss->id]);
+
+        // The moderator sees and gives only their own; the other one is left where it was.
+        $this->actingAs($this->moderator)->get('/own-delivery?tab=ready')->assertOk()->assertSee($mine->order_no)->assertDontSee($other->order_no);
+        $this->post('/own-delivery/give', ['order_ids' => [$mine->id, $other->id], 'rider_name' => 'Jamal'])->assertSessionHas('success');
+        $this->assertSame(['handed_over', 'packed'], [$this->key($mine), $this->key($other)]);
+        // And finishes only their own.
+        $this->actingAs($this->boss)->post('/own-delivery/give', ['order_ids' => [$other->id], 'rider_name' => 'Jamal']);
+        $this->actingAs($this->moderator)->post("/own-delivery/{$other->id}/finish", ['outcome' => 'delivered', 'cash' => (float) $other->fresh()->cod_amount])->assertForbidden();
+        $this->assertSame('handed_over', $this->key($other));
+        $this->post("/own-delivery/{$mine->id}/finish", ['outcome' => 'delivered', 'cash' => (float) $mine->fresh()->cod_amount])->assertSessionHas('success');
+        $this->assertSame('delivered', $this->key($mine));
+        $this->post("/own-delivery/{$other->id}/undo")->assertForbidden();
+
+        // A manager (the Manager role) sees and works every one.
+        $manager = User::factory()->create(['name' => 'Manager']);
+        $manager->roles()->attach(DB::table('roles')->where('system_key', 'manager')->value('id'));
+        app(PermissionService::class)->bump();
+        $this->actingAs($manager)->get('/own-delivery?tab=out')->assertOk()->assertSee($other->order_no);
+        $this->post("/own-delivery/{$other->id}/finish", ['outcome' => 'delivered', 'cash' => (float) $other->fresh()->cod_amount])->assertSessionHas('success');
+        $this->assertSame('delivered', $this->key($other));
     }
 }

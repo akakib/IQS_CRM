@@ -14,7 +14,7 @@ use Illuminate\View\View;
 /**
  * Own delivery (owner 2026-12-23): the orders our own rider takes, not Steadfast. One page, four tabs in the order
  * the work happens: Not packed yet, To give (packed), With the rider, Finished (with the cash each one brought).
- * Everything here needs orders.own_delivery (cash comes in by hand, so it is a manager's page).
+ * Everything here needs orders.own_delivery: managers for every order, moderators for the orders they hold (owner 2026-12-23).
  */
 class OwnDeliveryController extends Controller
 {
@@ -23,7 +23,10 @@ class OwnDeliveryController extends Controller
     public function index(Request $request): View
     {
         $s = fn (array $keys) => OrderStatus::idsFor($keys) ?: [0];
-        $base = fn () => DB::table('orders as o')->leftJoin('shipments as sh', 'sh.id', '=', 'o.active_shipment_id')->where('o.delivery_by', OwnDelivery::COURIER);
+        // A moderator: only the orders they hold, as on every other page. A manager: all of them.
+        $mine = $request->user()->permissionScope('orders.view') === 'all' ? null : $request->user()->id;
+        $base = fn () => DB::table('orders as o')->leftJoin('shipments as sh', 'sh.id', '=', 'o.active_shipment_id')->where('o.delivery_by', OwnDelivery::COURIER)
+            ->when($mine, fn ($q) => $q->where('o.moderator_id', $mine));
         $where = [
             'waiting' => fn ($q) => $q->whereIn('o.status_id', $s(['new', 'record_verified', 'no_answer', 'hold', 'confirmed', 'ready_for_packaging'])),
             'ready' => fn ($q) => $q->whereIn('o.status_id', $s(['packed', 'ready_for_pickup'])),
@@ -84,6 +87,7 @@ class OwnDeliveryController extends Controller
             'reason_id' => ['nullable', 'integer'],
             'note' => ['nullable', 'string', 'max:255'],
         ], ['outcome.required' => __('Choose what happened: Delivered, Partly delivered or Returned.')]);
+        abort_unless($own->mayTouch($order, $request->user()), 403, __('This order is not yours.'));
         $own->finish($order, $data['outcome'], isset($data['cash']) ? (float) $data['cash'] : null, isset($data['rider_cost']) ? (float) $data['rider_cost'] : null,
             isset($data['reason_id']) ? (int) $data['reason_id'] : null, $data['note'] ?? null, $request->user());
 
@@ -97,6 +101,7 @@ class OwnDeliveryController extends Controller
     /** Delivered pressed by mistake. */
     public function undo(Order $order, Request $request, OwnDelivery $own): RedirectResponse
     {
+        abort_unless($own->mayTouch($order, $request->user()), 403, __('This order is not yours.'));
         $own->undo($order, $request->user());
 
         return redirect()->route('own-delivery.index', ['tab' => 'out'])->with('success', __(':no is with the rider again. Its cash was taken off.', ['no' => $order->order_no]));
@@ -106,6 +111,7 @@ class OwnDeliveryController extends Controller
     public function choose(Order $order, Request $request, OwnDelivery $own): RedirectResponse
     {
         $data = $request->validate(['delivery_by' => ['required', Rule::in(['courier', OwnDelivery::COURIER])]]);
+        abort_unless($own->mayTouch($order, $request->user()), 403, __('This order is not yours.'));
         $own->choose($order, $data['delivery_by'], $request->user());
 
         return back()->with('success', $data['delivery_by'] === OwnDelivery::COURIER

@@ -266,7 +266,7 @@
                     </div>
                 </x-card>
 
-                {{-- Own delivery (owner 2026-12-23): our own rider takes it, so nothing is booked at the courier. A manager's choice. --}}
+                {{-- Own delivery (owner 2026-12-23): our own rider takes it, so nothing is booked at the courier. Moderators and managers choose it. --}}
                 @can('orders.own_delivery')
                     <x-card :title="__('Who delivers')">
                         <div x-data="{ by: @js(old('delivery_by', 'courier')) }">

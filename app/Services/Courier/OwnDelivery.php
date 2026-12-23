@@ -35,6 +35,15 @@ class OwnDelivery
 
     public function __construct(private OrderStateMachine $machine, private OrderService $orders) {}
 
+    /**
+     * Whose orders: a manager (sees every order) any order; a moderator only the orders they hold, as everywhere else
+     * (owner 2026-12-23: moderators and managers use Own delivery).
+     */
+    public function mayTouch(Order $order, User $user): bool
+    {
+        return $user->can('orders.own_delivery') && ($user->permissionScope('orders.view') === 'all' || (int) $order->moderator_id === (int) $user->id);
+    }
+
     /** The order's parcel now, when it is an own delivery parcel. */
     public function parcel(Order $order): ?object
     {
@@ -88,7 +97,7 @@ class OwnDelivery
     {
         $riderName = trim($riderName);
         $riderPhone = Phone::normalize($riderPhone);
-        $orders = Order::whereIn('id', $orderIds)->where('delivery_by', self::COURIER)->get();
+        $orders = Order::whereIn('id', $orderIds)->where('delivery_by', self::COURIER)->get()->filter(fn (Order $o) => $this->mayTouch($o, $by))->values();
         $done = 0;
         $refused = [];
         if ($orders->isEmpty()) {

@@ -67,6 +67,9 @@ class OrderActivityController extends Controller
             'refreshedAt' => now(),
         ];
 
+        // An order opened from here comes back here after Cancel, Hold and the like, with the same dates and staff.
+        $request->session()->put('orders.activity.url', route('orders.activity', $request->only(['from', 'to', 'staff'])));
+
         // The 30-second refresh and the Refresh button swap only the board.
         return $request->header('X-Board') ? response()->view('orders.activity._board', $data) : view('orders.activity.index', $data);
     }

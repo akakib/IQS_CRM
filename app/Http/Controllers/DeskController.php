@@ -502,6 +502,7 @@ class DeskController extends Controller
             'lock_version' => ['required', 'integer'],
             'tab' => ['nullable', Rule::in(self::TABS)],
             'embed' => ['nullable', 'boolean'],
+            'back' => ['nullable', Rule::in(['activity'])],
         ]);
         // Opened from Order activity: stay on this order in the popup.
         $embedded = $request->boolean('embed') ? ['embed' => 1, 'order' => $order->id] : null;
@@ -594,7 +595,24 @@ class DeskController extends Controller
             $next = ['tab' => 'call'];
         }
 
+        // Opened from the Order activity board (owner 2026-12-25): the action goes back to that board, as it was
+        // filtered. An action that keeps the order open (Verify, Resume) stays on it and remembers the way back.
+        if (! $embedded && ($data['back'] ?? null) === 'activity' && $user->can('orders.reassign')) {
+            if (empty($next['order'])) {
+                return redirect()->to($this->activityUrl($request))->with('success', $message);
+            }
+            $next['back'] = 'activity';
+        }
+
         return redirect()->route('desk.index', $embedded ?? array_filter($next))->with('success', $message);
+    }
+
+    /** The Order activity board as this person last saw it (its dates and staff filter); only our own address. */
+    private function activityUrl(Request $request): string
+    {
+        $url = (string) $request->session()->get('orders.activity.url', '');
+
+        return str_starts_with($url, route('orders.activity')) ? $url : route('orders.activity');
     }
 
     /** This person has an order in Call (nobody has called the customer yet). */

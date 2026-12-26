@@ -92,6 +92,7 @@ Use these; never write a second version.
 | Job | The one place |
 |---|---|
 | Change an order's status | `Orders/OrderStateMachine::transition()` (checks transitions, writes the note, runs listeners) |
+| Where a desk action goes back to | `DeskController::act()`: Order management by default. An order opened from an Order activity card (the link carries `back=activity`, both action forms repeat it) goes back to that board with its dates and staff filter (session `orders.activity.url`, only our own address is followed) after Cancel, Hold, Confirm, No response, Send and the like; Verify and Resume stay on the order and keep the way back. Only for people with `orders.reassign` (owner 2026-12-25) |
 | Decide Record verified / skip the call | `Orders/VerificationEngine` (rules are rows in `verification_rules`) |
 | Rule: all conditions or any one; advance amount | `verification_rules.match_mode` (all / any), `advance_type` (delivery / fixed / percent) + `advance_value`, `VerificationEngine::advanceFor` |
 | Website order set to Record verified on the website | `Orders/WebsiteStatusPush` (status slug `record-verified`, after the response on record_verified; `website_push_error` + Send to website on the desk, `orders.website-status`). The website then fires its own Meta Purchase, so untick Website in Settings > Tracking to avoid counting it twice |

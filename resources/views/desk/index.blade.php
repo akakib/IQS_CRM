@@ -41,6 +41,8 @@
     $canExtend = $armed && ! $armed->timer_extended_at && $extendsLeft > 0;
     // embed=1: one order inside the Order activity popup (no list, no tabs, no header).
     $embed = request()->boolean('embed');
+    // back=activity: opened from the Order activity board, so an action goes back to that board.
+    $toActivity = ! $embed && request('back') === 'activity' && auth()->user()->can('orders.reassign');
     // The bottom bar's Orders badge: this page already knows how many are in their hand (no second count).
     view()->share('navInHand', (int) $inHand);
 @endphp
@@ -611,10 +613,14 @@
                     $backLabel = $found ? __('Found') : $tabLabels[$tab].($pos !== false ? ' · '.__(':n of :t', ['n' => ($list->currentPage() - 1) * $list->perPage() + $pos + 1, 't' => $list->total()]) : ' ('.$counts[$tab].')');
                     $backUrl = $url(['tab' => $found ? null : $tab]);
                 @endphp
-                @unless ($embed)
+                @if ($toActivity)
+                    @php [$backUrl, $backLabel] = [session('orders.activity.url', route('orders.activity')), __('Order activity')]; @endphp
+                    {{-- On a phone the bar below (Give to someone) already carries this way back. --}}
+                    <a href="{{ $backUrl }}" @class(['mb-3 inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-primary', 'max-sm:hidden' => $reassign])>&larr; {{ $backLabel }}</a>
+                @elseif (! $embed)
                 <a href="{{ $backUrl }}" class="mb-3 inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-primary max-sm:hidden lg:hidden">&larr; {{ $found ? __('Found') : __('My orders').' · '.$tabLabels[$tab] }} ({{ $counts[$tab] }})</a>
                 @if (! $reassign)<a href="{{ $backUrl }}" class="mb-2 inline-flex items-center gap-1 text-sm font-medium text-primary sm:hidden">&larr; {{ $backLabel }}</a>@endif
-                @endunless
+                @endif
                 @if ($reassign)
                     @include('desk._reassign', ['order' => $order, 'reassign' => $reassign, 'back' => $embed ? null : [$backUrl, $backLabel]])
                 @endif
@@ -1002,8 +1008,7 @@
                                 @csrf
                                 <input type="hidden" name="lock_version" value="{{ $order->lock_version }}">
                                 <input type="hidden" name="tab" value="{{ in_array($tab, \App\Http\Controllers\DeskController::TABS, true) ? $tab : '' }}">{{-- a stage the action can come back to; none from a search or an ended stage --}}
-                            @if ($embed)<input type="hidden" name="embed" value="1">@endif
-                                @if ($embed)<input type="hidden" name="embed" value="1">@endif
+                                @if ($embed)<input type="hidden" name="embed" value="1">@endif @if ($toActivity)<input type="hidden" name="back" value="activity">@endif
                                 @if (in_array($key, ['record_verified', 'no_answer'], true) || collect($actions)->contains(fn ($a) => $a[0] === 'no_response'))
                                     <input name="note" maxlength="500" placeholder="{{ __('Call note (optional)') }}" class="{{ $input }}">
                                 @endif
@@ -1066,7 +1071,7 @@
                             <input type="hidden" name="action" value="{{ $mode }}">
                             <input type="hidden" name="lock_version" value="{{ $order->lock_version }}">
                             <input type="hidden" name="tab" value="{{ in_array($tab, \App\Http\Controllers\DeskController::TABS, true) ? $tab : '' }}">{{-- a stage the action can come back to; none from a search or an ended stage --}}
-                            @if ($embed)<input type="hidden" name="embed" value="1">@endif
+                            @if ($embed)<input type="hidden" name="embed" value="1">@endif @if ($toActivity)<input type="hidden" name="back" value="activity">@endif
                             <input type="hidden" name="reason_id" :value="reason">
                             <h3 class="text-sm font-semibold text-gray-800">{{ $title }}</h3>
                             <div class="mt-3 space-y-1.5">
@@ -1122,7 +1127,7 @@
     <template x-teleport="body">
         <div x-data="{ open: false, src: '' }" x-show="open" x-cloak
             @open-order-edit.window="src = @js(route('orders.edit', ['order' => $order->id, 'embed' => 1])); open = true"
-            @message.window="if ($event.origin === location.origin && $event.data?.iqsOrderEdited) location.href = @js(route('desk.index', $embed ? ['embed' => 1, 'order' => $order->id] : ['tab' => $tab, 'order' => $order->id]))"
+            @message.window="if ($event.origin === location.origin && $event.data?.iqsOrderEdited) location.href = @js(route('desk.index', $embed ? ['embed' => 1, 'order' => $order->id] : ['tab' => $tab, 'order' => $order->id] + ($toActivity ? ['back' => 'activity'] : [])))"
             class="fixed inset-0 z-[120] flex items-stretch justify-center bg-black/50 sm:items-center sm:p-6" role="dialog" aria-modal="true">
             <div class="flex h-full w-full max-w-6xl flex-col overflow-hidden bg-white shadow-2xl sm:h-[92vh] sm:rounded-2xl">
                 <div class="sticky top-0 z-10 flex shrink-0 items-center justify-between gap-3 border-b border-gray-200 bg-white px-4 py-3 sm:px-6">

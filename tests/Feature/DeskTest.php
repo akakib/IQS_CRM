@@ -1085,6 +1085,47 @@ class DeskTest extends TestCase
         $this->actingAs($this->mahim)->get('/orders/activity')->assertForbidden();
     }
 
+    public function test_an_order_opened_from_order_activity_comes_back_to_that_board_after_an_action(): void
+    {
+        [$a, $b, $c, $d] = [$this->web(), $this->web(), $this->web(), $this->web()];
+        $boss = $this->manager();
+        $this->actingAs($boss);
+        $cancel = DB::table('status_reasons')->where('reason_type', 'cancel')->where('system_key', 'duplicate')->value('id');
+
+        // The board remembers its filter; a card carries back=activity; the open order says where it goes back to.
+        $this->get('/orders/activity?staff=none')->assertOk()->assertSee('back=activity', false);
+        $page = $this->get(route('desk.index', ['order' => $a->id, 'back' => 'activity']))->assertOk()
+            ->assertSee('name="back" value="activity"', false)->assertSee('Order activity');
+        // The buttons and both reason popups (hold, cancel) carry it; no link on the page does, so another order
+        // picked from the list beside it is an Order management order again.
+        $this->assertSame(3, substr_count($page->getContent(), 'name="back" value="activity"'));
+        $this->assertDoesNotMatchRegularExpression('/href="[^"]*back=activity/', $page->getContent());
+        $this->post(route('desk.act', $a), ['action' => 'cancel', 'reason_id' => $cancel, 'lock_version' => $a->fresh()->lock_version, 'back' => 'activity'])
+            ->assertRedirect(route('orders.activity', ['staff' => 'none']))->assertSessionHas('success', $a->order_no.' cancelled.');
+        $this->assertSame('cancelled', OrderStatus::map()[$a->fresh()->status_id]['key']);
+
+        // Verify keeps the order open, so it stays on the order (and still knows the way back).
+        $this->post(route('desk.act', $b), ['action' => 'verify', 'lock_version' => $b->fresh()->lock_version, 'back' => 'activity'])
+            ->assertRedirect(route('desk.index', ['tab' => 'call', 'order' => $b->id, 'back' => 'activity']));
+
+        // Opened on Order management itself: nothing changes, the action stays there.
+        $this->get(route('desk.index', ['order' => $c->id]))->assertOk()->assertDontSee('name="back"', false);
+        $this->post(route('desk.act', $c), ['action' => 'cancel', 'reason_id' => $cancel, 'lock_version' => $c->fresh()->lock_version])
+            ->assertRedirect(route('desk.index'));
+
+        // A stored address that is not the board is never followed; any other value of back is refused.
+        session(['orders.activity.url' => 'https://example.com/x']);
+        $this->post(route('desk.act', $d), ['action' => 'cancel', 'reason_id' => $cancel, 'lock_version' => $d->fresh()->lock_version, 'back' => 'activity'])
+            ->assertRedirect(route('orders.activity'));
+        $this->post(route('desk.act', $d), ['action' => 'cancel', 'reason_id' => $cancel, 'lock_version' => $d->fresh()->lock_version, 'back' => 'https://example.com'])
+            ->assertSessionHasErrors('back');
+
+        // Staff without the board: back=activity does nothing for them.
+        $e = $this->web();
+        DB::table('orders')->where('id', $e->id)->update(['moderator_id' => $this->mahim->id]);
+        $this->actingAs($this->mahim)->get(route('desk.index', ['order' => $e->id, 'back' => 'activity']))->assertOk()->assertDontSee('name="back"', false);
+    }
+
     public function test_the_board_popup_shows_the_order_lets_the_admin_act_and_hand_it_over(): void
     {
         $a = $this->web();

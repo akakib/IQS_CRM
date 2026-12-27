@@ -21,6 +21,16 @@ class TrackPresence
 
     private const ALLOWED_ON_BREAK = ['breaks.end', 'logout'];
 
+    /** A view-only account signs in and out, nothing else is sent. */
+    private const ALLOWED_VIEW_ONLY = ['logout', 'two-factor.confirm', 'two-factor.verify'];
+
+    /**
+     * Pages a view-only account does not open even to look: the keys of the courier, the website and the ad
+     * accounts (Settings), whole lists taken out as a file (Excel, print), and pages that call the courier.
+     */
+    private const CLOSED_TO_VIEW_ONLY = ['settings', 'settings.*', '*.excel', '*.print', 'orders.export.*', '*.labels',
+        'packaging.print-station', 'sales-report.daily-sheet', 'customers.steadfast', 'customers.history.sample'];
+
     public function handle(Request $request, Closure $next): Response
     {
         $user = $request->user();
@@ -35,6 +45,19 @@ class TrackPresence
             return $request->expectsJson() ? response()->json(['message' => __('Your account is not active.')], 401) : redirect()->route('login');
         }
         $route = $request->route()?->getName();
+
+        // A view-only account (owner 2026-12-27) looks and changes nothing: every save is refused here, whatever the
+        // page shows, and it leaves no trace of being at work (no presence, no work day).
+        if ($user->view_only) {
+            if (! $request->isMethodSafe() && ! in_array($route, self::ALLOWED_VIEW_ONLY, true)) {
+                $message = __('This is a view-only account. Nothing can be changed from it.');
+
+                return $request->expectsJson() ? response()->json(['message' => $message], 403) : back()->with('error', $message);
+            }
+            abort_if($request->routeIs(...self::CLOSED_TO_VIEW_ONLY), 403, __('This page is closed to a view-only account.'));
+
+            return $next($request);
+        }
 
         if ($user->current_break_id && ! $request->isMethodSafe() && ! in_array($route, self::ALLOWED_ON_BREAK, true)) {
             return $request->expectsJson()

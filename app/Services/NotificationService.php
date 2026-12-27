@@ -149,6 +149,10 @@ class NotificationService
         if (! empty($opts['only'])) {
             $out = array_intersect_key($out, array_flip(array_map('intval', $opts['user_ids'] ?? [])));
         }
+        // A view-only account is told nothing: it can act on no notice.
+        if ($out && ($viewOnly = DB::table('users')->whereIn('id', array_keys($out))->where('view_only', true)->pluck('id')->all())) {
+            $out = array_diff_key($out, array_flip($viewOnly));
+        }
 
         return $out;
     }

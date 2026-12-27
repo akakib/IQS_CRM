@@ -1483,7 +1483,9 @@ class DeskService
     public function managerIds(): array
     {
         return DB::table('user_roles as ur')->join('roles as r', 'r.id', '=', 'ur.role_id')->join('users as u', 'u.id', '=', 'ur.user_id')
-            ->whereIn('r.system_key', ['manager', 'owner'])->whereNull('r.deleted_at')->where('u.is_active', true)->distinct()->pluck('ur.user_id')->all();
+            ->whereIn('r.system_key', ['manager', 'owner'])->whereNull('r.deleted_at')->where('u.is_active', true)
+            ->where('u.view_only', false) // a view-only account is told nothing and decides nothing
+            ->distinct()->pluck('ur.user_id')->all();
     }
 
     private function systemNote(int $orderId, string $body, ?int $userId, array $meta = []): void

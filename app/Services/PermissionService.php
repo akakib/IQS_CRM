@@ -24,6 +24,9 @@ use Illuminate\Support\Facades\DB;
  */
 class PermissionService
 {
+    /** Rights a view-only account never holds, whatever its roles give. */
+    private const NEVER_VIEW_ONLY = ['settings.view', 'settings.edit', 'orders.export', 'orders.take', 'calls.work', 'customers.import'];
+
     /** @var array<int, PermissionMap> */
     private array $memo = [];
 
@@ -139,6 +142,13 @@ class PermissionService
                     $masks[$field] = true;
                 }
             }
+        }
+
+        // A view-only account (owner 2026-12-27): no keys (Settings), no lists taken out as a file, no orders or call
+        // lists given to it, and every sensitive field hidden, whatever its roles say.
+        if ($user->view_only) {
+            $scopes = array_diff_key($scopes, array_flip(self::NEVER_VIEW_ONLY));
+            $masks = array_fill_keys(config('permissions.field_masks', []), true);
         }
 
         return [new PermissionMap(false, $scopes, $masks), $ttl];

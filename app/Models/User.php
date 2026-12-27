@@ -63,6 +63,7 @@ class User extends Authenticatable
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
             'is_active' => 'boolean',
+            'view_only' => 'boolean',
             'desk_voice' => 'boolean',
             'last_seen_at' => 'datetime',
             'two_factor_confirmed_at' => 'datetime',

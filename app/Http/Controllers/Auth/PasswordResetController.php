@@ -26,7 +26,8 @@ class PasswordResetController extends Controller
 
         // Only active staff get a link; the reply is the same either way so
         // the form cannot be used to find out which emails exist.
-        Password::sendResetLink(['email' => $request->input('email'), 'is_active' => true]);
+        // A view-only account's address may not be ours: its password is set by the Super Admin only.
+        Password::sendResetLink(['email' => $request->input('email'), 'is_active' => true, 'view_only' => false]);
 
         return back()->with('status', __('If that email belongs to an active account, a reset link has been sent.'));
     }

@@ -1386,6 +1386,47 @@ class PackagingTest extends TestCase
         $this->assertSame(1, $open()->whereNotNull('order_id')->count());
     }
 
+    public function test_managers_who_have_not_said_yes_are_reminded_once_a_day_about_waiting_stock_out_requests(): void
+    {
+        Artisan::call('notifications:sync');
+        $keeper = User::factory()->create(['name' => 'Ridoy T5 TEST']);
+        $keeper->roles()->attach($this->role(['products.availability', 'packaging.view', 'products.view'], [], 'Keeper')->id);
+        app(PermissionService::class)->bump();
+        $id = $this->dates->id;
+        $first = $this->manager(true);
+        $second = $this->manager();
+        $waiting = fn (?User $u = null) => DB::table('app_notifications')->where('subject_type', 'stock_out_waiting')->when($u, fn ($q) => $q->where('user_id', $u->id));
+
+        // Nothing waits: nobody is reminded.
+        Artisan::call('stock-out:remind');
+        $this->assertSame(0, $waiting()->count());
+
+        // A request with one yes: the other manager and the owner are reminded, with the item named and the page to open.
+        // Not the manager whose yes is on it, not the asker.
+        $this->actingAs($keeper)->postJson(route('products.availability.update'), ['ids' => [$id], 'status' => 'out_of_stock'])->assertOk();
+        $this->actingAs($first)->post(route('packaging.issues.resolve', (int) DB::table('stock_issue_reports')->where('status', 'open')->value('id')), ['decision' => 'out_of_stock'])->assertSessionHas('success');
+        Artisan::call('stock-out:remind');
+        $this->assertDatabaseHas('app_notifications', ['user_id' => $second->id, 'title' => 'Stock out request waiting: 1 item', 'priority' => 'urgent', 'link_url' => route('packaging.issues'), 'acted_at' => null]);
+        $this->assertStringContainsString($this->dates->product->name, (string) $waiting($second)->value('body'));
+        $this->assertSame(1, $waiting($this->desk)->count());
+        $this->assertSame(0, $waiting($first)->count());
+        $this->assertSame(0, $waiting($keeper)->count());
+
+        // The next day: yesterday's reminder is closed, one open reminder per person.
+        Artisan::call('stock-out:remind');
+        $this->assertSame(2, $waiting($second)->count());
+        $this->assertSame(1, $waiting($second)->whereNull('acted_at')->count());
+
+        // The second yes: nothing waits, so the reminder stops being highlighted at once and none comes the next day.
+        $this->actingAs($second)->postJson(route('products.availability.update'), ['ids' => [$id], 'status' => 'out_of_stock'])->assertOk()->assertJsonPath('statuses.'.$id, 'out_of_stock');
+        $this->assertSame(0, $waiting()->whereNull('acted_at')->count());
+        Artisan::call('stock-out:remind');
+        $this->assertSame(2, $waiting($second)->count());
+
+        // The pages call it by its name.
+        $this->actingAs($second)->get(route('packaging.issues'))->assertOk()->assertSee('Stock out requests');
+    }
+
     public function test_a_stock_out_request_turned_down_or_overtaken_by_stock_in_closes_and_the_asker_hears(): void
     {
         Artisan::call('notifications:sync');

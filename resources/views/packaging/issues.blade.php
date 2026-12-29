@@ -1,4 +1,4 @@
-<x-layouts.app :heading="__('Missing-item reports')">
+<x-layouts.app :heading="__('Stock out requests')">
     <p class="mb-4 text-sm text-gray-500">{{ __('A packer said this item is out of stock, or someone asked to mark it out of stock. Out of stock needs a yes from two managers, or the owner alone; then it goes out of stock here and on the website, until then it still sells. Pre-order: it is coming. In stock: it is there; the request is closed and the orders held for it go back to packing by themselves.') }}</p>
     @php $approver = \App\Services\Packaging\StockIssueService::approves(auth()->user()); $owner = auth()->user()->isOwner(); @endphp
 

@@ -78,7 +78,7 @@ class ReportController extends Controller
                 $tiles[] = [__('Waiting for the rider'), DB::table('orders')->whereIn('status_id', OrderStatus::idsFor(['packed', 'ready_for_pickup']))->count(), route('handover.index'), null];
                 $tiles[] = [__('Returns to receive'), DB::table('orders')->whereIn('status_id', OrderStatus::idsFor(ReturnService::STATES))->whereNull('return_received_at')->count(), route('returns.index'), null]; // as the Returns page counts it
                 $notFound = DB::table('stock_issue_reports')->where('status', 'open')->count();
-                $tiles[] = [__('Items not found'), $notFound, route('packaging.issues'), $notFound ? 'down' : null];
+                $tiles[] = [__('Stock out requests'), $notFound, route('packaging.issues'), $notFound ? 'down' : null]; // the page's name (owner 2026-12-29)
             }
         }
         if ($user->can('orders.view')) {

@@ -119,7 +119,7 @@
         @endif
         @if ($openIssues)
             <a href="{{ route('packaging.issues') }}" class="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-sm font-medium text-red-800">
-                <span>{{ __('Missing items (:n)', ['n' => $openIssues]) }}</span>
+                <span>{{ __('Stock out requests (:n)', ['n' => $openIssues]) }}</span>
                 <span class="shrink-0 rounded-lg border border-red-300 bg-white px-3 py-1 text-xs font-semibold">{{ __('Show') }}</span>
             </a>
         @endif
@@ -137,7 +137,7 @@
                 {{-- The A4 sheet is off until the shop has an A4 printer (the 80 mm batch list does its job); the page stays. --}}
                 <a href="{{ route('packaging.printer-test') }}" class="flex h-10 items-center justify-center rounded-lg border border-gray-300 text-sm font-medium text-gray-700 hover:bg-gray-50">{{ __('Printer test') }}</a>
                 <a href="{{ route('handover.index') }}" class="flex h-10 items-center justify-center rounded-lg border border-gray-300 text-sm font-medium text-gray-700 hover:bg-gray-50">{{ __('Handover') }}</a>
-                @if ($openIssues)<a href="{{ route('packaging.issues') }}" class="flex h-10 items-center justify-center rounded-lg border border-red-200 text-sm font-medium text-red-700 hover:bg-red-50">{{ __('Missing items (:n)', ['n' => $openIssues]) }}</a>@endif
+                @if ($openIssues)<a href="{{ route('packaging.issues') }}" class="flex h-10 items-center justify-center rounded-lg border border-red-200 text-sm font-medium text-red-700 hover:bg-red-50">{{ __('Stock out requests (:n)', ['n' => $openIssues]) }}</a>@endif
             </div>
             @if ($canManage)
                 <form method="POST" action="{{ route('packaging.shift') }}" class="mt-3 border-t border-gray-100 pt-3">

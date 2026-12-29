@@ -195,6 +195,7 @@ class StockIssueService
                 'user_ids' => $askers, 'only' => true, 'priority' => 'normal',
             ]);
         }
+        $this->settleReminder();
     }
 
     /**
@@ -217,6 +218,7 @@ class StockIssueService
         foreach ($rows->pluck('variant_id')->unique() as $variantId) {
             $this->notifications->markActed('stock_out_approval', $variantId);
         }
+        $this->settleReminder();
     }
 
     /**
@@ -265,8 +267,49 @@ class StockIssueService
             $this->notifications->send('stock_issue_reported', __('Stock out request cancelled: :i', ['i' => $this->name($variantId)]),
                 __('Cancelled by :n: it stays in stock. Your yes is no longer needed.', ['n' => $by->name]), ['user_ids' => [$managerId], 'only' => true, 'priority' => 'normal']);
         }
+        $this->settleReminder();
 
         return $done;
+    }
+
+    /**
+     * Once a day (owner 2026-12-29): everyone who can approve Out of stock hears about the requests still waiting, so
+     * none sits for days with one yes. A manager whose yes is already on an item is not asked about that item again.
+     * Yesterday's reminder is closed first, so one reminder is open per person, with today's list.
+     *
+     * @return int people reminded
+     */
+    public function remind(): int
+    {
+        $this->notifications->markActed('stock_out_waiting', 0);
+        $byItem = DB::table('stock_issue_reports')->where('status', 'open')->orderBy('id')->get(['variant_id', 'approved_by'])->groupBy('variant_id');
+        if ($byItem->isEmpty()) {
+            return 0;
+        }
+        $names = [];
+        $told = 0;
+        foreach (User::where('is_active', true)->get()->filter(fn ($u) => self::approves($u)) as $user) {
+            $waiting = $byItem->reject(fn ($rows) => $rows->contains(fn ($r) => (int) $r->approved_by === $user->id))->keys();
+            if ($waiting->isEmpty()) {
+                continue;
+            }
+            $n = $waiting->count();
+            $list = $waiting->take(5)->map(fn ($id) => $names[$id] ??= $this->name((int) $id))->implode(', ');
+            $told += $this->notifications->send('stock_issue_reported', trans_choice('Stock out request waiting: :count item|Stock out requests waiting: :count items', $n, ['count' => $n]),
+                $list.($n > 5 ? ' '.__('and :n more', ['n' => $n - 5]) : '').'. '.__('Approve it, or mark In stock if it is on the shelf.'), [
+                    'user_ids' => [$user->id], 'only' => true, 'link' => route('packaging.issues'), 'priority' => 'urgent', 'subject' => ['stock_out_waiting', 0],
+                ]);
+        }
+
+        return $told;
+    }
+
+    /** Nothing waits any more: the daily reminder stops being highlighted. */
+    private function settleReminder(): void
+    {
+        if (! DB::table('stock_issue_reports')->where('status', 'open')->exists()) {
+            $this->notifications->markActed('stock_out_waiting', 0);
+        }
     }
 
     private function name(int $variantId): string

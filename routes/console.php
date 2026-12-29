@@ -56,6 +56,9 @@ Schedule::command('ads:pull-spend')->everyThirtyMinutes()->withoutOverlapping(25
 // Dollar vendor balances due by tomorrow.
 Schedule::command('vendors:due-reminders')->dailyAt('10:00');
 
+// Stock out requests still waiting: the managers who have not said yes are reminded once a day (owner 2026-12-29).
+Schedule::command('stock-out:remind')->dailyAt('10:00');
+
 // A handover still open at night (Finish not pressed): the manager is told.
 Schedule::command('handover:left-open')->dailyAt('22:00');
 

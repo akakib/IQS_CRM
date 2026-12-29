@@ -212,7 +212,8 @@ class WooOrderIntake
         if ($gateway === ' ' || str_contains($gateway, 'cod') || str_contains($gateway, 'cash on delivery')) {
             return;
         }
-        $methodKey = collect(['bkash', 'nagad', 'rocket', 'bank', 'card'])->first(fn ($k) => str_contains($gateway, $k)) ?? 'card';
+        // SSLCommerz first: its title on the website names card and bank too, and its money is counted on its own.
+        $methodKey = collect(['sslcommerz', 'bkash', 'nagad', 'rocket', 'bank', 'card'])->first(fn ($k) => str_contains($gateway, $k)) ?? 'card';
         $methodId = DB::table('payment_methods')->where('system_key', $methodKey)->value('id');
         $trx = trim((string) ($p['transaction_id'] ?? '')) ?: (string) ($meta->first(fn ($v, $k) => is_scalar($v) && preg_match('/trx|transaction/i', (string) $k)) ?? '');
         // Verified only when a gateway that confirms money itself says paid. A manual method (send money,

@@ -263,6 +263,29 @@ class WooWebhookTest extends TestCase
         $this->assertSame(0, DB::table('order_payments')->where('order_id', Order::firstWhere('external_ref', '5003')->id)->count());
     }
 
+    public function test_money_paid_through_sslcommerz_is_kept_under_its_own_method(): void
+    {
+        (new \Database\Seeders\ConfirmationSeeder)->run();
+        $ssl = (int) DB::table('payment_methods')->where('system_key', 'sslcommerz')->value('id');
+        $this->assertGreaterThan(0, $ssl);
+        // Only the website brings it: staff do not see it in their pickers.
+        $this->assertSame(0, (int) DB::table('payment_methods')->where('id', $ssl)->value('is_active'));
+
+        // The website's title names card and bank too: the money still lands under SSLCommerz, verified, nothing left to collect.
+        $this->send($this->payload(['payment_method' => 't5_sslcommerz', 'payment_method_title' => 'Online payment (Card / Bank / Other Mobile Banking)',
+            'transaction_id' => 'SSLBANK1', 'date_paid' => '2026-10-06T10:00:00']))->assertOk();
+        $paid = Order::firstWhere('external_ref', '5001');
+        $this->assertDatabaseHas('order_payments', ['order_id' => $paid->id, 'method_id' => $ssl, 'transaction_id' => 'SSLBANK1', 'status' => 'verified']);
+        $this->assertSame(1, DB::table('order_payments')->where('order_id', $paid->id)->count());
+        $this->assertSame('0.00', $paid->fresh()->cod_amount);
+
+        // A plain bank or card gateway is not moved.
+        $this->send($this->payload(['id' => 5002, 'number' => '5002', 'billing' => ['phone' => '+8801712345671'], 'payment_method' => 'aamarpay', 'payment_method_title' => 'Card / Bank',
+            'transaction_id' => 'AP1', 'date_paid' => '2026-10-06T10:00:00']))->assertOk();
+        $this->assertDatabaseHas('order_payments', ['order_id' => Order::firstWhere('external_ref', '5002')->id,
+            'method_id' => DB::table('payment_methods')->where('system_key', 'bank')->value('id'), 'status' => 'verified']);
+    }
+
     public function test_main_site_statuses_come_in_and_orders_before_the_start_date_stay_on_the_website(): void
     {
         app(\App\Services\SettingsService::class)->set(['website.orders_from' => '2026-11-17 18:58']);

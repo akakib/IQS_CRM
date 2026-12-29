@@ -1329,6 +1329,63 @@ class PackagingTest extends TestCase
             ->assertJsonPath('statuses.'.$this->dates->id, 'out_of_stock')->assertJsonPath('message', '1 item is out of stock now, here and on the website.');
     }
 
+    public function test_the_asker_cancels_their_own_stock_out_request_before_the_managers_decide(): void
+    {
+        Artisan::call('notifications:sync');
+        $keeper = User::factory()->create(['name' => 'Ridoy T5 TEST']);
+        $keeper->roles()->attach($this->role(['products.availability', 'packaging.view', 'products.view'], [], 'Keeper')->id);
+        $other = User::factory()->create(['name' => 'Other T5 TEST']);
+        $other->roles()->attach($this->role(['products.availability', 'packaging.view', 'products.view'], [], 'Keeper two')->id);
+        app(PermissionService::class)->bump();
+        $id = $this->dates->id;
+        $ask = fn (User $u) => $this->actingAs($u)->postJson(route('products.availability.update'), ['ids' => [$id], 'status' => 'out_of_stock'])->assertOk();
+        $cancel = fn (User $u) => $this->actingAs($u)->postJson(route('products.stock.cancel-request'), ['ids' => [$id]]);
+        $open = fn () => DB::table('stock_issue_reports')->where('variant_id', $id)->where('status', 'open');
+        $told = fn () => DB::table('app_notifications')->where('title', 'Stock out request cancelled: '.$this->dates->product->name);
+
+        // Asked: the asker's own Stock page marks the row; nobody else's does, and nobody else can cancel it.
+        $ask($keeper);
+        $this->actingAs($keeper)->get(route('products.stock', ['show' => 'in']))->assertOk()->assertSee('Stock out request sent');
+        $this->actingAs($other)->get(route('products.stock', ['show' => 'in']))->assertOk()->assertDontSee('Stock out request sent');
+        $cancel($other)->assertStatus(422);
+        $this->assertSame(1, $open()->count());
+
+        // One manager already said yes. The asker cancels: kept as withdrawn with who did it, the item still sells,
+        // that manager is told, and the old yes is gone (the next manager's yes is a first yes again).
+        $report = (int) $open()->value('id');
+        $first = $this->manager(true);
+        $this->actingAs($first)->post(route('packaging.issues.resolve', $report), ['decision' => 'out_of_stock'])->assertSessionHas('success');
+        $cancel($keeper)->assertOk()->assertJsonPath('message', 'Stock out request cancelled for 1 item. It stays in stock.');
+        $this->assertDatabaseHas('stock_issue_reports', ['id' => $report, 'status' => 'withdrawn', 'resolved_by' => $keeper->id]);
+        $this->assertSame(0, $open()->count());
+        $this->assertSame('in_stock', $this->dates->fresh()->availability_status);
+        $this->assertSame([$first->id], $told()->pluck('user_id')->all());
+        $this->actingAs($keeper)->get(route('products.stock', ['show' => 'in']))->assertOk()->assertDontSee('Stock out request sent');
+        $cancel($keeper)->assertStatus(422); // nothing left to cancel
+        $this->actingAs($this->manager())->postJson(route('products.availability.update'), ['ids' => [$id], 'status' => 'out_of_stock'])
+            ->assertOk()->assertJsonPath('statuses.'.$id, 'in_stock');
+
+        // Two people asked and a manager said yes before the second ask: the first asker cancels, the other ask stays
+        // open and keeps that yes, so one more manager still marks it out. Nobody is told "cancelled".
+        DB::table('stock_issue_reports')->delete();
+        $ask($keeper);
+        $this->actingAs($first)->post(route('packaging.issues.resolve', (int) $open()->value('id')), ['decision' => 'out_of_stock'])->assertSessionHas('success');
+        $ask($other);
+        $cancel($keeper)->assertOk();
+        $this->assertSame([$other->id], $open()->pluck('reported_by')->all());
+        $this->assertSame($first->id, (int) $open()->value('approved_by'));
+        $this->assertSame(1, $told()->count());
+        $this->actingAs($this->manager())->postJson(route('products.availability.update'), ['ids' => [$id], 'status' => 'out_of_stock'])
+            ->assertOk()->assertJsonPath('statuses.'.$id, 'out_of_stock');
+
+        // An item a packer could not find for an order is not a request: it holds the order until a manager decides.
+        app(\App\Services\Catalog\ProductService::class)->setAvailability([$id], 'in_stock', $this->desk->id);
+        $order = $this->booked('01811111118', [['variant_id' => $id, 'qty' => 1]]);
+        app(\App\Services\Packaging\StockIssueService::class)->report($id, $order->id, null, $keeper);
+        $cancel($keeper)->assertStatus(422);
+        $this->assertSame(1, $open()->whereNotNull('order_id')->count());
+    }
+
     public function test_a_stock_out_request_turned_down_or_overtaken_by_stock_in_closes_and_the_asker_hears(): void
     {
         Artisan::call('notifications:sync');

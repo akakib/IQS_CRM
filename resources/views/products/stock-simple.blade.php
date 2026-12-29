@@ -37,6 +37,15 @@
                         location.reload();
                     } catch (e) { this.error = typeof e === 'string' ? e : @js(__('Not saved. Try again.')); this.busy = false; }
                 },
+                // My own request, not decided yet: taken back (the item came in again, or it was a mistake).
+                async cancel(ids) {
+                    this.busy = true; this.error = '';
+                    try {
+                        const r = await fetch(@js(route('products.stock.cancel-request')), { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content }, body: JSON.stringify({ ids }) });
+                        if (!r.ok) throw ((await r.json().catch(() => ({}))).message || 0);
+                        location.reload();
+                    } catch (e) { this.error = typeof e === 'string' ? e : @js(__('Not saved. Try again.')); this.busy = false; }
+                },
             }">
             @foreach ($variants as $v)
                 @php
@@ -44,13 +53,14 @@
                     $all = $canChange ? ($sizes[$v->product_id] ?? collect()) : collect();
                 @endphp
                 <{{ $canChange ? 'button type=button' : 'div' }} @if ($canChange)
-                    @click="pick = { id: {{ $v->id }}, name: @js($v->product->name ?? '-'), size: @js($size($v->name)), out: @js($v->availability_status === 'out_of_stock'), pre: @js($v->availability_status === 'backorder'),
-                        sizes: @js($all->map(fn ($x) => ['id' => $x->id, 'name' => $size($x->name) ?: '-', 'out' => $x->availability_status === 'out_of_stock', 'pre' => $x->availability_status === 'backorder'])->values()) }; error = ''"
+                    @click="pick = { id: {{ $v->id }}, name: @js($v->product->name ?? '-'), size: @js($size($v->name)), out: @js($v->availability_status === 'out_of_stock'), pre: @js($v->availability_status === 'backorder'), asked: @js($myAsks[$v->id] ?? null),
+                        sizes: @js($all->map(fn ($x) => ['id' => $x->id, 'name' => $size($x->name) ?: '-', 'out' => $x->availability_status === 'out_of_stock', 'pre' => $x->availability_status === 'backorder', 'asked' => isset($myAsks[$x->id])])->values()) }; error = ''"
                     @endif class="flex w-full items-center gap-3 px-3 py-2.5 text-left">
                     <x-product-thumb :src="$v->product?->image_url" size="lg" />
                     <div class="min-w-0 flex-1">
                         <p class="text-base font-medium leading-snug text-gray-900">{{ $v->product->name ?? '-' }}@if ($shown = \App\Support\Units::sizeToShow($v->product->name ?? '', $v->name)) <b class="font-semibold">· {{ $shown }}</b>@endif</p>
                         @if ($v->availability_status === 'backorder')<span class="mt-0.5 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-sm font-semibold text-amber-800">{{ __('Pre-order') }}</span>@endif
+                        @if (isset($myAsks[$v->id]))<span class="mt-0.5 inline-block rounded-full bg-red-50 px-2 py-0.5 text-sm font-semibold text-red-700 ring-1 ring-red-200">{{ __('Stock out request sent') }}</span>@endif
                     </div>
                     @if (($price = $v->prices->first()?->effective()) !== null)<span class="shrink-0 text-base font-semibold tabular-nums text-gray-900">৳{{ number_format((float) $price, 0) }}</span>@endif
                 </{{ $canChange ? 'button' : 'div' }}>
@@ -63,7 +73,26 @@
                         <p class="text-lg font-semibold text-gray-900"><span x-text="pick?.name"></span> <b x-show="pick?.size" x-text="'· ' + pick?.size"></b></p>
                         <p class="mt-1 text-sm" :class="pick?.pre ? 'text-amber-700' : (pick?.out ? 'text-red-700' : 'text-green-700')" x-text="pick?.pre ? @js(__('Now: Pre-order')) : (pick?.out ? @js(__('Now: Out of stock')) : @js(__('Now: In stock')))"></p>
 
-                        <template x-if="pick && pick.sizes.length > 1">
+                        {{-- My request waits for the managers (owner 2026-12-29): cancel it here, in place of asking again. --}}
+                        <template x-if="pick && pick.asked">
+                            <div class="mt-3">
+                                <p class="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-800">{{ __('You asked to mark this out of stock on') }} <b x-text="pick.asked"></b>. {{ __('It still sells until two managers approve.') }}</p>
+                                <template x-if="pick.sizes.filter(z => z.asked).length > 1">
+                                    <div>
+                                        <p class="mt-3 text-base font-medium text-gray-900" x-text="@js(__('Cancel the request for all sizes you asked?')) + ' (' + pick.sizes.filter(z => z.asked).length + ')'"></p>
+                                        <div class="mt-2 grid grid-cols-2 gap-2">
+                                            <button type="button" :disabled="busy" @click="cancel(pick.sizes.filter(z => z.asked).map(z => z.id))" class="h-12 rounded-xl bg-green-600 text-base font-semibold text-white disabled:opacity-50">{{ __('Yes, all sizes') }}</button>
+                                            <button type="button" :disabled="busy" @click="cancel([pick.id])" class="h-12 rounded-xl border-2 border-green-600 text-base font-semibold text-green-700 disabled:opacity-50" x-text="pick.size ? @js(__('No, only')) + ' ' + pick.size : @js(__('No, only this one'))"></button>
+                                        </div>
+                                    </div>
+                                </template>
+                                <template x-if="pick.sizes.filter(z => z.asked).length <= 1">
+                                    <button type="button" :disabled="busy" @click="cancel([pick.id])" class="mt-3 h-12 w-full rounded-xl bg-green-600 text-base font-semibold text-white disabled:opacity-50">{{ __('Cancel stock out request') }}</button>
+                                </template>
+                                <p class="mt-2 text-sm text-gray-600">{{ __('Cancel it when the item is back on the shelf, or it was asked by mistake. It stays in stock.') }}</p>
+                            </div>
+                        </template>
+                        <template x-if="pick && !pick.asked && pick.sizes.length > 1">
                             <div class="mt-3">
                                 <div class="divide-y divide-gray-100 rounded-xl border border-gray-200">
                                     <template x-for="z in pick.sizes" :key="z.id">
@@ -80,13 +109,13 @@
                                 </div>
                             </div>
                         </template>
-                        <template x-if="pick && pick.sizes.length <= 1">
+                        <template x-if="pick && !pick.asked && pick.sizes.length <= 1">
                             <button type="button" :disabled="busy" @click="change([pick.id])" class="mt-3 h-12 w-full rounded-xl text-base font-semibold text-white disabled:opacity-50" :class="pick?.out ? 'bg-green-600' : 'bg-red-600'" x-text="pick?.out ? @js(__('Mark in stock')) : @js(match ($approver) { 'owner' => __('Mark out of stock'), 'manager' => __('Approve out of stock'), default => __('Ask to mark out of stock') })"></button>
                         </template>
                         {{-- Out of stock needs two managers (owner 2026-12-06): say so before the tap. --}}
-                        @if ($approver !== 'owner')<p x-show="pick && !pick.out" class="mt-2 text-sm text-gray-600">{{ $approver ? __('Your yes is one of two: it goes out of stock, here and on the website, when another manager approves too.') : __('A request goes to the managers. It stays in stock and still sells until two of them approve.') }}</p>@endif
+                        @if ($approver !== 'owner')<p x-show="pick && !pick.out && !pick.asked" class="mt-2 text-sm text-gray-600">{{ $approver ? __('Your yes is one of two: it goes out of stock, here and on the website, when another manager approves too.') : __('A request goes to the managers. It stays in stock and still sells until two of them approve.') }}</p>@endif
                         <p x-show="error" class="mt-2 text-sm text-red-700" x-text="error"></p>
-                        <button type="button" :disabled="busy" @click="pick = null" class="mt-2 h-11 w-full rounded-xl border border-gray-300 text-base text-gray-700">{{ __('Cancel') }}</button>
+                        <button type="button" :disabled="busy" @click="pick = null" class="mt-2 h-11 w-full rounded-xl border border-gray-300 text-base text-gray-700" x-text="pick?.asked ? @js(__('Close')) : @js(__('Cancel'))"></button>
                     </div>
                 </div>
             @endif

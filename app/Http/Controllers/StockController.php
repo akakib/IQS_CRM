@@ -94,7 +94,14 @@ class StockController extends Controller
             // Out of stock: the owner marks it, a manager gives a yes of two, anyone else only asks.
             $approver = $u->isOwner() ? 'owner' : (StockIssueService::approves($u) ? 'manager' : null);
 
-            return view('products.stock-simple', compact('variants', 'list', 'show', 'counts', 'canChange', 'sizes', 'approver', 'category', 'categories'));
+            // My own stock out requests the managers have not decided yet (owner 2026-12-29): shown on the row, and the
+            // popup offers to cancel them in place of asking again. One query for the page and its other sizes.
+            $myAsks = $canChange ? DB::table('stock_issue_reports')->where('status', 'open')->whereNull('order_id')->whereNull('batch_id')->where('reported_by', $u->id)
+                ->whereIn('variant_id', $sizes->flatten(1)->pluck('id')->merge($variants->pluck('id'))->unique()->all())
+                ->selectRaw('variant_id, MIN(created_at) as at')->groupBy('variant_id')->pluck('at', 'variant_id')
+                ->map(fn ($at) => \Illuminate\Support\Carbon::parse($at)->format('d M, g:i A'))->all() : [];
+
+            return view('products.stock-simple', compact('variants', 'list', 'show', 'counts', 'canChange', 'sizes', 'approver', 'category', 'categories', 'myAsks'));
         }
 
         $last = app(StockService::class)->lastChanges($variants->pluck('id')->all());
@@ -116,6 +123,20 @@ class StockController extends Controller
         return response()->json(['qty' => round((float) $data['qty'], 3) + 0, 'counted' => now()->format('d M, g:i A'), 'status' => $status,
             // Under one left asks for Out of stock; two managers must approve it (owner 2026-12-06), so say why it still sells.
             'message' => $data['qty'] < 1 && $status !== 'out_of_stock' ? __('Stock out request sent. It stays in stock and still sells until two managers approve.') : null]);
+    }
+
+    /** The asker cancels their own stock out request before the managers decide: the item came in again, or it was a mistake. */
+    public function cancelRequest(Request $request, StockIssueService $issues): JsonResponse
+    {
+        $data = $request->validate(['ids' => ['required', 'array', 'max:100'], 'ids.*' => ['integer']]);
+        $n = $issues->withdraw($data['ids'], $request->user());
+        if (! $n) {
+            return response()->json(['message' => __('Nothing to cancel: the managers already decided this request, or it was not yours. Reload the page.')], 422);
+        }
+        $message = trans_choice('Stock out request cancelled for :count item. It stays in stock.|Stock out request cancelled for :count items. They stay in stock.', $n, ['count' => $n]);
+        session()->flash('success', $message); // the page reloads: the message waits for it
+
+        return response()->json(['message' => $message]);
     }
 
     /** The last changes of one variant. */

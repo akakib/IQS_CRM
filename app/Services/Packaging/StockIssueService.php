@@ -219,6 +219,56 @@ class StockIssueService
         }
     }
 
+    /**
+     * The asker takes the ask back (owner 2026-12-29): the item came in again, or it was asked by mistake. Only their
+     * own plain asks (no order), only while still open. The item was selling all along, so nothing else changes. A yes
+     * a manager already gave stays if someone else's ask is still open for the item; otherwise that manager is told.
+     *
+     * @return int how many items had an ask taken back
+     */
+    public function withdraw(array $variantIds, User $by): int
+    {
+        $told = [];
+        $done = DB::transaction(function () use ($variantIds, $by, &$told) {
+            // The item's row is locked, as for a yes: a manager's second yes and this are counted one after the other.
+            $locked = DB::table('product_variants')->whereIn('id', $variantIds)->lockForUpdate()->pluck('id')->all();
+            $rows = DB::table('stock_issue_reports')->whereIn('variant_id', $locked)->where('status', 'open')
+                ->whereNull('order_id')->whereNull('batch_id')->where('reported_by', $by->id)
+                ->get(['id', 'variant_id', 'approved_by', 'approved_at', 'approved_restock_date']);
+            if ($rows->isEmpty()) {
+                return 0;
+            }
+            DB::table('stock_issue_reports')->whereIn('id', $rows->pluck('id'))->update(['status' => 'withdrawn', 'resolved_by' => $by->id, 'resolved_at' => now()]);
+            foreach ($rows as $row) {
+                $this->notifications->markActed('stock_issue', (int) $row->id);
+            }
+            foreach ($rows->groupBy('variant_id') as $variantId => $mine) {
+                $yes = $mine->firstWhere('approved_by', '!=', null);
+                $left = DB::table('stock_issue_reports')->where('variant_id', $variantId)->where('status', 'open');
+                if ((clone $left)->exists()) {
+                    // Someone else still asks for it: the first yes stays on their ask.
+                    if ($yes && ! (clone $left)->whereNotNull('approved_by')->exists()) {
+                        (clone $left)->update(['approved_by' => $yes->approved_by, 'approved_at' => $yes->approved_at, 'approved_restock_date' => $yes->approved_restock_date]);
+                    }
+
+                    continue;
+                }
+                $this->notifications->markActed('stock_out_approval', (int) $variantId);
+                if ($yes && (int) $yes->approved_by !== $by->id) {
+                    $told[(int) $variantId] = (int) $yes->approved_by;
+                }
+            }
+
+            return $rows->pluck('variant_id')->unique()->count();
+        });
+        foreach ($told as $variantId => $managerId) {
+            $this->notifications->send('stock_issue_reported', __('Stock out request cancelled: :i', ['i' => $this->name($variantId)]),
+                __('Cancelled by :n: it stays in stock. Your yes is no longer needed.', ['n' => $by->name]), ['user_ids' => [$managerId], 'only' => true, 'priority' => 'normal']);
+        }
+
+        return $done;
+    }
+
     private function name(int $variantId): string
     {
         $row = DB::table('product_variants as v')->join('products as p', 'p.id', '=', 'v.product_id')->where('v.id', $variantId)->first(['p.name as product', 'v.name as variant']);

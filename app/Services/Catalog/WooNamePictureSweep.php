@@ -13,6 +13,8 @@ use Illuminate\Support\Facades\DB;
  * (those go from here to the website). The website's "Product updated" webhook uses applyOne() the moment a product
  * is saved there; sync() is the by-hand catch-up (website:names-pictures), reading only (GET).
  * A product not linked to the website (no external_id) is never touched.
+ * One more thing follows, once: a product that came in as the website's unfinished draft gets its category and
+ * becomes Active when the website publishes it (WooApiImporter::finishArrival).
  */
 class WooNamePictureSweep
 {
@@ -25,18 +27,18 @@ class WooNamePictureSweep
     /** @var list<string> the renames of the last run, old => new, for the command to show */
     public array $renames = [];
 
-    public function __construct(private WooApi $api) {}
+    public function __construct(private WooApi $api, private WooApiImporter $importer) {}
 
     /**
      * @param  ?int  $hours  changed in the last hours; null = every product (the first catch-up)
      * @param  bool  $dry  count what would change, write nothing
-     * @return array{checked: int, renamed: int, pictures: int, busy: bool, error: ?string}
+     * @return array{checked: int, renamed: int, pictures: int, finished: int, busy: bool, error: ?string}
      */
     public function sync(?int $hours = 2, bool $dry = false): array
     {
         $this->dry = $dry;
         $this->renames = [];
-        $result = ['checked' => 0, 'renamed' => 0, 'pictures' => 0, 'busy' => false, 'error' => null];
+        $result = ['checked' => 0, 'renamed' => 0, 'pictures' => 0, 'finished' => 0, 'busy' => false, 'error' => null];
         if (! $this->api->configured()) {
             return ['error' => 'Website API keys are not set.'] + $result;
         }
@@ -45,7 +47,7 @@ class WooNamePictureSweep
             return ['busy' => true] + $result;
         }
         try {
-            $query = ['per_page' => 100, 'status' => 'any', 'orderby' => 'id', 'order' => 'asc', '_fields' => 'id,name,images']
+            $query = ['per_page' => 100, 'status' => 'any', 'orderby' => 'id', 'order' => 'asc', '_fields' => 'id,name,images,status,categories']
                 + ($hours ? ['modified_after' => now()->subHours($hours)->utc()->format('Y-m-d\TH:i:s')] : []);
             for ($page = 1; $page <= self::MAX_PAGES; $page++) {
                 $rows = $this->api->get('products', $query + ['page' => $page])->json() ?: [];
@@ -66,7 +68,7 @@ class WooNamePictureSweep
     /** One product as the website sent it (its webhook): the name and pictures only. @return bool it is a product known here */
     public function applyOne(array $product): bool
     {
-        $result = ['checked' => 0, 'renamed' => 0, 'pictures' => 0];
+        $result = ['checked' => 0, 'renamed' => 0, 'pictures' => 0, 'finished' => 0];
         $this->dry = false;
         $this->apply([$product], $result);
 
@@ -80,9 +82,13 @@ class WooNamePictureSweep
         if ($rows->isEmpty()) {
             return;
         }
-        foreach (DB::table('products')->whereIn('external_id', $rows->keys())->whereNull('deleted_at')->get(['id', 'external_id', 'name', 'image_url', 'gallery']) as $p) {
+        foreach (DB::table('products')->whereIn('external_id', $rows->keys())->whereNull('deleted_at')->get(['id', 'external_id', 'name', 'image_url', 'gallery', 'status', 'category_id']) as $p) {
             $result['checked']++;
             $web = $rows[(string) $p->external_id];
+            // Came in as the website's unfinished draft and is published there now: its category comes, it is Active here.
+            if ($p->status === 'draft' && $p->category_id === null && ($web['status'] ?? '') === 'publish') {
+                $result['finished'] += $this->dry || $this->importer->finishArrival((int) $p->id, $web) ? 1 : 0;
+            }
             $name = trim(html_entity_decode((string) ($web['name'] ?? ''), ENT_QUOTES | ENT_HTML5));
             $images = array_values(array_filter(array_map(fn ($i) => $i['src'] ?? null, $web['images'] ?? [])));
             $set = [];

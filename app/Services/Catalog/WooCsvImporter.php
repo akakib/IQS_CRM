@@ -229,7 +229,7 @@ class WooCsvImporter
     }
 
     /** "Dry Fruits > Dates, Gifts" -> id of "Dates" (first path), creating the tree. */
-    private function category(string $value): ?int
+    public function category(string $value): ?int
     {
         $path = trim(explode(',', $value)[0] ?? '');
         if ($path === '') {

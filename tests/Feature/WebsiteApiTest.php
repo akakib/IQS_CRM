@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\Category;
 use App\Models\OrderStatus;
 use App\Models\Product;
 use App\Models\ProductVariant;
@@ -86,11 +87,11 @@ class WebsiteApiTest extends TestCase
         // search finds it by the new name; the price stays as it is here.
         DB::table('variant_prices')->where('variant_id', $v->id)->update(['regular_price' => 999]);
         DB::table('products')->where('id', $dates->id)->update(['name' => 'Old name', 'image_url' => 'https://x/old.jpg', 'gallery' => null]);
-        $this->assertSame(['checked' => 2, 'renamed' => 1, 'pictures' => 1, 'busy' => false, 'error' => null], app(WooNamePictureSweep::class)->sync());
+        $this->assertSame(['checked' => 2, 'renamed' => 1, 'pictures' => 1, 'finished' => 0, 'busy' => false, 'error' => null], app(WooNamePictureSweep::class)->sync());
         $this->assertSame(['Ajwa Dates 500g', 'https://x/img1.jpg', ['https://x/img2.jpg']], [$dates->fresh()->name, $dates->fresh()->image_url, $dates->fresh()->gallery]);
         $this->assertStringContainsString('ajwa', mb_strtolower($v->fresh()->search_text));
         $this->assertEquals(999, DB::table('variant_prices')->where('variant_id', $v->id)->value('regular_price'));
-        $this->assertSame(['checked' => 2, 'renamed' => 0, 'pictures' => 0, 'busy' => false, 'error' => null], app(WooNamePictureSweep::class)->sync()); // nothing new: nothing written
+        $this->assertSame(['checked' => 2, 'renamed' => 0, 'pictures' => 0, 'finished' => 0, 'busy' => false, 'error' => null], app(WooNamePictureSweep::class)->sync()); // nothing new: nothing written
         $this->assertSame('in_stock', $v->availability_status);
         $this->assertSame('850.00', (string) $v->prices()->first()->sale_price);
 
@@ -214,5 +215,53 @@ class WebsiteApiTest extends TestCase
         // While a size is being made the website still sends the product as simple: nothing goes off.
         $send($parent + ['type' => 'simple', 'variations' => []], 'product.updated')->assertOk();
         $this->assertTrue($kg->fresh()->is_active);
+    }
+
+    public function test_a_product_that_came_in_as_the_websites_unfinished_draft_gets_its_category_and_is_active_once_published(): void
+    {
+        $this->fakeWebsite();
+        $this->actingAs($this->owner())->post('/settings/website-api', ['name' => 'Shop', 'url' => 'https://shop.test', 'consumer_key' => 'ck_x', 'consumer_secret' => 'cs_x']);
+        config(['store.pull_fields' => 'name,pictures']); // the live setting
+        $n = 0;
+        $send = function (array $payload, string $topic = 'product.updated') use (&$n) {
+            $body = json_encode($payload + ['date_modified' => '2026-12-28T20:03:'.str_pad((string) $n++, 2, '0', STR_PAD_LEFT)]);
+
+            return $this->call('POST', '/webhooks/woocommerce', [], [], [], [
+                'CONTENT_TYPE' => 'application/json', 'HTTP_X_WC_WEBHOOK_TOPIC' => $topic,
+                'HTTP_X_WC_WEBHOOK_SIGNATURE' => base64_encode(hash_hmac('sha256', $body, self::SECRET, true)),
+            ], $body);
+        };
+        $chips = ['id' => 501, 'type' => 'simple', 'sku' => 'CHIPS-158', 'name' => 'T5 TEST Chips 158g', 'images' => [], 'stock_status' => 'instock', 'regular_price' => '', 'sale_price' => ''];
+
+        // As on the live site (28 Dec): the website saves the new product as a draft with no category, 17 seconds before it is published.
+        $send($chips + ['status' => 'draft', 'categories' => []])->assertOk();
+        $product = Product::where('external_id', '501')->firstOrFail();
+        $this->assertSame(['draft', null], [$product->status, $product->category_id]);
+        // Saved again, still a draft: nothing to finish yet.
+        $send($chips + ['status' => 'draft', 'categories' => [['id' => 5, 'name' => 'Dates']]])->assertOk();
+        $this->assertSame(['draft', null], [$product->fresh()->status, $product->fresh()->category_id]);
+
+        // Published with its category: it is Active here, in that category (under its parent, as on the website).
+        $send($chips + ['status' => 'publish', 'categories' => [['id' => 5, 'name' => 'Dates'], ['id' => 7, 'name' => 'Nuts']], 'regular_price' => '480'])->assertOk();
+        $product->refresh();
+        $dates = Category::where('name', 'Dates')->firstOrFail();
+        $this->assertSame(['active', $dates->id, 'Dry Fruits'], [$product->status, $product->category_id, $dates->parent?->name]);
+        $this->assertSame(1, Product::where('external_id', '501')->count());
+
+        // Set by hand here afterwards (another category, or a draft again): the website's later saves change neither.
+        $other = Category::create(['name' => 'T5 TEST Snacks', 'slug' => 't5-test-snacks']);
+        $product->forceFill(['category_id' => $other->id, 'status' => 'draft'])->save();
+        $send(['name' => 'T5 TEST Chips 158g (new)', 'status' => 'publish', 'categories' => [['id' => 7, 'name' => 'Nuts']]] + $chips)->assertOk();
+        $product->refresh();
+        $this->assertSame(['draft', $other->id, 'T5 TEST Chips 158g (new)'], [$product->status, $product->category_id, $product->name]);
+
+        // The by-hand catch-up finishes the ones that came in before this rule: counted with --dry, done without it.
+        $send(['id' => 101, 'type' => 'simple', 'sku' => 'DATE-500', 'name' => 'Ajwa Dates 500g', 'status' => 'publish', 'regular_price' => '900', 'sale_price' => '', 'stock_status' => 'instock', 'categories' => [['id' => 5, 'name' => 'Dates']], 'images' => []], 'product.created')->assertOk();
+        $old = Product::where('external_id', '101')->firstOrFail();
+        $old->forceFill(['status' => 'draft', 'category_id' => null])->save();
+        $this->artisan('website:names-pictures', ['--all' => true, '--dry' => true])->expectsOutputToContain('finished 1')->assertSuccessful();
+        $this->assertSame('draft', $old->fresh()->status);
+        $this->artisan('website:names-pictures', ['--all' => true])->expectsOutputToContain('finished 1')->assertSuccessful();
+        $this->assertSame(['active', $dates->id], [$old->fresh()->status, $old->fresh()->category_id]);
     }
 }

@@ -9,7 +9,7 @@ class SyncWebsiteNamesPictures extends Command
 {
     protected $signature = 'website:names-pictures {--all : every product, not only those changed lately} {--hours=2} {--dry : count only, change nothing}';
 
-    protected $description = 'Take product names and pictures changed on the website (never price or stock)';
+    protected $description = 'Take product names and pictures changed on the website (never price or stock), and finish products that came in as unfinished drafts';
 
     public function handle(WooNamePictureSweep $sweep): int
     {
@@ -17,7 +17,7 @@ class SyncWebsiteNamesPictures extends Command
         foreach (array_slice($sweep->renames, 0, 40) as $line) {
             $this->line($line);
         }
-        $this->info($r['error'] ? 'Error: '.$r['error'] : ($r['busy'] ? 'Already running.' : "Checked {$r['checked']}, renamed {$r['renamed']}, pictures {$r['pictures']}."));
+        $this->info($r['error'] ? 'Error: '.$r['error'] : ($r['busy'] ? 'Already running.' : "Checked {$r['checked']}, renamed {$r['renamed']}, pictures {$r['pictures']}, finished {$r['finished']}."));
 
         return $r['error'] ? self::FAILURE : self::SUCCESS;
     }

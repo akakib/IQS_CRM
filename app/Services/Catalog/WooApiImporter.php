@@ -252,6 +252,23 @@ class WooApiImporter
         return $row;
     }
 
+    /**
+     * A product that came in while the website was still writing it (owner 2026-12-31): the website saves a new product
+     * as a draft with no category a moment before it is published, that first save made it here, and what followed
+     * brought only its name and pictures. Now that the website shows it, its category comes and it is Active here.
+     * Only one still a draft with no category: a category or a status set here by hand is never changed.
+     */
+    public function finishArrival(int $productId, array $p): bool
+    {
+        $product = Product::where('id', $productId)->where('status', 'draft')->whereNull('category_id')->first();
+        if (! $product || ($p['status'] ?? '') !== 'publish') {
+            return false;
+        }
+        $product->forceFill(['status' => 'active', 'category_id' => $this->importer->category($this->categoryPath($p['categories'] ?? []))])->save();
+
+        return true;
+    }
+
     /** "Dry Fruits > Dates" for the product's first category, from the website's category tree (read once per request). */
     private function categoryPath(array $categories): string
     {

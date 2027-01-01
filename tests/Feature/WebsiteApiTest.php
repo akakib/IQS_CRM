@@ -87,11 +87,11 @@ class WebsiteApiTest extends TestCase
         // search finds it by the new name; the price stays as it is here.
         DB::table('variant_prices')->where('variant_id', $v->id)->update(['regular_price' => 999]);
         DB::table('products')->where('id', $dates->id)->update(['name' => 'Old name', 'image_url' => 'https://x/old.jpg', 'gallery' => null]);
-        $this->assertSame(['checked' => 2, 'renamed' => 1, 'pictures' => 1, 'finished' => 0, 'busy' => false, 'error' => null], app(WooNamePictureSweep::class)->sync());
+        $this->assertSame(['checked' => 2, 'renamed' => 1, 'pictures' => 1, 'finished' => 0, 'categories' => 0, 'busy' => false, 'error' => null], app(WooNamePictureSweep::class)->sync());
         $this->assertSame(['Ajwa Dates 500g', 'https://x/img1.jpg', ['https://x/img2.jpg']], [$dates->fresh()->name, $dates->fresh()->image_url, $dates->fresh()->gallery]);
         $this->assertStringContainsString('ajwa', mb_strtolower($v->fresh()->search_text));
         $this->assertEquals(999, DB::table('variant_prices')->where('variant_id', $v->id)->value('regular_price'));
-        $this->assertSame(['checked' => 2, 'renamed' => 0, 'pictures' => 0, 'finished' => 0, 'busy' => false, 'error' => null], app(WooNamePictureSweep::class)->sync()); // nothing new: nothing written
+        $this->assertSame(['checked' => 2, 'renamed' => 0, 'pictures' => 0, 'finished' => 0, 'categories' => 0, 'busy' => false, 'error' => null], app(WooNamePictureSweep::class)->sync()); // nothing new: nothing written
         $this->assertSame('in_stock', $v->availability_status);
         $this->assertSame('850.00', (string) $v->prices()->first()->sale_price);
 
@@ -263,5 +263,77 @@ class WebsiteApiTest extends TestCase
         $this->assertSame('draft', $old->fresh()->status);
         $this->artisan('website:names-pictures', ['--all' => true])->expectsOutputToContain('finished 1')->assertSuccessful();
         $this->assertSame(['active', $dates->id], [$old->fresh()->status, $old->fresh()->category_id]);
+    }
+
+    public function test_every_category_the_website_shows_a_product_in_is_kept_and_the_stock_list_of_each_has_it(): void
+    {
+        $this->fakeWebsite();
+        $this->actingAs($this->owner())->post('/settings/website-api', ['name' => 'Shop', 'url' => 'https://shop.test', 'consumer_key' => 'ck_x', 'consumer_secret' => 'cs_x']);
+        config(['store.pull_fields' => 'name,pictures']); // the live setting
+        $n = 0;
+        $send = function (array $payload, string $topic = 'product.updated') use (&$n) {
+            $body = json_encode($payload + ['date_modified' => '2027-01-01T10:00:'.str_pad((string) $n++, 2, '0', STR_PAD_LEFT)]);
+
+            return $this->call('POST', '/webhooks/woocommerce', [], [], [], [
+                'CONTENT_TYPE' => 'application/json', 'HTTP_X_WC_WEBHOOK_TOPIC' => $topic,
+                'HTTP_X_WC_WEBHOOK_SIGNATURE' => base64_encode(hash_hmac('sha256', $body, self::SECRET, true)),
+            ], $body);
+        };
+        $kept = fn (Product $p) => DB::table('product_categories')->join('categories', 'categories.id', '=', 'product_categories.category_id')
+            ->where('product_id', $p->id)->orderBy('categories.name')->pluck('categories.name')->all();
+        $chips = ['id' => 601, 'type' => 'simple', 'sku' => 'T5-CHIPS-42', 'name' => 'T5 TEST Chips 42g', 'images' => [], 'stock_status' => 'instock', 'regular_price' => '120', 'sale_price' => '', 'status' => 'publish'];
+
+        // A new product in two of the website's categories: the first is its main category here (made as always). The
+        // other one is not a category here: no category is made for it, its parent that is here stands for it.
+        $send($chips + ['categories' => [['id' => 5, 'name' => 'Dates'], ['id' => 7, 'name' => 'Nuts']]], 'product.created')->assertOk();
+        $product = Product::where('external_id', '601')->firstOrFail();
+        $this->assertSame('Dates', $product->category->name);
+        $this->assertSame(['Dates', 'Dry Fruits'], $kept($product));
+        $this->assertFalse(Category::where('name', 'Nuts')->exists());
+        // Once the category is here, the next save links it. One with no parent here is left out, and none is made.
+        Category::create(['name' => 'Nuts', 'slug' => 'nuts', 'is_active' => true, 'parent_id' => Category::where('name', 'Dry Fruits')->value('id')]);
+        $send($chips + ['categories' => [['id' => 5, 'name' => 'Dates'], ['id' => 7, 'name' => 'Nuts'], ['id' => 99, 'name' => 'T5 TEST Not here']]])->assertOk();
+        $this->assertSame(['Dates', 'Nuts'], $kept($product));
+        $this->assertFalse(Category::where('name', 'T5 TEST Not here')->exists());
+        $trees = collect(Http::recorded())->filter(fn ($pair) => str_contains($pair[0]->url(), 'products/categories'))->count();
+
+        // The website adds it to one more category and takes it out of another: the list here follows, its main category stays.
+        $send($chips + ['categories' => [['id' => 5, 'name' => 'Dates'], ['id' => 1, 'name' => 'Dry Fruits']]])->assertOk();
+        $this->assertSame(['Dates', 'Dry Fruits'], $kept($product));
+        $this->assertSame('Dates', $product->fresh()->category->name);
+        // A save with no category listed (the website's unfinished draft) empties nothing.
+        $send(['categories' => []] + $chips)->assertOk();
+        $this->assertSame(['Dates', 'Dry Fruits'], $kept($product));
+        // The category tree was read once and kept: the later saves asked the website nothing.
+        $this->assertSame($trees, collect(Http::recorded())->filter(fn ($pair) => str_contains($pair[0]->url(), 'products/categories'))->count());
+
+        // The packer's Stock page: each category's list has the product, whichever one is its main category here.
+        $snacks = Category::create(['name' => 'T5 TEST Snacks', 'slug' => 't5-test-snacks', 'is_active' => true]);
+        $other = Category::create(['name' => 'T5 TEST Other', 'slug' => 't5-test-other', 'is_active' => true]);
+        $send($chips + ['categories' => [['id' => 5, 'name' => 'Dates'], ['id' => 9, 'name' => 'T5 TEST Snacks']]])->assertOk();
+        $this->assertSame(['Dates', 'T5 TEST Snacks'], $kept($product));
+        $packer = \App\Models\User::factory()->create();
+        $packer->roles()->attach($this->role(['products.view', 'packaging.view'])->id);
+        app(\App\Services\PermissionService::class)->bump();
+        $this->actingAs($packer);
+        $this->get("/products/stock?show=in&category={$snacks->id}")->assertOk()->assertSee('T5 TEST Chips 42g');
+        $this->get('/products/stock?show=in&category='.Category::where('name', 'Dry Fruits')->value('id'))->assertOk()->assertSee('T5 TEST Chips 42g'); // its main one, under Dry Fruits
+        $this->get("/products/stock?show=in&category={$other->id}")->assertOk()->assertDontSee('T5 TEST Chips 42g');
+        // Its main category changed here by hand: it shows there too, and still in the website's.
+        $product->forceFill(['category_id' => $other->id])->save();
+        $this->get("/products/stock?show=in&category={$other->id}")->assertOk()->assertSee('T5 TEST Chips 42g');
+        $this->get("/products/stock?show=in&category={$snacks->id}")->assertOk()->assertSee('T5 TEST Chips 42g');
+
+        // The catch-up for the products already here: --dry counts and writes nothing (no category made either), the run fills them.
+        $this->actingAs($this->owner());
+        DB::table('product_categories')->delete();
+        $send(['id' => 101, 'type' => 'simple', 'sku' => 'DATE-500', 'name' => 'Ajwa Dates 500g', 'status' => 'publish', 'regular_price' => '900', 'sale_price' => '', 'stock_status' => 'instock', 'categories' => [['id' => 5, 'name' => 'Dates']], 'images' => []], 'product.created')->assertOk();
+        DB::table('product_categories')->delete();
+        $before = Category::count();
+        $this->artisan('website:names-pictures', ['--all' => true, '--dry' => true])->expectsOutputToContain('categories 1')->assertSuccessful();
+        $this->assertSame([0, $before], [DB::table('product_categories')->count(), Category::count()]);
+        $this->artisan('website:names-pictures', ['--all' => true])->expectsOutputToContain('categories 1')->assertSuccessful();
+        $this->assertSame(['Dates'], $kept(Product::where('external_id', '101')->firstOrFail()));
+        $this->artisan('website:names-pictures', ['--all' => true])->expectsOutputToContain('categories 0')->assertSuccessful(); // nothing differs: nothing written
     }
 }

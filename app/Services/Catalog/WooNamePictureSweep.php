@@ -15,6 +15,8 @@ use Illuminate\Support\Facades\DB;
  * A product not linked to the website (no external_id) is never touched.
  * One more thing follows, once: a product that came in as the website's unfinished draft gets its category and
  * becomes Active when the website publishes it (WooApiImporter::finishArrival).
+ * And every category the website shows the product in is kept (WooApiImporter::keepCategories, owner 2027-01-01),
+ * so each category's list here has what the website's has.
  */
 class WooNamePictureSweep
 {
@@ -32,13 +34,13 @@ class WooNamePictureSweep
     /**
      * @param  ?int  $hours  changed in the last hours; null = every product (the first catch-up)
      * @param  bool  $dry  count what would change, write nothing
-     * @return array{checked: int, renamed: int, pictures: int, finished: int, busy: bool, error: ?string}
+     * @return array{checked: int, renamed: int, pictures: int, finished: int, categories: int, busy: bool, error: ?string}
      */
     public function sync(?int $hours = 2, bool $dry = false): array
     {
         $this->dry = $dry;
         $this->renames = [];
-        $result = ['checked' => 0, 'renamed' => 0, 'pictures' => 0, 'finished' => 0, 'busy' => false, 'error' => null];
+        $result = ['checked' => 0, 'renamed' => 0, 'pictures' => 0, 'finished' => 0, 'categories' => 0, 'busy' => false, 'error' => null];
         if (! $this->api->configured()) {
             return ['error' => 'Website API keys are not set.'] + $result;
         }
@@ -68,7 +70,7 @@ class WooNamePictureSweep
     /** One product as the website sent it (its webhook): the name and pictures only. @return bool it is a product known here */
     public function applyOne(array $product): bool
     {
-        $result = ['checked' => 0, 'renamed' => 0, 'pictures' => 0, 'finished' => 0];
+        $result = ['checked' => 0, 'renamed' => 0, 'pictures' => 0, 'finished' => 0, 'categories' => 0];
         $this->dry = false;
         $this->apply([$product], $result);
 
@@ -82,12 +84,18 @@ class WooNamePictureSweep
         if ($rows->isEmpty()) {
             return;
         }
-        foreach (DB::table('products')->whereIn('external_id', $rows->keys())->whereNull('deleted_at')->get(['id', 'external_id', 'name', 'image_url', 'gallery', 'status', 'category_id']) as $p) {
+        $linked = DB::table('products')->whereIn('external_id', $rows->keys())->whereNull('deleted_at')->get(['id', 'external_id', 'name', 'image_url', 'gallery', 'status', 'category_id']);
+        $have = DB::table('product_categories')->whereIn('product_id', $linked->pluck('id'))->get()->groupBy('product_id')->map(fn ($g) => $g->pluck('category_id')->all());
+        foreach ($linked as $p) {
             $result['checked']++;
             $web = $rows[(string) $p->external_id];
             // Came in as the website's unfinished draft and is published there now: its category comes, it is Active here.
             if ($p->status === 'draft' && $p->category_id === null && ($web['status'] ?? '') === 'publish') {
                 $result['finished'] += $this->dry || $this->importer->finishArrival((int) $p->id, $web) ? 1 : 0;
+            }
+            // Every category the website shows it in: a write only when the list differs.
+            if (! empty($web['categories']) && is_array($web['categories']) && $this->importer->keepCategories((int) $p->id, $web['categories'], $have[$p->id] ?? [], $this->dry)) {
+                $result['categories']++;
             }
             $name = trim(html_entity_decode((string) ($web['name'] ?? ''), ENT_QUOTES | ENT_HTML5));
             $images = array_values(array_filter(array_map(fn ($i) => $i['src'] ?? null, $web['images'] ?? [])));

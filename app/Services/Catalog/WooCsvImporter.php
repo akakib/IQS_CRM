@@ -228,8 +228,11 @@ class WooCsvImporter
         }
     }
 
-    /** "Dry Fruits > Dates, Gifts" -> id of "Dates" (first path), creating the tree. */
-    public function category(string $value): ?int
+    /**
+     * "Dry Fruits > Dates, Gifts" -> id of "Dates" (first path), creating the tree.
+     * $create false makes nothing: the deepest level already here ("Dry Fruits" when "Dates" is not), null when none is.
+     */
+    public function category(string $value, bool $create = true): ?int
     {
         $path = trim(explode(',', $value)[0] ?? '');
         if ($path === '') {
@@ -243,7 +246,10 @@ class WooCsvImporter
         foreach (array_map('trim', explode('>', $path)) as $name) {
             $name = html_entity_decode($name);
             $category = Category::where('name', $name)->where('parent_id', $parentId)->first()
-                ?? Category::create(['name' => $name, 'parent_id' => $parentId, 'slug' => $this->categorySlug($name)]);
+                ?? ($create ? Category::create(['name' => $name, 'parent_id' => $parentId, 'slug' => $this->categorySlug($name)]) : null);
+            if (! $category) {
+                return $parentId; // not remembered: a later call that may create still makes it
+            }
             $parentId = $category->id;
         }
 

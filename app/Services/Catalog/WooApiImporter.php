@@ -5,6 +5,7 @@ namespace App\Services\Catalog;
 use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Services\Catalog\Store\WooApi;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Throwable;
 
@@ -23,6 +24,12 @@ class WooApiImporter
     private const MAX_ERRORS = 200;
 
     private ?array $categoryPaths = null;
+
+    /** The website's category tree was read in this request (not taken from the 12 hour copy). */
+    private bool $treeRead = false;
+
+    /** @var array<string, ?int> website category path => the category here that stands for it (per request) */
+    private array $keptPaths = [];
 
     private ?string $weightUnit = null;
 
@@ -67,6 +74,9 @@ class WooApiImporter
                     }
                 }
             }
+            if (! empty($p['id']) && ! empty($p['categories']) && ($id = Product::where('external_id', (string) $p['id'])->value('id'))) {
+                $this->keepCategories((int) $id, $p['categories']);
+            }
         }
 
         $finished = count($products) < self::PER_PAGE;
@@ -93,8 +103,54 @@ class WooApiImporter
             $r = DB::transaction(fn () => $this->importer->importRow($row, $userId));
             $result = $result === 'skipped' ? $r : $result;
         }
+        if (! empty($p['id']) && ! empty($p['categories']) && ($id = Product::where('external_id', (string) $p['id'])->value('id'))) {
+            $this->keepCategories((int) $id, $p['categories']);
+        }
 
         return $result;
+    }
+
+    /**
+     * Every category the website shows a product in (owner 2027-01-01): a product is in several there, and the one
+     * category kept here hid it from the other categories' lists (Special Dry Fruits showed 15 of its 28).
+     * `products.category_id` stays the main one, so reports count a product once; these rows are the website's own
+     * list, replaced whenever the website sends the product again. Nothing listed by the website: what is here stays.
+     * No category is made for this list: a website category that is not here counts as its nearest parent that is
+     * ("Oil > Olive Oil" as "Oil"), and one with no parent here is left out, so no list nobody asked for appears.
+     *
+     * @param  ?list<int>  $have  the rows here now, when the caller read them for a whole page
+     * @return bool the list changed (on a dry count: would change)
+     */
+    public function keepCategories(int $productId, array $categories, ?array $have = null, bool $dry = false): bool
+    {
+        $ids = [];
+        foreach ($categories as $c) {
+            $path = is_array($c) ? $this->pathOf($c) : '';
+            if ($path === '') {
+                continue;
+            }
+            if (! array_key_exists($path, $this->keptPaths)) {
+                $this->keptPaths[$path] = $this->importer->category($path, false);
+            }
+            if ($this->keptPaths[$path]) {
+                $ids[] = (int) $this->keptPaths[$path];
+            }
+        }
+        $ids = array_values(array_unique($ids));
+        sort($ids);
+        $have = array_map('intval', $have ?? DB::table('product_categories')->where('product_id', $productId)->pluck('category_id')->all());
+        sort($have);
+        if (! $ids || $ids === $have) {
+            return false;
+        }
+        if (! $dry) {
+            DB::transaction(function () use ($productId, $ids) {
+                DB::table('product_categories')->where('product_id', $productId)->delete();
+                DB::table('product_categories')->insert(array_map(fn ($id) => ['product_id' => $productId, 'category_id' => $id], $ids));
+            });
+        }
+
+        return true;
     }
 
     /**
@@ -269,30 +325,64 @@ class WooApiImporter
         return true;
     }
 
-    /** "Dry Fruits > Dates" for the product's first category, from the website's category tree (read once per request). */
+    /** "Dry Fruits > Dates" for the product's first category (its main one here). */
     private function categoryPath(array $categories): string
     {
-        $first = $categories[0] ?? null;
-        if (! $first) {
-            return '';
-        }
-        if ($this->categoryPaths === null) {
-            $this->categoryPaths = [];
-            try {
-                $all = collect($this->api->configured() ? $this->api->get('products/categories', ['per_page' => 100])->json() : [])->keyBy('id');
-                foreach ($all as $id => $c) {
-                    $path = [];
-                    for ($cur = $c, $guard = 0; $cur && $guard < 6; $cur = $all[$cur['parent'] ?? 0] ?? null, $guard++) {
-                        array_unshift($path, html_entity_decode((string) $cur['name']));
-                    }
-                    $this->categoryPaths[$id] = implode(' > ', $path);
-                }
-            } catch (Throwable) {
-                // no tree: the category name alone
-            }
+        return is_array($categories[0] ?? null) ? $this->pathOf($categories[0]) : '';
+    }
+
+    /** "Dry Fruits > Dates" for one of the website's categories; with no tree, the category name alone. */
+    private function pathOf(array $category): string
+    {
+        $id = (int) ($category['id'] ?? 0);
+        $this->categoryPaths ??= $this->treePaths();
+        if ($id && ! isset($this->categoryPaths[$id]) && ! $this->treeRead) { // made on the website since the tree was read
+            $this->categoryPaths = $this->treePaths(true);
         }
 
-        return $this->categoryPaths[$first['id'] ?? 0] ?? html_entity_decode((string) ($first['name'] ?? ''));
+        return $this->categoryPaths[$id] ?? html_entity_decode((string) ($category['name'] ?? ''));
+    }
+
+    /**
+     * The website's category tree as id => "Dry Fruits > Dates". Kept 12 hours: the website sends a product webhook
+     * for every save (a stock or price change from here too), and none of those should ask the website for its tree.
+     *
+     * @return array<int, string>
+     */
+    private function treePaths(bool $again = false): array
+    {
+        $kept = $again ? null : Cache::get('woo:category-paths');
+        if (is_array($kept)) {
+            return $kept;
+        }
+        $this->treeRead = true;
+        if (! $this->api->configured()) {
+            return [];
+        }
+        try {
+            $all = collect();
+            for ($page = 1; $page <= 5; $page++) {
+                $rows = $this->api->get('products/categories', ['per_page' => 100, 'page' => $page])->json() ?: [];
+                $all = $all->concat($rows);
+                if (count($rows) < 100) {
+                    break;
+                }
+            }
+            $all = $all->keyBy('id');
+            $paths = [];
+            foreach ($all as $id => $c) {
+                $path = [];
+                for ($cur = $c, $guard = 0; $cur && $guard < 6; $cur = $all[$cur['parent'] ?? 0] ?? null, $guard++) {
+                    array_unshift($path, html_entity_decode((string) $cur['name']));
+                }
+                $paths[(int) $id] = implode(' > ', $path);
+            }
+            Cache::put('woo:category-paths', $paths, now()->addHours(12));
+
+            return $paths;
+        } catch (Throwable) {
+            return []; // no tree: the category name alone
+        }
     }
 
     private function weightKg(string|int|float $weight): string

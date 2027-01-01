@@ -59,7 +59,9 @@ class StockController extends Controller
                 $catIds = array_merge($catIds, $next);
             }
         }
-        $inCategory = fn ($w) => $w->when($catIds, fn ($x) => $x->whereHas('product', fn ($p) => $p->whereIn('category_id', $catIds)));
+        // Its main category, or any other category the website shows it in (owner 2027-01-01): the list matches the website's.
+        $inCategory = fn ($w) => $w->when($catIds, fn ($x) => $x->whereHas('product', fn ($p) => $p->where(fn ($c) => $c->whereIn('category_id', $catIds)
+            ->orWhereExists(fn ($e) => $e->selectRaw('1')->from('product_categories')->whereColumn('product_categories.product_id', 'products.id')->whereIn('product_categories.category_id', $catIds)))));
 
         $variants = ProductVariant::query()
             ->select(['id', 'product_id', 'sku', 'name', 'shelf_code', 'availability_status', 'stock_qty', 'stock_counted_at', 'stock_of_variant_id', 'stock_units'])

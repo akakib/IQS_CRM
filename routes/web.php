@@ -352,6 +352,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/packaging/batches/{batch}/picked', [PackagingController::class, 'picked'])->whereNumber('batch')->name('packaging.picked');
         Route::post('/packaging/batches/{batch}/done', [PackagingController::class, 'done'])->whereNumber('batch')->name('packaging.done');
         Route::post('/handover', [HandoverController::class, 'start'])->name('handover.start');
+        Route::post('/handover/own', [HandoverController::class, 'own'])->name('handover.own');
         Route::post('/handover/{session}/scan', [HandoverController::class, 'scan'])->whereNumber('session')->name('handover.scan');
         Route::post('/handover/{session}/manual', [HandoverController::class, 'manual'])->whereNumber('session')->name('handover.manual');
         Route::post('/handover/{session}/rider', [HandoverController::class, 'rider'])->whereNumber('session')->name('handover.rider');

@@ -200,11 +200,12 @@ class OwnDelivery
      * @param  list<int>  $orderIds
      * @return array{done: int, refused: list<string>, session: ?int}
      */
-    public function give(array $orderIds, string $riderName, ?string $riderPhone, User $by): array
+    /** $atHandover: the person at the Handover page has the packed parcel in hand, whoever's order it is (owner 2027-01-01). */
+    public function give(array $orderIds, string $riderName, ?string $riderPhone, User $by, bool $atHandover = false): array
     {
         $riderName = trim($riderName);
         $riderPhone = Phone::normalize($riderPhone);
-        $orders = Order::whereIn('id', $orderIds)->where('delivery_by', self::COURIER)->get()->filter(fn (Order $o) => $this->mayTouch($o, $by))->values();
+        $orders = Order::whereIn('id', $orderIds)->where('delivery_by', self::COURIER)->get()->filter(fn (Order $o) => $atHandover || $this->mayTouch($o, $by))->values();
         $done = 0;
         $refused = [];
         if ($orders->isEmpty()) {

@@ -98,6 +98,26 @@ class HandoverController extends Controller
         return redirect()->route('handover.show', ['session' => $id, 'scan' => 1]);
     }
 
+    /**
+     * An Own delivery parcel, packed and on the shelf: the person at Handover gives it to our own rider (owner
+     * 2027-01-01; before, only a manager or moderator could, on the Own delivery page). The same checks as there run.
+     * The rider's cash and the result stay on the Own delivery page, with the managers and moderators.
+     */
+    public function own(Request $request, \App\Services\Courier\OwnDelivery $own): RedirectResponse
+    {
+        $data = $request->validate([
+            'order_id' => ['required', 'integer'], 'rider_name' => ['required', 'string', 'max:100'], 'rider_phone' => ['nullable', 'string', 'max:20'],
+        ], ['rider_name.required' => __('Type the rider\'s name.')]);
+        $r = $own->give([$data['order_id']], $data['rider_name'], $data['rider_phone'] ?? null, $request->user(), true);
+        $no = DB::table('orders')->where('id', $data['order_id'])->value('order_no');
+
+        // Back where it was pressed (the open handover, or the Handover home): one redirect, so the message is seen.
+        return redirect()->back(302, [], route('handover.index'))
+            ->with($r['done'] ? 'success' : 'error', $r['done']
+                ? __(':no given to our rider :r.', ['no' => $no, 'r' => trim($data['rider_name'])])
+                : ($r['refused'][0] ?? __('Nothing was given.')));
+    }
+
     /** Remember the rider (new name = new rider; a changed phone replaces the old one). */
     private function remember(string $name, ?string $phone): void
     {
@@ -235,7 +255,7 @@ class HandoverController extends Controller
         return view('handover.manifest', ['session' => $s] + $this->manifestData($session));
     }
 
-    /** @return array{handed: Collection, missing: Collection, bad: Collection} */
+    /** @return array{handed: Collection, missing: Collection, own: Collection, bad: Collection} */
     private function manifestData(int $session): array
     {
         $handed = DB::table('scan_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')
@@ -252,6 +272,9 @@ class HandoverController extends Controller
                 ->orderByDesc('o.created_at')->orderByDesc('o.id')->limit(500)
                 ->selectRaw('o.id, o.order_no, o.ship_name, o.ship_district, o.ship_thana, o.cod_amount, sh.consignment_id,
                     (SELECT COUNT(*) FROM order_items i WHERE i.order_id = o.id) as items')->get(),
+            // Packed Own delivery parcels: our own rider takes them, each given on its own (never in the courier rider's scan).
+            'own' => DB::table('orders as o')->whereIn('o.status_id', OrderStatus::idsFor(['packed', 'ready_for_pickup']))->where('o.delivery_by', 'own')
+                ->orderBy('o.id')->limit(100)->selectRaw('o.id, o.order_no, o.ship_name, o.ship_district, o.ship_thana, o.cod_amount, NULL as consignment_id')->get(),
             'bad' => DB::table('scan_logs')->where('handover_session_id', $session)->where('result', '!=', 'ok')->orderByDesc('id')->limit(30)->get(),
         ];
     }

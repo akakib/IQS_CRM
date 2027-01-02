@@ -15,6 +15,8 @@
     <div x-data="{
             tab: 'ready', last: null, pick: false, name: '', phone: '', riders: @js($riders),
             ready: @js($missing->map($card)->values()),
+            {{-- Own delivery parcels on the shelf, and the one being given to our own rider now (the rider sheet asks who). --}}
+            own: @js(($own ?? collect())->map($card)->values()), ownId: null,
             given: @js($handed->map($card)->values()),
             async handle(code) {
                 try {
@@ -97,13 +99,13 @@
                     <div class="flex items-center justify-between gap-2">
                         <p class="min-w-0 text-lg font-semibold text-gray-900">{{ $session->rider_name ?? '-' }} <span class="font-normal text-gray-500">{{ $session->rider_phone }}</span></p>
                         {{-- The wrong rider: another one, while nothing has been given yet. --}}
-                        <button type="button" x-show="!given.length" @click="pick = true" class="shrink-0 rounded-lg border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700">{{ __('Change') }}</button>
+                        <button type="button" x-show="!given.length" @click="ownId = null; pick = true" class="shrink-0 rounded-lg border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700">{{ __('Change') }}</button>
                     </div>
                 </div>
             @endif
 
             <div class="mb-3 grid grid-cols-2 gap-1 rounded-2xl bg-gray-200/70 p-1">
-                <button type="button" @click="tab = 'ready'" class="rounded-xl py-3 text-center text-sm sm:text-base" :class="tab === 'ready' ? 'bg-white font-semibold text-blue-700 shadow-sm' : 'text-gray-600'">{{ __('Ready') }}<br><b class="text-xl tabular-nums" x-text="ready.length"></b></button>
+                <button type="button" @click="tab = 'ready'" class="rounded-xl py-3 text-center text-sm sm:text-base" :class="tab === 'ready' ? 'bg-white font-semibold text-blue-700 shadow-sm' : 'text-gray-600'">{{ __('Ready') }}<br><b class="text-xl tabular-nums" x-text="ready.length + own.length"></b></button>
                 <button type="button" @click="tab = 'given'" class="rounded-xl py-3 text-center text-sm sm:text-base" :class="tab === 'given' ? 'bg-white font-semibold text-green-700 shadow-sm' : 'text-gray-600'">{{ __('Given') }}<br><b class="text-xl tabular-nums" x-text="given.length"></b></button>
             </div>
 
@@ -129,7 +131,7 @@
                 @endif
                 {{-- Scan: first the rider. --}}
                 <div>
-                    <button type="button" @click="pick = true" :disabled="!ready.length || @js((bool) $stale)" class="mb-3 flex h-14 w-full items-center justify-center rounded-xl bg-primary text-lg font-semibold text-white disabled:opacity-40">
+                    <button type="button" @click="ownId = null; pick = true" :disabled="!ready.length || @js((bool) $stale)" class="mb-3 flex h-14 w-full items-center justify-center rounded-xl bg-primary text-lg font-semibold text-white disabled:opacity-40">
                         <svg class="mr-2 h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 8V5a1 1 0 011-1h3M16 4h3a1 1 0 011 1v3M20 16v3a1 1 0 01-1 1h-3M8 20H5a1 1 0 01-1-1v-3M8 9v6M11 9v6M14 9v6M17 9v6"/></svg>{{ __('Scan') }}</button>
                     {{-- Earlier days too (owner 2026-11-29). --}}
                     <a href="{{ route('handover.index', ['show' => 'earlier']) }}" class="mb-3 flex h-11 w-full items-center justify-center rounded-xl border border-gray-300 bg-white text-sm font-medium text-gray-700">{{ __('Earlier handovers') }} ›</a>
@@ -147,6 +149,25 @@
                     @endif
                 </div>
             @endif
+
+            {{-- Own delivery (owner 2027-01-01): our own rider takes these, never the courier's. Each is given on its own,
+                 and the sheet asks which rider. His cash and the result are entered later on the Own delivery page. --}}
+            <div x-show="tab === 'ready' && own.length" x-cloak class="mb-3 rounded-2xl border-2 border-blue-200 bg-blue-50 p-3">
+                <p class="text-base font-semibold text-blue-900">{{ __('Own delivery') }} <b class="tabular-nums" x-text="own.length"></b></p>
+                <p class="mb-2 text-sm text-blue-900">{{ __('Our own rider takes these, not the courier.') }}</p>
+                <div class="space-y-2">
+                    <template x-for="p in own" :key="p.no">
+                        <div class="rounded-xl border border-blue-200 bg-white p-3">
+                            <div class="flex items-baseline justify-between gap-2">
+                                <p class="font-mono text-base font-bold text-gray-900" x-text="p.no"></p>
+                                <p class="shrink-0 text-sm font-semibold tabular-nums text-gray-700" x-text="p.cod"></p>
+                            </div>
+                            <p class="truncate text-sm text-gray-600"><span x-text="p.name"></span><span x-show="p.name && p.area"> · </span><span x-text="p.area"></span></p>
+                            <button type="button" @click="ownId = p.id; name = ''; phone = ''; pick = true" class="mt-2 h-11 w-full rounded-xl bg-primary text-base font-semibold text-white">{{ __('Give to our rider') }}</button>
+                        </div>
+                    </template>
+                </div>
+            </div>
 
             {{-- The parcels: enough to find the box on the shelf. --}}
             <div class="space-y-2">
@@ -169,7 +190,7 @@
                     <x-confirm-modal id="hand-one-confirm" :verb="__('Hand over')" :danger="false" :message="__('Confirm the rider has this parcel in hand. It is recorded as handed over by hand.')" />
                 @endif
                 @foreach (session('refused', []) as $line)<p class="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-800">{{ $line }}</p>@endforeach
-                <p x-show="!(tab === 'ready' ? ready : given).length" class="rounded-xl border border-dashed border-gray-300 bg-white p-8 text-center text-sm text-gray-500"
+                <p x-show="!(tab === 'ready' ? ready : given).length && !(tab === 'ready' && own.length)" class="rounded-xl border border-dashed border-gray-300 bg-white p-8 text-center text-sm text-gray-500"
                     x-text="tab === 'ready' ? @js(__('Nothing is ready to hand over.')) : @js(__('Nothing given yet.'))"></p>
             </div>
 
@@ -201,10 +222,12 @@
         {{-- Which rider: to start, or (nothing given yet) to change. --}}
         @if (! $closed)
                     <div x-show="pick" x-cloak class="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center" @click.self="pick = false" @keydown.escape.window="pick = false">
-                        <form method="POST" action="{{ $open ? route('handover.rider', $session->id) : route('handover.start') }}" x-ref="start" class="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-t-2xl bg-white p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:rounded-2xl">
+                        {{-- The same sheet gives one Own delivery parcel to our own rider (ownId set): it posts to handover.own. --}}
+                        <form method="POST" :action="ownId ? @js(route('handover.own')) : @js($open ? route('handover.rider', $session->id) : route('handover.start'))" x-ref="start" class="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-t-2xl bg-white p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:rounded-2xl">
                             @csrf
                             <input type="hidden" name="rider_name" :value="name"><input type="hidden" name="rider_phone" :value="phone">
-                            <p class="mb-3 text-lg font-semibold text-gray-900">{{ __('Which rider?') }}</p>
+                            <input type="hidden" name="order_id" :value="ownId" :disabled="!ownId">
+                            <p class="mb-3 text-lg font-semibold text-gray-900" x-text="ownId ? @js(__('Which of our own riders takes :no?', ['no' => '__NO__'])).replace('__NO__', own.find(p => p.id === ownId)?.no ?? '') : @js(__('Which rider?'))"></p>
                             <div class="space-y-2">
                                 <template x-for="r in riders" :key="r.name">
                                     <button type="button" @click="name = r.name; phone = r.phone; $nextTick(() => $refs.start.submit())" class="flex h-14 w-full items-center justify-between rounded-xl border-2 border-gray-200 px-4 text-left hover:border-primary">
@@ -215,7 +238,7 @@
                             <p class="mb-2 mt-4 text-sm font-medium text-gray-700">{{ __('New rider') }}</p>
                             <input x-model="name" maxlength="100" placeholder="{{ __('Rider name') }}" class="mb-2 h-12 w-full rounded-xl border border-gray-300 px-3 text-base">
                             <input x-model="phone" inputmode="tel" maxlength="20" placeholder="{{ __('Rider phone') }}" class="mb-3 h-12 w-full rounded-xl border border-gray-300 px-3 text-base">
-                            <button type="submit" :disabled="!name.trim()" class="h-12 w-full rounded-xl bg-primary text-base font-semibold text-white disabled:opacity-40">{{ $open ? __('Save') : __('Start scanning') }}</button>
+                            <button type="submit" :disabled="!name.trim()" class="h-12 w-full rounded-xl bg-primary text-base font-semibold text-white disabled:opacity-40" x-text="ownId ? @js(__('Give to this rider')) : @js($open ? __('Save') : __('Start scanning'))"></button>
                             <button type="button" @click="pick = false" class="mt-2 h-11 w-full rounded-xl border border-gray-300 text-base text-gray-700">{{ __('Cancel') }}</button>
                         </form>
                     </div>

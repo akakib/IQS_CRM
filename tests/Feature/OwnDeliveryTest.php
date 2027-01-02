@@ -108,7 +108,8 @@ class OwnDeliveryTest extends TestCase
         // The courier's rider never gets it: not in his Ready list, refused at his scan. The courier parcel is.
         $this->post('/handover', ['rider_name' => 'Steadfast Rider']);
         $session = DB::table('handover_sessions')->where('courier', 'steadfast')->value('id');
-        $this->get("/handover/{$session}")->assertOk()->assertSee($courier->order_no)->assertDontSee($own->order_no);
+        $this->get("/handover/{$session}")->assertOk()->assertSee($courier->order_no)
+            ->assertViewHas('missing', fn ($m) => ! $m->contains('id', $own->id))->assertViewHas('own', fn ($o) => $o->contains('id', $own->id)); // under Own delivery, never in his Ready list
         $label = DB::table('shipment_labels')->where('order_id', $own->id)->whereNull('voided_at')->value('barcode');
         $this->postJson("/handover/{$session}/scan", ['code' => $label])->assertJson(['ok' => false])->assertJsonFragment(['result' => 'blocked']);
         $this->assertSame('packed', $this->key($own));
@@ -158,6 +159,59 @@ class OwnDeliveryTest extends TestCase
         $this->post("/own-delivery/{$own->id}/finish", ['outcome' => 'partial_delivered', 'cash' => 500])->assertSessionHas('success');
         $this->assertSame('partial_delivered', $this->key($own));
         $this->assertEquals(500.0, (float) DB::table('shipments')->where('id', $parcel->id)->value('collected_amount'));
+    }
+
+    public function test_the_packer_gives_a_packed_own_delivery_to_our_rider_from_the_handover_page(): void
+    {
+        $this->actingAs($this->boss);
+        $own = $this->booked('01811111111');
+        $courier = $this->booked('01822222222', 'courier');
+        $waiting = $this->booked('01833333333');
+        DB::table('product_variants')->where('id', $this->dates->id)->update(['stock_qty' => 50]);
+        $this->packIt($own);
+        $this->packIt($courier);
+
+        // A packer: packaging only, no Own delivery page, no orders of their own.
+        $packer = User::factory()->create(['name' => 'T5 TEST Packer']);
+        $packer->roles()->attach(DB::table('roles')->where('system_key', 'packaging')->value('id'));
+        app(PermissionService::class)->bump();
+        $this->actingAs($packer);
+        $this->get('/own-delivery')->assertForbidden();
+
+        // Handover lists the packed own parcel under Own delivery with its button; one not packed yet is not there.
+        $this->get('/handover')->assertOk()->assertSee($own->order_no)->assertDontSee($waiting->order_no)
+            ->assertViewHas('own', fn ($o) => $o->pluck('id')->all() === [$own->id])->assertViewHas('missing', fn ($m) => $m->pluck('id')->all() === [$courier->id]);
+        // The dashboard tile and the Ready count say the same number: the courier parcel and the own one.
+        $this->assertSame(2, DB::table('orders')->whereIn('status_id', OrderStatus::idsFor(['packed', 'ready_for_pickup']))->count());
+
+        // It needs a rider; a courier parcel and a parcel not packed yet are refused in words.
+        $this->post('/handover/own', ['order_id' => $own->id])->assertSessionHasErrors('rider_name');
+        $this->post('/handover/own', ['order_id' => $courier->id, 'rider_name' => 'Jamal'])->assertSessionHas('error');
+        $this->assertSame('packed', $this->key($courier));
+        $this->post('/handover/own', ['order_id' => $waiting->id, 'rider_name' => 'Jamal'])->assertSessionHas('error');
+        $this->assertSame('ready_for_packaging', $this->key($waiting));
+
+        // Given: handed over, the rider on the parcel, and it is the managers' to finish on the Own delivery page.
+        $this->post('/handover/own', ['order_id' => $own->id, 'rider_name' => 'Jamal', 'rider_phone' => '01700000000'])->assertSessionHas('success');
+        $this->assertSame('handed_over', $this->key($own));
+        $parcel = DB::table('shipments')->where('id', $own->fresh()->active_shipment_id)->first();
+        $this->assertSame(['Jamal', true], [$parcel->own_rider_name, $parcel->own_given_at !== null]);
+        $this->assertTrue(DB::table('handover_sessions')->where('courier', 'own')->where('rider_name', 'Jamal')->where('started_by', $packer->id)->whereNotNull('closed_at')->exists());
+        $this->get('/handover')->assertOk()->assertViewHas('own', fn ($o) => $o->isEmpty());
+        // Twice is refused: it is no longer on the shelf.
+        $this->post('/handover/own', ['order_id' => $own->id, 'rider_name' => 'Jamal'])->assertSessionHas('error');
+
+        // The courier rider's scan still refuses an own parcel, and says where to give it.
+        $this->actingAs($this->boss);
+        $this->packIt($waiting);
+        $this->actingAs($packer);
+        $this->post('/handover', ['rider_name' => 'Steadfast Rider']);
+        $session = DB::table('handover_sessions')->where('courier', 'steadfast')->value('id');
+        $label = DB::table('shipment_labels')->where('order_id', $waiting->id)->whereNull('voided_at')->value('barcode');
+        $this->postJson("/handover/{$session}/scan", ['code' => $label])->assertJson(['ok' => false])->assertJsonFragment(['result' => 'blocked']);
+        $this->get("/handover/{$session}")->assertOk()->assertViewHas('own', fn ($o) => $o->pluck('id')->all() === [$waiting->id]);
+        $this->actingAs($this->boss);
+        $this->get('/own-delivery?tab=out')->assertOk()->assertSee($own->order_no)->assertSee('With Jamal');
     }
 
     public function test_returned_needs_its_reason_and_brings_no_cash(): void

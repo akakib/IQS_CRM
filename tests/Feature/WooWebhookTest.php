@@ -376,4 +376,120 @@ class WooWebhookTest extends TestCase
         config(['store.woocommerce.webhook_secret' => '']);
         $this->send($this->payload())->assertStatus(503);
     }
+
+    /** A bKash order the customer has not paid, made this many minutes ago on the website. */
+    private function unpaid(int $minutesAgo, array $override = []): array
+    {
+        return $this->payload($override + ['payment_method' => 'bkash', 'payment_method_title' => 'bKash', 'status' => 'pending',
+            'date_created_gmt' => now()->subMinutes($minutesAgo)->utc()->format('Y-m-d\TH:i:s')]);
+    }
+
+    public function test_an_unpaid_website_order_waits_then_comes_in_for_a_call_and_its_money_lands_on_the_same_order(): void
+    {
+        (new \Database\Seeders\ConfirmationSeeder)->run();
+        $notes = fn (Order $o) => DB::table('order_notes')->where('order_id', $o->id)->pluck('body')->implode(' | ');
+
+        // 1. Just made: the customer may still be paying. Not here yet.
+        $this->send($this->unpaid(2))->assertOk();
+        $this->assertNull(Order::firstWhere('external_ref', '5001'));
+
+        // 2. Still not paid after the wait: here as New with its mark, no money, and no rule moves it on its own.
+        $this->send($this->unpaid(20))->assertOk();
+        $order = Order::firstWhere('external_ref', '5001');
+        $this->assertNotNull($order->website_unpaid_at);
+        $this->assertSame('new', $this->key($order));
+        $this->assertSame(0, DB::table('order_payments')->where('order_id', $order->id)->count());
+        $this->assertStringContainsString('Not paid on the website: the customer chose bKash', $notes($order));
+        $this->assertStringContainsString('Not applied: the customer has not paid on the website', $notes($order));
+        // A person pressing Run checks again does not send it on either.
+        app(\App\Services\Orders\VerificationEngine::class)->run($order->fresh(), \App\Models\User::factory()->create());
+        $this->assertSame('new', $this->key($order));
+
+        // 3. The website closes its own unpaid order: the try is not lost here.
+        $this->send($this->unpaid(90, ['status' => 'cancelled']), self::SECRET, 'order.updated')->assertOk();
+        $this->assertSame('new', $this->key($order));
+        $this->assertStringContainsString('The website closed its unpaid order', $notes($order));
+
+        // 4. At noon the customer pays that same website order: the same order here gets the money and its TrxID, nothing new is made.
+        $this->send($this->unpaid(300, ['status' => 'processing', 'transaction_id' => 'BKNOON', 'date_paid_gmt' => '2027-01-02T06:00:00']), self::SECRET, 'order.updated')->assertOk();
+        $this->assertSame(1, Order::count());
+        $this->assertDatabaseHas('order_payments', ['order_id' => $order->id, 'transaction_id' => 'BKNOON', 'status' => 'verified']);
+        $this->assertNull($order->fresh()->website_unpaid_at);
+        $this->assertSame('record_verified', $this->key($order));
+        $this->assertSame('0.00', $order->fresh()->cod_amount);
+        // The paid webhook again: one payment only.
+        $this->send($this->unpaid(300, ['status' => 'processing', 'transaction_id' => 'BKNOON', 'date_paid_gmt' => '2027-01-02T06:00:00', 'customer_note' => 'x']), self::SECRET, 'order.updated')->assertOk();
+        $this->assertSame(1, DB::table('order_payments')->where('order_id', $order->id)->count());
+    }
+
+    public function test_an_unpaid_try_and_another_order_for_the_same_items_never_stand_together(): void
+    {
+        Artisan::call('notifications:sync');
+        $reason = fn (Order $o) => DB::table('status_reasons')->where('id', DB::table('order_events')->where('order_id', $o->id)->orderByDesc('id')->value('reason_id'))->value('system_key');
+
+        // 1. Morning: a try nobody paid. Noon: the customer orders the same items again, cash on delivery.
+        $this->send($this->unpaid(20))->assertOk();
+        $try = Order::firstWhere('external_ref', '5001');
+        $this->send($this->payload(['id' => 5002, 'number' => '5002']))->assertOk();
+        $again = Order::firstWhere('external_ref', '5002');
+        $this->assertSame('cancelled', $this->key($try));
+        $this->assertSame('duplicate', $reason($try));
+        $this->assertFalse((bool) $again->is_duplicate_flag);
+        $this->assertStringContainsString("Takes the place of {$try->order_no}", DB::table('order_notes')->where('order_id', $again->id)->pluck('body')->implode(' | '));
+
+        // 2. Then the first website order is paid after all: it opens again with its money, and someone is told about the other one.
+        $try->forceFill(['moderator_id' => \App\Models\User::factory()->create()->id])->save();
+        $this->send($this->unpaid(200, ['status' => 'processing', 'transaction_id' => 'BKLATE', 'date_paid_gmt' => '2027-01-02T08:00:00']), self::SECRET, 'order.updated')->assertOk();
+        $this->assertSame('new', $this->key($try));
+        $this->assertDatabaseHas('order_payments', ['order_id' => $try->id, 'transaction_id' => 'BKLATE', 'status' => 'verified']);
+        $this->assertDatabaseHas('app_notifications', ['title' => "Paid after cancel: {$try->order_no}"]);
+        $this->assertStringContainsString("also has {$again->order_no} open", DB::table('order_notes')->where('order_id', $try->id)->pluck('body')->implode(' | '));
+
+        // 3. Different items: both stay and the later one carries the Possible duplicate mark, a person decides.
+        $b = ['billing' => ['phone' => '+8801712345671']];
+        $this->send($this->unpaid(20, $b + ['id' => 5003, 'number' => '5003']))->assertOk();
+        $more = ['line_items' => [['product_id' => 101, 'variation_id' => 0, 'sku' => 'CASH-250', 'name' => 'Cashew 250g', 'quantity' => 5, 'subtotal' => '2800.00', 'total' => '2800.00']], 'total' => '2870.00'];
+        $this->send($this->payload($b + $more + ['id' => 5004, 'number' => '5004']))->assertOk();
+        $this->assertSame('new', $this->key(Order::firstWhere('external_ref', '5003')));
+        $this->assertTrue((bool) Order::firstWhere('external_ref', '5004')->is_duplicate_flag);
+
+        // 4. The other way round: the order stands first, then a try for the same items comes. The try is closed at once.
+        $c = ['billing' => ['phone' => '+8801712345672']];
+        $this->send($this->payload($c + ['id' => 5005, 'number' => '5005']))->assertOk();
+        $this->send($this->unpaid(20, $c + ['id' => 5006, 'number' => '5006']))->assertOk();
+        $this->assertSame('cancelled', $this->key(Order::firstWhere('external_ref', '5006')));
+        $this->assertSame('duplicate', $reason(Order::firstWhere('external_ref', '5006')));
+        $this->assertNotSame('cancelled', $this->key(Order::firstWhere('external_ref', '5005')));
+
+        // 5. A try someone already confirmed after a call is a real order: a new one is only marked, never cancels it.
+        $d = ['billing' => ['phone' => '+8801712345673']];
+        $this->send($this->unpaid(20, $d + ['id' => 5007, 'number' => '5007']))->assertOk();
+        $called = Order::firstWhere('external_ref', '5007');
+        $called->forceFill(['status_id' => OrderStatus::idFor('confirmed')])->save();
+        $this->send($this->payload($d + ['id' => 5008, 'number' => '5008']))->assertOk();
+        $this->assertSame('confirmed', $this->key($called));
+        $this->assertTrue((bool) Order::firstWhere('external_ref', '5008')->is_duplicate_flag);
+    }
+
+    public function test_the_sweep_brings_an_unpaid_order_once_after_its_wait(): void
+    {
+        WebsiteAccount::create(['name' => 'Shop', 'url' => 'https://shop.test', 'consumer_key' => 'ck', 'consumer_secret' => 'cs']);
+        $young = $this->unpaid(3, ['id' => 7101, 'number' => '7101', 'billing' => ['phone' => '+8801712340011']]);
+        $old = $this->unpaid(25, ['id' => 7102, 'number' => '7102', 'billing' => ['phone' => '+8801712340012']]);
+        $this->send($young)->assertOk(); // the website told us at once: set aside, the customer may still be paying
+        Http::fake(['shop.test/wp-json/wc/v3/orders*' => Http::response([$young, $old])]);
+        $sweep = app(\App\Services\Orders\WooOrderSweep::class);
+
+        // 1. Only the one that has waited comes in.
+        $this->assertSame(1, $sweep->run());
+        $this->assertNull(Order::firstWhere('external_ref', '7101'));
+        $this->assertNotNull(Order::firstWhere('external_ref', '7102')->website_unpaid_at);
+
+        // 2. Twenty minutes on, the website still says the very same thing: the other one comes in now, once.
+        $this->travel(20)->minutes();
+        $this->assertSame(1, $sweep->run());
+        $this->assertNotNull(Order::firstWhere('external_ref', '7101'));
+        $this->assertSame(0, $sweep->run());
+        $this->assertSame(2, Order::count());
+    }
 }

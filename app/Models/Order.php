@@ -193,6 +193,7 @@ class Order extends Model
             'advance_reminded_at' => 'datetime',
             'hold_date_notified_at' => 'datetime',
             'external_paid_at' => 'datetime',
+            'website_unpaid_at' => 'datetime',
             'unpack_needed_at' => 'datetime',
             'unpacked_at' => 'datetime',
             'return_received_at' => 'datetime',

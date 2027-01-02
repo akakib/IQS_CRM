@@ -77,6 +77,11 @@ class OrderService
             $match = $twin ? app(DuplicateCheck::class)->compare(
                 collect($items)->filter(fn ($i) => $i['variant_id'] ?? null)->groupBy('variant_id')->map(fn ($r) => $r->sum('qty'))->all(),
                 $address->address_line.' '.$address->thana, [$twin->id])[$twin->id] : null;
+            // A website order nobody paid and a new order for the same items are one wish of the customer: only the new one stands.
+            $replaces = $twin && empty($data['website_unpaid']) && ($match['items'] ?? null) === 'same' ? $this->unpaidTry((int) $twin->id) : null;
+            if ($replaces) {
+                [$duplicate, $twin, $match] = [false, null, null];
+            }
 
             $order = Order::create([
                 'channel' => $data['channel'],
@@ -108,6 +113,8 @@ class OrderService
                 'ad_code' => isset($data['ad_code']) && trim((string) $data['ad_code']) !== '' ? mb_substr(trim((string) $data['ad_code']), 0, 100) : null,
                 'exchange_of_id' => $data['exchange_of_id'] ?? null,
                 'split_of_id' => $data['split_of_id'] ?? null,
+                // The website order waits at bKash or SSLCommerz: here so someone calls, never sent on its own (WooOrderIntake).
+                'website_unpaid_at' => empty($data['website_unpaid']) ? null : now(),
                 'is_duplicate_flag' => $duplicate,
                 'duplicate_of_no' => $twin?->order_no,
                 'duplicate_items' => $match['items'] ?? null,
@@ -133,6 +140,16 @@ class OrderService
                     'no' => $twin->order_no, 'm' => DuplicateCheck::label($match['items'] ?? null, $match['address'] ?? null), 'h' => settings('orders.duplicate_window_hours'),
                 ]), null);
             }
+            if ($replaces) {
+                try {
+                    app(OrderStateMachine::class)->transition($replaces, 'cancelled', null, 'system',
+                        DB::table('status_reasons')->where('reason_type', 'cancel')->where('system_key', 'duplicate')->value('id'),
+                        __('The customer ordered the same items again (:no) after not paying this one on the website.', ['no' => $order->order_no]));
+                    $this->note($order, 'system', __('Takes the place of :no: the customer tried the same items on the website before and did not pay. That one is cancelled.', ['no' => $replaces->order_no]), null);
+                } catch (\Throwable $e) {
+                    $this->note($order, 'system', __('The customer also has :no, not paid on the website, with the same items. It could not be cancelled (:m): cancel one by hand.', ['no' => $replaces->order_no, 'm' => $e->getMessage()]), null);
+                }
+            }
 
             if ($isChat && $by) {
                 $this->openAssignment($order, $by->id, 'created', null);
@@ -148,7 +165,10 @@ class OrderService
                 app(RefundService::class)->useCredit($order, $by); // money kept from an earlier order (an exchange is paid by the exchange)
             }
 
-            app(TrackingService::class)->handle($order, 'order_created');
+            // Not paid on the website yet: no ad platform hears of it as an order until the money comes (WooOrderIntake) or it is confirmed.
+            if (empty($data['website_unpaid'])) {
+                app(TrackingService::class)->handle($order, 'order_created');
+            }
 
             // No "New order" to everyone: an order is told to one person only, the one it is given to (DeskService::autoAssign).
 
@@ -589,6 +609,14 @@ class OrderService
             ->when($root, fn ($q) => $q->where('id', '!=', $root)->where(fn ($w) => $w->whereNull('split_of_id')->orWhere('split_of_id', '!=', $root)))
             ->where('created_at', '>=', now()->subHours((int) settings('orders.duplicate_window_hours')))
             ->whereIn('status_id', $open)->orderByDesc('id')->first(['id', 'order_no', 'created_at']);
+    }
+
+    /** The order, when it is a website order still waiting for its payment that nobody has confirmed or sent yet. */
+    public function unpaidTry(int $orderId): ?Order
+    {
+        $order = Order::whereKey($orderId)->whereNotNull('website_unpaid_at')->whereNull('active_shipment_id')->first();
+
+        return $order && in_array(OrderStatus::map()[$order->status_id]['key'], ['new', 'record_verified', 'no_answer', 'hold'], true) ? $order : null;
     }
 
     /** The order number of another open order of the same customer (openDuplicateOf), if any. */

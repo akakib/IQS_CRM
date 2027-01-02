@@ -92,6 +92,14 @@ class WooOrderSweep
             }
             $body = json_encode($o);
             $externalId = 'order:'.$o['id'].':'.substr(sha1($body), 0, 16);
+            // Not paid at the gateway and not here yet: left alone while the customer may still be paying, then brought
+            // in once (its own inbox name: the same body was already seen and set aside while it was waiting).
+            if (! $here && $status === 'pending') {
+                if (! WooOrderIntake::waitedForPayment($o)) {
+                    continue;
+                }
+                $externalId = 'order:'.$o['id'].':unpaid';
+            }
             // insertOrIgnore on the unique (source, external_id): of two sweeps or a sweep and a retry, only one queues it.
             $queued = DB::table('integration_inbox')->insertOrIgnore([
                 'source' => 'woocommerce', 'external_id' => $externalId, 'topic' => $here ? 'order.updated' : 'order.created',

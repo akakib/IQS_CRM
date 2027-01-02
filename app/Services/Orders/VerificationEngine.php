@@ -85,14 +85,18 @@ class VerificationEngine
         // Say plainly which check did not answer, so nobody reads it as a new customer.
         $failed = ($f = $decision['inputs']['provider_failures'] ?? []) ? ' '.implode('. ', $f).'.' : '';
         $status = OrderStatus::map()[$order->status_id];
+        // Not paid on the website yet: the checks are kept, but no rule moves it. A person calls first, or the money comes.
+        $unpaid = $status['key'] === 'new' && $order->website_unpaid_at !== null;
         // Past New the checks only inform: say so, so "record verified" on a confirmed order is not read as a step back.
-        $this->orders->note($order, 'verification', ($status['key'] === 'new'
+        $this->orders->note($order, 'verification', ($unpaid
+            ? __('Checks: :o (:r). Not applied: the customer has not paid on the website. Call first.', ['o' => str_replace('_', ' ', $decision['outcome']), 'r' => $ruleName])
+            : ($status['key'] === 'new'
             ? __('Checks: :o (:r).', ['o' => str_replace('_', ' ', $decision['outcome']), 'r' => $ruleName])
-            : __('Checks: :r (order already :s, status unchanged).', ['r' => $ruleName, 's' => $status['name']])).$failed, $by, [
+            : __('Checks: :r (order already :s, status unchanged).', ['r' => $ruleName, 's' => $status['name']]))).$failed, $by, [
                 'rule_id' => $decision['rule']?->id,
             ]);
 
-        if ($status['key'] !== 'new') {
+        if ($status['key'] !== 'new' || $unpaid) {
             return $decision['outcome'];
         }
 

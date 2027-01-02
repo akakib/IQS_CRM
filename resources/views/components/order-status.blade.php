@@ -13,6 +13,8 @@
     @if ($s)<x-badge :color="$s['color']">{{ __($s['name']) }}</x-badge>@endif
     @if ($mark === 'repack')<x-badge color="red">{{ __('Repack') }}</x-badge>@endif
     @if ($mark === 'edited')<x-badge color="purple">{{ __('Edited') }}</x-badge>@endif
+    {{-- The customer did not finish paying on the website: someone calls first. Gone once it is confirmed or the money comes. --}}
+    @if (($order->website_unpaid_at ?? null) && in_array($s['key'] ?? '', ['new', 'record_verified', 'no_answer', 'hold'], true))<x-badge color="amber">{{ __('Not paid on website') }}</x-badge>@endif
     @if ($order->is_duplicate_flag)
         {{-- Same items to the same address = most likely a real duplicate (red); anything else is worth a look (amber). --}}
         @php $twinSame = ($order->duplicate_items ?? null) === 'same' && ($order->duplicate_address ?? null) === 'same'; @endphp

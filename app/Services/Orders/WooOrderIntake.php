@@ -43,10 +43,11 @@ class WooOrderIntake
 
                     return $existing;
                 }
-                // Only an order the website considers placed. Pending/failed = the customer never paid at the
-                // gateway (an abandoned checkout, not an order); it is created if a later webhook says so.
+                // Only an order the website considers placed, or one the customer did not finish paying at the gateway
+                // (pending). Most pay within minutes, so a pending one waits first; after that it comes in for a call.
                 $status = strtolower((string) ($p['status'] ?? ''));
-                if (! in_array($status, self::PLACED, true)) {
+                $unpaid = $status === 'pending';
+                if (! in_array($status, self::PLACED, true) && ! ($unpaid && self::waitedForPayment($p))) {
                     $this->finish($inboxId, 'ignored', "website status '{$status}'");
 
                     return null;
@@ -59,8 +60,11 @@ class WooOrderIntake
                     return null;
                 }
 
-                $order = DB::transaction(fn () => $this->create($p));
+                $order = DB::transaction(fn () => $this->create($p, $unpaid));
                 $this->finish($inboxId, 'processed', null, $order->id);
+                if (OrderStatus::map()[$order->refresh()->status_id]['key'] === 'cancelled') {
+                    return $order; // not paid, and the customer's other order already has the same items: nothing to call about
+                }
                 app(VerificationEngine::class)->run($order);
                 if ($status === 'call-verified') {
                     $this->calledOnWebsite($order->fresh());
@@ -98,6 +102,18 @@ class WooOrderIntake
      */
     private const PLACED = ['processing', 'on-hold', 'completed', 'record-verified', 'call-verified', 'paid-by-bkash'];
 
+    /** A website order waiting at the gateway comes in only after this many minutes without its money. */
+    public const UNPAID_WAIT_MINUTES = 15;
+
+    /** Has a pending website order waited long enough for its payment? No time on it = not known, so not yet. */
+    public static function waitedForPayment(array $p): bool
+    {
+        $made = filled($p['date_created_gmt'] ?? null) ? \Illuminate\Support\Carbon::parse($p['date_created_gmt'], 'UTC')
+            : (filled($p['date_created'] ?? null) ? \Illuminate\Support\Carbon::parse($p['date_created']) : null);
+
+        return $made !== null && $made->lte(now()->subMinutes(self::UNPAID_WAIT_MINUTES));
+    }
+
     /** Already called and verified on the website: confirmed here too when the checks passed, else a note for the desk. */
     private function calledOnWebsite(Order $order): void
     {
@@ -131,7 +147,7 @@ class WooOrderIntake
         }
     }
 
-    private function create(array $p): Order
+    private function create(array $p, bool $unpaid = false): Order
     {
         $billing = $p['billing'] ?? [];
         $shipping = array_filter($p['shipping'] ?? []);
@@ -181,6 +197,7 @@ class WooOrderIntake
             ]) ?: null,
             'source_campaign' => $plain($meta['_wc_order_attribution_utm_campaign'] ?? null),
             'ad_code' => $plain($meta['_wc_order_attribution_utm_content'] ?? null), // the ad's name, when the ad's link carries utm_content
+            'website_unpaid' => $unpaid,
         ], null, 'webhook');
 
         $this->orders->note($order, 'system', __('Imported from website order #:n (:m).', ['n' => $p['number'] ?? $p['id'], 'm' => $p['payment_method_title'] ?? $p['payment_method'] ?? 'COD']), null);
@@ -195,6 +212,20 @@ class WooOrderIntake
         // orange flag, and it cannot be confirmed unless the item is swapped or an admin allows it (OrderStateMachine).
         if ($outOfStock) {
             $this->orders->note($order, 'system', __('Out of stock in T5 CRM: :i. Swap it, hold the order, or ask an admin.', ['i' => implode(', ', $outOfStock)]), null);
+        }
+
+        if ($unpaid) {
+            $this->orders->note($order, 'system', __('Not paid on the website: the customer chose :m and did not finish paying. Call and ask: pay again, or cash on delivery? If the money comes later, it is added to this same order.', ['m' => $p['payment_method_title'] ?? $p['payment_method'] ?? __('online payment')]), null);
+            // The customer's other open order already has the same items (ordered again, or ordered first): this try adds nothing.
+            if ($order->is_duplicate_flag && $order->duplicate_items === 'same') {
+                try {
+                    $this->machine->transition($order, 'cancelled', null, 'system',
+                        DB::table('status_reasons')->where('reason_type', 'cancel')->where('system_key', 'duplicate')->value('id'),
+                        __('Not paid on the website, and :no of the same customer has the same items.', ['no' => $order->duplicate_of_no]));
+                } catch (Throwable) {
+                    // stays New with its Possible duplicate mark: a person decides
+                }
+            }
         }
 
         return $order;
@@ -273,21 +304,62 @@ class WooOrderIntake
         $paidAt = $this->paidAt($p);
         $total = (float) ($p['total'] ?? 0);
         $before = ['status' => $order->external_status, 'paid' => $order->external_paid_at, 'total' => $order->external_total];
+        $wasUnpaid = $order->website_unpaid_at !== null;
+        $paidNow = $paidAt && ! $before['paid'] && $this->onlineGateway($this->gateway($p));
 
-        if ($paidAt && ! $before['paid'] && $this->onlineGateway($this->gateway($p))) {
+        // Paid at the gateway now, or given a real status on the website (staff there, a manual method): an order like any other.
+        // (A status we sent there ourselves comes back as the same status: that is no news.)
+        if ($paidNow || ($wasUnpaid && in_array($status, self::PLACED, true) && $before['status'] !== $status)) {
+            if ($paidNow) {
+                $this->reopenPaid($order);
+            }
+            if ($wasUnpaid) {
+                $order->forceFill(['website_unpaid_at' => null])->save();
+                app(\App\Services\Tracking\TrackingService::class)->handle($order, 'order_created'); // held back while it was unpaid
+            }
             $this->payment($order->refresh(), $p, collect($p['meta_data'] ?? [])->pluck('value', 'key'));
             if (OrderStatus::map()[$order->fresh()->status_id]['key'] === 'new') {
                 app(VerificationEngine::class)->run($order->fresh()); // the rules may now pass it
             }
         }
 
-        if (in_array($status, ['cancelled', 'refunded', 'trash'], true) && $before['status'] !== $status) {
+        if ($wasUnpaid && ! $paidNow && $status === 'cancelled' && $before['status'] !== $status) {
+            // The website closed its own unpaid order (its timer, or the customer left the payment page): the try stays here for a call.
+            $this->orders->note($order, 'system', __('The website closed its unpaid order. It stays here: call the customer, or cancel it here.'), null);
+        } elseif (in_array($status, ['cancelled', 'refunded', 'trash'], true) && $before['status'] !== $status) {
             $this->websiteCancelled($order->fresh(), $status);
         } elseif ($before['status'] !== null && $before['total'] !== null && abs($total - (float) $before['total']) > 0.01) {
             $this->orders->note($order, 'system', __('Edited on the website after import (total ৳:a, was ৳:b). This order is managed here; the website change was not applied.', ['a' => number_format($total, 2), 'b' => number_format((float) $before['total'], 2)]), null);
         }
 
         $order->forceFill(['external_status' => $status, 'external_paid_at' => $paidAt ?? $before['paid'], 'external_total' => $total])->save();
+    }
+
+    /**
+     * The money came for an order already cancelled here (nobody reached the customer, or they ordered again):
+     * it is opened again so the money is not lost, and its moderator or the managers are told to look.
+     */
+    private function reopenPaid(Order $order): void
+    {
+        if (OrderStatus::map()[$order->status_id]['key'] !== 'cancelled') {
+            return;
+        }
+        try {
+            $this->machine->transition($order, 'new', null, 'webhook',
+                DB::table('status_reasons')->where('reason_type', 'status')->where('system_key', 'reopen_customer')->value('id'),
+                __('Paid on the website after it was cancelled here.'));
+        } catch (Throwable $e) {
+            $this->orders->note($order, 'system', __('Paid on the website, but it could not be opened again here: :m', ['m' => $e->getMessage()]), null);
+        }
+        $other = $this->orders->openDuplicate($order->fresh());
+        $body = $other
+            ? __('The customer also has :no open. Check both before sending, so one parcel goes.', ['no' => $other])
+            : __('It was cancelled here before the money came. It is open again: check it and go on.');
+        $this->orders->note($order, 'system', __('Paid on the website after it was cancelled here.').' '.$body, null);
+        $this->notifications->send('sync_failed', __('Paid after cancel: :no', ['no' => $order->order_no]), $body, [
+            'link' => route('orders.show', $order), 'subject' => ['order', $order->id], 'priority' => 'urgent',
+            'user_ids' => array_filter([$order->moderator_id]) ?: app(DeskService::class)->managerIds(),
+        ]);
     }
 
     private function websiteCancelled(Order $order, string $status): void

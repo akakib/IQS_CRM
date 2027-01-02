@@ -311,6 +311,7 @@ class WooOrderIntake
         // (A status we sent there ourselves comes back as the same status: that is no news.)
         if ($paidNow || ($wasUnpaid && in_array($status, self::PLACED, true) && $before['status'] !== $status)) {
             if ($paidNow) {
+                $this->closeOtherTries($order); // the customer tried several times and paid this one
                 $this->reopenPaid($order);
             }
             if ($wasUnpaid) {
@@ -333,6 +334,31 @@ class WooOrderIntake
         }
 
         $order->forceFill(['external_status' => $status, 'external_paid_at' => $paidAt ?? $before['paid'], 'external_total' => $total])->save();
+    }
+
+    /**
+     * The customer paid this order: their other website tries for the same items that nobody paid or confirmed
+     * are closed as duplicates, so one order stands however many times they tried.
+     */
+    private function closeOtherTries(Order $order): void
+    {
+        $others = Order::where('customer_id', $order->customer_id)->where('id', '!=', $order->id)->whereNotNull('website_unpaid_at')->pluck('id')
+            ->filter(fn ($id) => $this->orders->unpaidTry((int) $id))->values()->all();
+        if (! $others) {
+            return;
+        }
+        $mine = DB::table('order_items')->where('order_id', $order->id)->whereNotNull('variant_id')->get(['variant_id', 'qty'])
+            ->groupBy('variant_id')->map(fn ($r) => $r->sum('qty'))->all();
+        $same = app(DuplicateCheck::class)->compare($mine, $order->ship_address.' '.$order->ship_thana, $others)->filter(fn ($m) => $m['items'] === 'same')->keys();
+        $reason = DB::table('status_reasons')->where('reason_type', 'cancel')->where('system_key', 'duplicate')->value('id');
+        foreach ($same as $id) {
+            try {
+                $this->machine->transition(Order::findOrFail($id), 'cancelled', null, 'system', $reason,
+                    __('The customer paid :no for the same items on the website.', ['no' => $order->order_no]));
+            } catch (Throwable) {
+                // stays open: the notice below names it when this order had been cancelled, else its Possible duplicate mark shows
+            }
+        }
     }
 
     /**

@@ -471,6 +471,25 @@ class WooWebhookTest extends TestCase
         $this->assertTrue((bool) Order::firstWhere('external_ref', '5008')->is_duplicate_flag);
     }
 
+    public function test_three_unpaid_tries_of_one_customer_leave_one_order_and_paying_any_of_them_keeps_one(): void
+    {
+        Artisan::call('notifications:sync');
+        $open = fn () => Order::whereNotIn('status_id', [OrderStatus::idFor('cancelled')])->pluck('external_ref')->all();
+
+        // Three tries for the same items, three website orders, none paid: only the first stands here.
+        foreach ([5001, 5002, 5003] as $id) {
+            $this->send($this->unpaid(20, ['id' => $id, 'number' => (string) $id]))->assertOk();
+        }
+        $this->assertSame(3, Order::count());
+        $this->assertSame(['5001'], $open());
+
+        // The customer pays the third one: that one opens with its money and TrxID, and the first try is closed. Still one.
+        $this->send($this->unpaid(200, ['id' => 5003, 'number' => '5003', 'status' => 'processing', 'transaction_id' => 'BK3RD', 'date_paid_gmt' => '2027-01-02T08:00:00']), self::SECRET, 'order.updated')->assertOk();
+        $this->assertSame(['5003'], $open());
+        $this->assertDatabaseHas('order_payments', ['order_id' => Order::firstWhere('external_ref', '5003')->id, 'transaction_id' => 'BK3RD', 'status' => 'verified']);
+        $this->assertSame(3, Order::count());
+    }
+
     public function test_the_sweep_brings_an_unpaid_order_once_after_its_wait(): void
     {
         WebsiteAccount::create(['name' => 'Shop', 'url' => 'https://shop.test', 'consumer_key' => 'ck', 'consumer_secret' => 'cs']);

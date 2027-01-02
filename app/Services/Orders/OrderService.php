@@ -71,17 +71,15 @@ class OrderService
             }
 
             $isChat = $data['channel'] !== 'web';
+            $mine = collect($items)->filter(fn ($i) => $i['variant_id'] ?? null)->groupBy('variant_id')->map(fn ($r) => $r->sum('qty'))->all();
+            $related = ! empty($data['exchange_of_id']) || ! empty($data['split_of_id']); // an exchange or the rest of a split order is no duplicate
+            // Website orders the customer never paid, whose every item is in this order too, are the same wish: this order takes
+            // their place. Another unpaid try closes only smaller ones: beside one with the very same items it is closed itself (WooOrderIntake).
+            $replaced = $related ? [] : $this->closeCoveredTries($customer->id, $mine, ! empty($data['website_unpaid']));
             // The customer's latest open order in the window: which one, and are items and address the same?
-            $twin = empty($data['exchange_of_id']) && empty($data['split_of_id']) ? $this->openDuplicateOf($customer->id) : null; // an exchange or the rest of a split order is no duplicate
+            $twin = $related ? null : $this->openDuplicateOf($customer->id);
             $duplicate = (bool) $twin;
-            $match = $twin ? app(DuplicateCheck::class)->compare(
-                collect($items)->filter(fn ($i) => $i['variant_id'] ?? null)->groupBy('variant_id')->map(fn ($r) => $r->sum('qty'))->all(),
-                $address->address_line.' '.$address->thana, [$twin->id])[$twin->id] : null;
-            // A website order nobody paid and a new order for the same items are one wish of the customer: only the new one stands.
-            $replaces = $twin && empty($data['website_unpaid']) && ($match['items'] ?? null) === 'same' ? $this->unpaidTry((int) $twin->id) : null;
-            if ($replaces) {
-                [$duplicate, $twin, $match] = [false, null, null];
-            }
+            $match = $twin ? app(DuplicateCheck::class)->compare($mine, $address->address_line.' '.$address->thana, [$twin->id])[$twin->id] : null;
 
             $order = Order::create([
                 'channel' => $data['channel'],
@@ -140,14 +138,10 @@ class OrderService
                     'no' => $twin->order_no, 'm' => DuplicateCheck::label($match['items'] ?? null, $match['address'] ?? null), 'h' => settings('orders.duplicate_window_hours'),
                 ]), null);
             }
-            if ($replaces) {
-                try {
-                    app(OrderStateMachine::class)->transition($replaces, 'cancelled', null, 'system',
-                        DB::table('status_reasons')->where('reason_type', 'cancel')->where('system_key', 'duplicate')->value('id'),
-                        __('The customer ordered the same items again (:no) after not paying this one on the website.', ['no' => $order->order_no]));
-                    $this->note($order, 'system', __('Takes the place of :no: the customer tried the same items on the website before and did not pay. That one is cancelled.', ['no' => $replaces->order_no]), null);
-                } catch (\Throwable $e) {
-                    $this->note($order, 'system', __('The customer also has :no, not paid on the website, with the same items. It could not be cancelled (:m): cancel one by hand.', ['no' => $replaces->order_no, 'm' => $e->getMessage()]), null);
+            if ($replaced) {
+                $this->note($order, 'system', __('Takes the place of :no: the customer tried these items on the website before and did not pay. Closed as duplicate.', ['no' => implode(', ', $replaced)]), null);
+                foreach (Order::whereKey(array_keys($replaced))->get() as $old) {
+                    $this->note($old, 'system', __('In its place: :no.', ['no' => $order->order_no]), null);
                 }
             }
 
@@ -611,12 +605,48 @@ class OrderService
             ->whereIn('status_id', $open)->orderByDesc('id')->first(['id', 'order_no', 'created_at']);
     }
 
-    /** The order, when it is a website order still waiting for its payment that nobody has confirmed or sent yet. */
-    public function unpaidTry(int $orderId): ?Order
+    /**
+     * Website orders of this customer that nobody paid, confirmed or sent, and whose every item is among $items in the
+     * same or a bigger amount, are closed as duplicates: the order that has them all stands.
+     *
+     * @param  array<int, float>  $items  variant id => qty of the order that stands
+     * @param  bool  $smallerOnly  leave a try with the very same items alone
+     * @return array<int, string> closed order id => its number
+     */
+    public function closeCoveredTries(int $customerId, array $items, bool $smallerOnly = false, ?int $exceptId = null, ?string $byNo = null): array
     {
-        $order = Order::whereKey($orderId)->whereNotNull('website_unpaid_at')->whereNull('active_shipment_id')->first();
+        $tries = $items ? Order::where('customer_id', $customerId)->whereNotNull('website_unpaid_at')->whereNull('active_shipment_id')
+            ->when($exceptId, fn ($q, $id) => $q->where('id', '!=', $id))
+            ->whereIn('status_id', array_map(fn ($k) => OrderStatus::idFor($k), ['new', 'record_verified', 'no_answer', 'hold']))->get() : collect();
+        if ($tries->isEmpty()) {
+            return [];
+        }
+        $lines = DB::table('order_items')->whereIn('order_id', $tries->pluck('id'))->get(['order_id', 'variant_id', 'qty'])->groupBy('order_id');
+        $reason = DB::table('status_reasons')->where('reason_type', 'cancel')->where('system_key', 'duplicate')->value('id');
+        $closed = [];
+        foreach ($tries as $try) {
+            $theirs = $lines->get($try->id, collect());
+            // A line that is no product cannot be compared: a person decides.
+            if ($theirs->isEmpty() || $theirs->contains(fn ($l) => ! $l->variant_id)) {
+                continue;
+            }
+            $had = $theirs->groupBy('variant_id')->map(fn ($r) => round((float) $r->sum('qty'), 3));
+            $covered = $had->every(fn ($qty, $v) => round((float) ($items[$v] ?? 0), 3) >= $qty);
+            $same = $covered && $had->count() === count($items) && $had->every(fn ($qty, $v) => round((float) $items[$v], 3) == $qty);
+            if (! $covered || ($smallerOnly && $same)) {
+                continue;
+            }
+            try {
+                app(OrderStateMachine::class)->transition($try, 'cancelled', null, 'system', $reason, $byNo
+                    ? __('Not paid on the website, and :no of the same customer has all of these items.', ['no' => $byNo])
+                    : __('Not paid on the website, and the customer ordered all of these items again.'));
+                $closed[$try->id] = $try->order_no;
+            } catch (\Throwable) {
+                // stays open, the new order carries its Possible duplicate mark: a person decides
+            }
+        }
 
-        return $order && in_array(OrderStatus::map()[$order->status_id]['key'], ['new', 'record_verified', 'no_answer', 'hold'], true) ? $order : null;
+        return $closed;
     }
 
     /** The order number of another open order of the same customer (openDuplicateOf), if any. */

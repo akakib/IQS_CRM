@@ -445,11 +445,11 @@ class WooWebhookTest extends TestCase
         $this->assertDatabaseHas('app_notifications', ['title' => "Paid after cancel: {$try->order_no}"]);
         $this->assertStringContainsString("also has {$again->order_no} open", DB::table('order_notes')->where('order_id', $try->id)->pluck('body')->implode(' | '));
 
-        // 3. Different items: both stay and the later one carries the Possible duplicate mark, a person decides.
+        // 3. The new order has less than the try: both stay and the later one carries the Possible duplicate mark, a person decides.
         $b = ['billing' => ['phone' => '+8801712345671']];
         $this->send($this->unpaid(20, $b + ['id' => 5003, 'number' => '5003']))->assertOk();
-        $more = ['line_items' => [['product_id' => 101, 'variation_id' => 0, 'sku' => 'CASH-250', 'name' => 'Cashew 250g', 'quantity' => 5, 'subtotal' => '2800.00', 'total' => '2800.00']], 'total' => '2870.00'];
-        $this->send($this->payload($b + $more + ['id' => 5004, 'number' => '5004']))->assertOk();
+        $less = ['line_items' => [['product_id' => 101, 'variation_id' => 0, 'sku' => 'CASH-250', 'name' => 'Cashew 250g', 'quantity' => 1, 'subtotal' => '560.00', 'total' => '560.00']], 'total' => '630.00'];
+        $this->send($this->payload($b + $less + ['id' => 5004, 'number' => '5004']))->assertOk();
         $this->assertSame('new', $this->key(Order::firstWhere('external_ref', '5003')));
         $this->assertTrue((bool) Order::firstWhere('external_ref', '5004')->is_duplicate_flag);
 
@@ -488,6 +488,50 @@ class WooWebhookTest extends TestCase
         $this->assertSame(['5003'], $open());
         $this->assertDatabaseHas('order_payments', ['order_id' => Order::firstWhere('external_ref', '5003')->id, 'transaction_id' => 'BK3RD', 'status' => 'verified']);
         $this->assertSame(3, Order::count());
+    }
+
+    public function test_a_later_order_with_everything_an_unpaid_try_had_takes_its_place(): void
+    {
+        Product::factory()->withVariant(900, ['sku' => 'PIST-250', 'weight_g' => 270])->create(['name' => 'Pistachio']);
+        DB::table('channel_product_links')->insert(['variant_id' => ProductVariant::firstWhere('sku', 'PIST-250')->id, 'channel' => 'woocommerce', 'external_product_id' => '102', 'created_at' => now(), 'updated_at' => now()]);
+        $cashew = fn (int $qty) => ['product_id' => 101, 'variation_id' => 0, 'sku' => 'CASH-250', 'name' => 'Cashew 250g', 'quantity' => $qty, 'subtotal' => (string) (560 * $qty), 'total' => (string) (560 * $qty)];
+        $pista = ['product_id' => 102, 'variation_id' => 0, 'sku' => 'PIST-250', 'name' => 'Pistachio 250g', 'quantity' => 1, 'subtotal' => '900.00', 'total' => '900.00'];
+        $try = fn (int $id, array $lines, array $more = []) => $this->unpaid(20, $more + ['id' => $id, 'number' => (string) $id, 'line_items' => $lines, 'total' => (string) (collect($lines)->sum('total') + 70)]);
+        $open = fn (string $phone) => Order::where('ship_phone', $phone)->whereNotIn('status_id', [OrderStatus::idFor('cancelled')])->orderBy('id')->pluck('external_ref')->all();
+
+        // 1. Two tries, neither paid: the second has all of the first and one product more. The second is the customer's last word.
+        $this->send($try(5001, [$cashew(2)]))->assertOk();
+        $this->send($try(5002, [$cashew(2), $pista]))->assertOk();
+        $this->assertSame(['5002'], $open('01712345678'));
+        $second = Order::firstWhere('external_ref', '5002');
+        $this->assertFalse((bool) $second->is_duplicate_flag);
+        $this->assertNotNull($second->website_unpaid_at);
+        $this->assertStringContainsString('Takes the place of '.Order::firstWhere('external_ref', '5001')->order_no, DB::table('order_notes')->where('order_id', $second->id)->pluck('body')->implode(' | '));
+
+        // 2. A third try with less than the second: nothing is closed, it carries the Possible duplicate mark and a person decides.
+        $this->send($try(5003, [$cashew(1)]))->assertOk();
+        $this->assertSame(['5002', '5003'], $open('01712345678'));
+        $this->assertTrue((bool) Order::firstWhere('external_ref', '5003')->is_duplicate_flag);
+
+        // 3. Many tries, each with more than the last: only the last one stands.
+        $b = ['billing' => ['phone' => '+8801712345671']];
+        foreach ([1, 2, 3, 4] as $n) {
+            $this->send($try(5100 + $n, [$cashew($n)], $b))->assertOk();
+        }
+        $this->assertSame(['5104'], $open('01712345671'));
+
+        // 4. A real order (cash on delivery) with everything the try had and more closes the try as well.
+        $c = ['billing' => ['phone' => '+8801712345672']];
+        $this->send($try(5201, [$cashew(1)], $c))->assertOk();
+        $this->send($this->payload($c + ['id' => 5202, 'number' => '5202', 'line_items' => [$cashew(1), $pista], 'total' => '1530.00']))->assertOk();
+        $this->assertSame(['5202'], $open('01712345672'));
+
+        // 5. Paying the smaller of two tries leaves the bigger one open with its mark: nobody can know the customer gave the rest up.
+        $d = ['billing' => ['phone' => '+8801712345673']];
+        $this->send($try(5301, [$cashew(2), $pista], $d))->assertOk();
+        $this->send($try(5302, [$cashew(1)], $d))->assertOk();
+        $this->send($try(5302, [$cashew(1)], $d + ['status' => 'processing', 'transaction_id' => 'BKSMALL', 'date_paid_gmt' => '2027-01-02T08:00:00']), self::SECRET, 'order.updated')->assertOk();
+        $this->assertSame(['5301', '5302'], $open('01712345673'));
     }
 
     public function test_the_sweep_brings_an_unpaid_order_once_after_its_wait(): void
